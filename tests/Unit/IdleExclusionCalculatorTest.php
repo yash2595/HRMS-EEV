@@ -95,6 +95,36 @@ class IdleExclusionCalculatorTest extends TestCase
             + $result['break_seconds']);
     }
 
+    public function test_microsecond_exclusion_window_excludes_the_full_300s(): void
+    {
+        // Regression (Dec 2026, data-accuracy audit): the stored exclusion
+        // window 16:49:19.997189–16:54:19.997189 is exactly 300.000s, but
+        // WorkModeService formatted it with toIso8601String(), which drops
+        // the fraction — the calculator then saw a 299.002811s overlap and
+        // excluded only 299s. Windows must arrive microsecond-precise.
+        $result = $this->calculator->calculateActivity(
+            [['started_at_utc' => '2026-12-12T16:40:00Z', 'ended_at_utc' => '2026-12-12T17:00:00Z']],
+            [],
+            [['mode' => 'SYSTEM_WORK', 'started_at_utc' => '2026-12-12T16:40:00Z', 'ended_at_utc' => '2026-12-12T17:00:00Z']],
+            [
+                ['activity_state' => 'system_active', 'connection_state' => 'connected', 'policy_countable' => true,
+                    'started_at_utc' => '2026-12-12T16:40:00Z', 'ended_at_utc' => '2026-12-12T16:49:19.997189Z'],
+                ['activity_state' => 'system_idle', 'connection_state' => 'connected', 'policy_countable' => true,
+                    'started_at_utc' => '2026-12-12T16:49:19.997189Z', 'ended_at_utc' => '2026-12-12T16:54:19.997189Z'],
+                ['activity_state' => 'system_active', 'connection_state' => 'connected', 'policy_countable' => true,
+                    'started_at_utc' => '2026-12-12T16:54:19.997189Z', 'ended_at_utc' => '2026-12-12T17:00:00Z'],
+            ],
+            null, null, 0, 300, 0,
+            [['id' => 1, 'started_at_utc' => '2026-12-12T16:49:19.997189Z', 'ended_at_utc' => '2026-12-12T16:54:19.997189Z']],
+        );
+
+        self::assertSame(300, $result['approved_excluded_idle_seconds']);
+        self::assertSame([['id' => 1, 'seconds' => 300]], $result['idle_exclusion_breakdown']);
+        self::assertSame(0, $result['system_idle_seconds']);
+        self::assertSame(300, $result['gross_idle_seconds']);
+        self::assertSame(300, $result['observed_system_idle_seconds']);
+    }
+
     public function test_exclusion_window_outside_idle_is_a_noop(): void
     {
         $result = $this->calculator->calculateActivity(

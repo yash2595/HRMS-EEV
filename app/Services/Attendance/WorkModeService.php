@@ -471,8 +471,12 @@ class WorkModeService
         $idleExclusionRows = app(IdleExceptionService::class)->exclusionsForEmployee($employeeId);
         $idleExclusionRanges = array_map(fn ($row): array => [
             'id' => (int) $row->getKey(),
-            'started_at_utc' => $row->started_at_utc->utc()->toIso8601String(),
-            'ended_at_utc' => $row->ended_at_utc->utc()->toIso8601String(),
+            // Microsecond-preserving format: toIso8601String() drops the
+            // fraction, and the calculator floors microsecond overlaps to
+            // whole seconds — a 300.000s window ending at ...19.997189
+            // read back as ...19.000000 and excluded only 299s (Dec 2026).
+            'started_at_utc' => $row->started_at_utc->utc()->format('Y-m-d\TH:i:s.u\Z'),
+            'ended_at_utc' => $row->ended_at_utc->utc()->format('Y-m-d\TH:i:s.u\Z'),
         ], $idleExclusionRows);
         $activityTotals = $this->summaryCalculator->calculateActivity(
             $sessionRanges,
@@ -660,8 +664,12 @@ class WorkModeService
         $idleExclusionRows = app(IdleExceptionService::class)->exclusionsForEmployee($employeeId);
         $idleExclusionRanges = array_map(fn ($row): array => [
             'id' => (int) $row->getKey(),
-            'started_at_utc' => $row->started_at_utc->utc()->toIso8601String(),
-            'ended_at_utc' => $row->ended_at_utc->utc()->toIso8601String(),
+            // Microsecond-preserving format: toIso8601String() drops the
+            // fraction, and the calculator floors microsecond overlaps to
+            // whole seconds — a 300.000s window ending at ...19.997189
+            // read back as ...19.000000 and excluded only 299s (Dec 2026).
+            'started_at_utc' => $row->started_at_utc->utc()->format('Y-m-d\TH:i:s.u\Z'),
+            'ended_at_utc' => $row->ended_at_utc->utc()->format('Y-m-d\TH:i:s.u\Z'),
         ], $idleExclusionRows);
 
         $page->setCollection($days->map(function (AttendanceDay $day) use ($employeeId, $sessions, $breaks, $modes, $computer, $approved, $workSummaryStatuses, $idleExclusionRows, $idleExclusionRanges): array {

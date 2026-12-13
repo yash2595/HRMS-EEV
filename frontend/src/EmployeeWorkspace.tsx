@@ -791,6 +791,19 @@ export function EmployeeWorkspaceDashboard({
   const liveProductivityPct = (sysSec + idleSec) > 0
     ? Math.round((sysSec / (sysSec + idleSec)) * 100)
     : null;
+  // Counted productivity (Dec 2026, data-accuracy audit): the server's
+  // activity.productivity_percent is policy-counted time after approved
+  // exclusions (99% on the audited day), while the observed active-input
+  // ratio above is raw Electron telemetry (37%). The Activity Breakdown
+  // header shows the counted figure so the dashboard never contradicts
+  // the API; the donut underneath still shows observed input.
+  const countedProductivityPct = (() => {
+    const fromCompleted = Number(completedAct.productivity_percent);
+    if (Number.isFinite(fromCompleted)) return Math.round(fromCompleted);
+    const fromLive = Number(actSource.productivity_percent);
+    return Number.isFinite(fromLive) ? Math.round(fromLive) : null;
+  })();
+  const breakdownProductivityPct = countedProductivityPct ?? liveProductivityPct;
   const presenceDevice = presenceQuery.data?.data?.[0];
 
   // Productive Hours (audit #12): Login − Idle − Break. Prefer the server's
@@ -1194,7 +1207,7 @@ export function EmployeeWorkspaceDashboard({
             {presenceDevice ? (
               <div>
                 <b>Desktop ({presenceDevice.device_name ?? 'Companion'})</b>: {formatEnumText(String(presenceDevice.connection_state ?? 'unknown'))} · {formatEnumText(String(presenceDevice.work_state ?? 'unknown'))}
-                {liveProductivityPct !== null ? <span style={{ color: '#5ee0a0', fontWeight: 700 }}> · {liveProductivityPct}% active input</span> : null}
+                {liveProductivityPct !== null ? <span style={{ color: '#5ee0a0', fontWeight: 700 }}> · {liveProductivityPct}% observed input</span> : null}
               </div>
             ) : 'EEV Workforce Desktop must be installed, paired, open, and connected before either work mode can clock in.'}
             <small style={{ display: 'block', marginTop: 6 }}>Both tracked and manual activity require an active paired EEV desktop with a fresh server heartbeat.</small>
@@ -1281,11 +1294,11 @@ export function EmployeeWorkspaceDashboard({
                   <span>Activity Breakdown</span>
                 </span>
               </h3>
-              <small>Electron observed activity; attendance-policy status is shown separately</small>
+              <small>Electron observed activity; productivity counts policy-counted time after approved exclusions — policy status is shown separately</small>
             </div>
-            {liveProductivityPct !== null && (
-              <span className="pill" style={{ '--c': liveProductivityPct >= 75 ? '#1f9d63' : '#d98a1f' } as CSSProperties}>
-                <i />{liveProductivityPct}% Active Input
+            {breakdownProductivityPct !== null && (
+              <span className="pill" style={{ '--c': breakdownProductivityPct >= 75 ? '#1f9d63' : '#d98a1f' } as CSSProperties}>
+                <i />{breakdownProductivityPct}% Productive
               </span>
             )}
           </div>
