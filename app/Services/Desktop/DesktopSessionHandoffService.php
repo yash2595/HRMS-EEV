@@ -376,6 +376,123 @@ class DesktopSessionHandoffService
             ? $code : null;
     }
 
+    /**
+     * Self-heal: a paired device heartbeating without a valid binding gets a
+     * fresh pending handoff for the employee's active portal session, so the
+     * companion re-links on this cycle with no user click. The code only ever
+     * travels in the authenticated heartbeat response to the paired device —
+     * the same trust as a portal-issued pending handoff. Returns the code to
+     * hand to the companion, or null when there is no live portal session to
+     * link to. (2026-12-13: a dropped binding previously left the user
+     * disconnected until a manual Connect click or the frontend retry.)
+     */
+    public function ensurePendingHandoffForDevice(DesktopDevice $device, User $actor, CarbonImmutable $now): ?string
+    {
+        $existing = $this->pendingHandoffForDevice($device);
+        if ($existing !== null) {
+            return $existing;
+        }
+        if (! $actor->canCompleteAuthentication() || ! $this->isEligibleForDesktopAccess($actor, $now)) {
+            return null;
+        }
+        $employee = Employee::query()
+            ->where('user_id', $actor->getKey())
+            ->where('status', 'active')
+            ->whereNull('archived_at')
+            ->whereNull('employment_ended_at')
+            ->first();
+        if ($employee === null || (int) $device->employee_id !== (int) $employee->getKey()) {
+            return null;
+        }
+
+        $lifetimeSeconds = max(60, (int) config('session.lifetime', 120) * 60);
+        $accessSession = DB::table('system_access_sessions')
+            ->where('employee_id', $employee->getKey())
+            ->where('status', 'active')
+            ->whereNull('logged_out_at_utc')
+            ->where('updated_at', '>=', $now->subSeconds($lifetimeSeconds)->format('Y-m-d H:i:s.u'))
+            ->orderByDesc('updated_at')
+            ->first(['id', 'logged_in_at_utc', 'session_fingerprint']);
+        if ($accessSession === null
+            || ! $this->withinMaximumSessionDuration($accessSession->logged_in_at_utc, $now)
+            || ! $this->isLiveBrowserSession((int) $actor->getKey(), (string) $accessSession->session_fingerprint, $now)) {
+            return null;
+        }
+
+        $cache = Cache::store('database');
+        $previousBinding = $cache->get($this->activeSessionKey((int) $device->getKey()));
+        $workspaceRoleId = is_array($previousBinding) ? (int) ($previousBinding['workspace_role_id'] ?? 0) : 0;
+        if ($workspaceRoleId < 1
+            || ! $actor->roles()->whereKey($workspaceRoleId)->where('roles.guard_name', 'web')->exists()) {
+            $workspaceRoleId = (int) ($actor->roles()->where('roles.guard_name', 'web')->orderBy('roles.id')->value('roles.id') ?? 0);
+        }
+        if ($workspaceRoleId < 1) {
+            return null;
+        }
+
+        $mfaConfirmedAt = $actor->two_factor_confirmed_at?->utc()->format('Y-m-d H:i:s.u');
+        $mfaSecretDigest = $mfaConfirmedAt !== null
+            ? hash('sha256', (string) $actor->two_factor_secret)
+            : null;
+        $ttl = max(30, (int) config('desktop.session_handoff_ttl_seconds', 90));
+        $expiresAt = $now->addSeconds($ttl);
+        $handoffCode = bin2hex(random_bytes(32));
+        $handoffHash = hash('sha256', $handoffCode);
+        $sessionRef = $this->accessSessions->sessionReference((int) $employee->getKey(), (int) $accessSession->id);
+
+        $issued = $cache->lock($this->deviceLockKey((int) $device->getKey()), 5)->block(3, function () use (
+            $cache, $device, $employee, $accessSession, $handoffCode, $handoffHash,
+            $sessionRef, $workspaceRoleId, $mfaConfirmedAt, $mfaSecretDigest, $expiresAt, $ttl,
+        ): ?string {
+            // Another heartbeat may have issued (or linked) while we waited.
+            $pending = $this->pendingHandoffForDevice($device);
+            if ($pending !== null) {
+                return $pending;
+            }
+            $binding = $cache->get($this->activeSessionKey((int) $device->getKey()));
+            if (is_array($binding) && ($binding['confirmed'] ?? false) === true
+                && (int) ($binding['system_access_session_id'] ?? 0) === (int) $accessSession->id) {
+                return null; // Already linked to this session; nothing to heal.
+            }
+            $cache->put($this->handoffKey($handoffHash), [
+                'device_id' => (int) $device->getKey(),
+                'employee_id' => (int) $employee->getKey(),
+                'system_access_session_id' => (int) $accessSession->id,
+                'session_ref' => $sessionRef,
+                'workspace_role_id' => $workspaceRoleId,
+                'mfa_confirmed_at_utc' => $mfaConfirmedAt,
+                'mfa_secret_digest' => $mfaSecretDigest,
+                'expires_at_utc' => $expiresAt->format('Y-m-d\TH:i:s.u\Z'),
+            ], $ttl);
+            $cache->put($this->currentHandoffKey((int) $device->getKey()), $handoffHash, $ttl);
+            $cache->put($this->pendingHandoffKey((int) $device->getKey()), Crypt::encryptString($handoffCode), $ttl);
+            $cache->put($this->activeSessionKey((int) $device->getKey()), [
+                'system_access_session_id' => (int) $accessSession->id,
+                'employee_id' => (int) $employee->getKey(),
+                'user_id' => (int) $employee->user_id,
+                'workspace_role_id' => $workspaceRoleId,
+                'mfa_confirmed_at_utc' => $mfaConfirmedAt,
+                'mfa_secret_digest' => $mfaSecretDigest,
+                'confirmed' => false,
+            ], $this->sessionBindingTtl($accessSession->logged_in_at_utc));
+
+            return $handoffCode;
+        });
+
+        if (is_string($issued) && $issued === $handoffCode) {
+            try {
+                $this->audit->record($actor, 'desktop.session_handoff.auto_issued', 'desktop_device', (int) $device->getKey(), null, [
+                    'employee_id' => (int) $employee->getKey(),
+                    'expires_at_utc' => $expiresAt->format('Y-m-d\TH:i:s.u\Z'),
+                ]);
+            } catch (\Throwable) {
+                // Handoff security does not depend on audit storage availability.
+            }
+        }
+
+        return $issued;
+    }
+
     /** @return array<string, mixed> */
     public function issue(User $actor, Request $request, ?int $deviceId = null): array
     {
@@ -449,6 +566,18 @@ class DesktopSessionHandoffService
                     'name' => $activeDevice->device_name.' (Device '.$activeDevice->getKey().')',
                 ])->all(),
             ];
+        }
+
+        // A confirmed link to THIS browser session already exists: never
+        // destroy it to issue a redundant handoff. Readiness can read false
+        // transiently (a heartbeat a few seconds stale); clearing here used
+        // to disconnect a working companion (2026-12-13).
+        $existingBinding = Cache::store('database')->get($this->activeSessionKey((int) $device->getKey()));
+        if (is_array($existingBinding)
+            && ($existingBinding['confirmed'] ?? false) === true
+            && (int) ($existingBinding['system_access_session_id'] ?? 0) === (int) $accessSession['system_access_session_id']
+            && (int) ($existingBinding['employee_id'] ?? 0) === (int) $employee->getKey()) {
+            return ['status' => 'connected', 'device_id' => (int) $device->getKey(), 'devices' => []];
         }
 
         $ttl = max(30, (int) config('desktop.session_handoff_ttl_seconds', 90));
@@ -758,8 +887,11 @@ class DesktopSessionHandoffService
             || ! $user->roles()->whereKey((int) ($binding['workspace_role_id'] ?? 0))
                 ->where('roles.guard_name', 'web')->exists()
             || ! $this->isLiveBrowserSession((int) $user->getKey(), (string) $accessSession->session_fingerprint, $now)) {
-            $cache->forget($this->activeSessionKey($deviceId));
-
+            // Pure read: a validation check must NEVER destroy the binding.
+            // Deleting it here turned every transient failure (stale pulse,
+            // clock skew, a race with re-login) into a permanent disconnect
+            // with no recovery (2026-12-13). The binding is only replaced
+            // by a fresh issue/consume or cleared on logout/revoke.
             return false;
         }
 
@@ -848,9 +980,9 @@ class DesktopSessionHandoffService
     {
         $cache = Cache::store('database');
         DesktopDevice::query()->where('employee_id', $employeeId)->where('status', 'active')->orderBy('id')->pluck('id')
-            ->each(function ($deviceId) use ($cache, $onlyAccessSessionIds): void {
+            ->each(function ($deviceId) use ($cache, $employeeId, $onlyAccessSessionIds): void {
                 $deviceId = (int) $deviceId;
-                $cache->lock($this->deviceLockKey($deviceId), 5)->block(3, function () use ($cache, $deviceId, $onlyAccessSessionIds): void {
+                $cache->lock($this->deviceLockKey($deviceId), 5)->block(3, function () use ($cache, $deviceId, $employeeId, $onlyAccessSessionIds): void {
                     $bindingKey = $this->activeSessionKey($deviceId);
                     $binding = $cache->get($bindingKey);
                     if ($onlyAccessSessionIds !== null
@@ -866,6 +998,17 @@ class DesktopSessionHandoffService
                     }
                     $cache->forget($currentKey);
                     $cache->forget($this->pendingHandoffKey($deviceId));
+                    if (is_array($binding)) {
+                        // Every binding deletion is logged with its context so
+                        // a disconnect is never a mystery again (2026-12-13).
+                        Log::info('desktop.binding.cleared', [
+                            'via' => 'clear_employee_handoffs',
+                            'device_id' => $deviceId,
+                            'employee_id' => $employeeId,
+                            'system_access_session_id' => (int) ($binding['system_access_session_id'] ?? 0),
+                            'confirmed' => ($binding['confirmed'] ?? false) === true,
+                        ]);
+                    }
                     $cache->forget($bindingKey);
                 });
             });
@@ -877,13 +1020,30 @@ class DesktopSessionHandoffService
         $key = $this->activeSessionKey($deviceId);
         $binding = $cache->get($key);
         if (is_array($binding) && (int) ($binding['system_access_session_id'] ?? 0) === $accessSessionId) {
+            Log::info('desktop.binding.cleared', [
+                'via' => 'clear_device_binding',
+                'device_id' => $deviceId,
+                'system_access_session_id' => $accessSessionId,
+                'confirmed' => ($binding['confirmed'] ?? false) === true,
+            ]);
             $cache->forget($key);
         }
     }
 
     public function clearDeviceBindingForDevice(int $deviceId): void
     {
-        Cache::store('database')->forget($this->activeSessionKey($deviceId));
+        $cache = Cache::store('database');
+        $key = $this->activeSessionKey($deviceId);
+        $binding = $cache->get($key);
+        if (is_array($binding)) {
+            Log::info('desktop.binding.cleared', [
+                'via' => 'clear_device_binding_for_device',
+                'device_id' => $deviceId,
+                'system_access_session_id' => (int) ($binding['system_access_session_id'] ?? 0),
+                'confirmed' => ($binding['confirmed'] ?? false) === true,
+            ]);
+        }
+        $cache->forget($key);
     }
 
     public function clearConfirmedDeviceBindingForDevice(int $deviceId): void
@@ -893,6 +1053,12 @@ class DesktopSessionHandoffService
             $key = $this->activeSessionKey($deviceId);
             $binding = $cache->get($key);
             if (is_array($binding) && ($binding['confirmed'] ?? false) === true) {
+                Log::info('desktop.binding.cleared', [
+                    'via' => 'clear_confirmed_device_binding',
+                    'device_id' => $deviceId,
+                    'system_access_session_id' => (int) ($binding['system_access_session_id'] ?? 0),
+                    'confirmed' => true,
+                ]);
                 $cache->forget($key);
             }
         });

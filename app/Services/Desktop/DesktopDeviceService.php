@@ -351,19 +351,21 @@ class DesktopDeviceService
             $now = CarbonImmutable::now('UTC');
             $businessTimezone = (string) config('app.business_timezone', 'Asia/Kolkata');
             $businessDayBounds = $this->businessDayWindow->for($now, $businessTimezone);
-            $systemAccessSessionId = (int) ($data['system_access_session_id'] ?? 0);
-            if ($systemAccessSessionId < 1 || ! $this->sessionHandoffs->isBoundSessionActive(
-                (int) $locked->getKey(),
-                (int) $employee->getKey(),
-                $systemAccessSessionId,
-                $now,
-            )) {
-                // A freshly running desktop without a browser session must not
-                // leave an old cached handoff looking connected in the portal.
-                // A pending one-time handoff is an unconfirmed binding. The
-                // companion heartbeats before consuming it, so only remove a
-                // previously confirmed session that has become invalid.
-                $this->sessionHandoffs->clearConfirmedDeviceBindingForDevice((int) $locked->getKey());
+            // The server binding is the authority on the link, not the
+            // session id the companion happened to send. A stale or zero id
+            // (race right after linking, restart, a response that predates
+            // the link) must never destroy a confirmed binding — that used
+            // to disconnect a working companion with no recovery until a
+            // manual Connect click (2026-12-13). If a valid binding exists,
+            // honour it and tell the companion which session it is bound to
+            // so it can sync its credentials.
+            $boundSessionId = $this->sessionHandoffs->activeSystemAccessSessionId($locked, $user, $now);
+            if ($boundSessionId === null) {
+                // No valid binding. Keep whatever binding exists (it may be
+                // unconfirmed or point at a closed session; the next issue
+                // replaces it), clear only the lease, and self-heal: hand
+                // the companion a pending handoff for the employee's active
+                // portal session so it re-links on this cycle.
                 $this->clearLease($locked);
                 $locked->forceFill([
                     'last_heartbeat_at_utc' => $now->format('Y-m-d H:i:s.u'),
@@ -377,7 +379,7 @@ class DesktopDeviceService
                     'server_now_utc' => $now->format('Y-m-d\\TH:i:s.u\\Z'),
                     'connection_state' => 'online',
                     'browser_session_active' => false,
-                    'pending_handoff_code' => $this->sessionHandoffs->pendingHandoffForDevice($locked),
+                    'pending_handoff_code' => $this->sessionHandoffs->ensurePendingHandoffForDevice($locked, $user, $now),
                     'work_state' => 'unknown',
                     'activity_state' => 'unknown',
                     'idle_threshold_seconds' => app(IdleControlSetting::class)->effectiveThresholdSeconds(),
@@ -390,6 +392,7 @@ class DesktopDeviceService
                 ];
             }
 
+            $systemAccessSessionId = $boundSessionId;
             $context = $this->currentWorkContext($employee, $now);
             $officeCheckInVerified = $context['session'] instanceof AttendanceSession
                 && $context['session']->work_mode === 'office'
@@ -468,6 +471,7 @@ class DesktopDeviceService
                             'server_now_utc' => $now->format('Y-m-d\\TH:i:s.u\\Z'),
                             'connection_state' => 'online',
                             'browser_session_active' => true,
+                            'system_access_session_id' => $boundSessionId,
                             'work_state' => 'unknown',
                             'activity_state' => 'unknown',
                             'idle_threshold_seconds' => app(IdleControlSetting::class)->effectiveThresholdSeconds(),
@@ -516,6 +520,7 @@ class DesktopDeviceService
                 'server_now_utc' => $now->format('Y-m-d\TH:i:s.u\Z'),
                 'connection_state' => 'online',
                 'browser_session_active' => true,
+                'system_access_session_id' => $boundSessionId,
                 'work_state' => $context['work_state'],
                 'activity_state' => $activityState,
                 'idle_threshold_seconds' => app(IdleControlSetting::class)->effectiveThresholdSeconds(),

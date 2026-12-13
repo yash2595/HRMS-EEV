@@ -16,7 +16,7 @@ const { DesktopPairingLifecycle } = require('./pairing-lifecycle.cjs');
 const { tryConsumePendingHandoff } = require('./pending-handoff.cjs');
 const { isRetryableRequestFailure, requestFailureReason } = require('./request-failure.cjs');
 const { runManualSync } = require('./manual-sync.cjs');
-const { nextHeartbeatDelayMs } = require('./heartbeat-policy.cjs');
+const { nextHeartbeatDelayMs, shouldClearBoundSession, sessionIdToAdopt } = require('./heartbeat-policy.cjs');
 const { nextBackoffCap, jitteredBackoff } = require('./retry-backoff.cjs');
 const { DesktopSessionLifecycle, startupAuthorizationIntent } = require('./session-lifecycle.cjs');
 const { shouldContinueForNewSession } = require('./session-shutdown.cjs');
@@ -711,11 +711,12 @@ async function heartbeatNow() {
     const locationSample = locationSharingEnabled && locationSampleRequired
       && Number.isFinite(sampleTime) && Date.now() - sampleTime <= 120_000
       ? latestLocationSample : null;
+    const sentSessionId = credentials.systemAccessSessionId;
     const response = await api().heartbeat(
       credentials.accessToken,
       normalizeServerState(activityState),
       new Date().toISOString(),
-      credentials.systemAccessSessionId,
+      sentSessionId,
       { locationSharingEnabled, locationSample },
     );
     let handoffResult;
@@ -781,8 +782,18 @@ async function heartbeatNow() {
       locationCaptureStatus = response?.location_status ?? (locationSample ? 'checking' : 'waiting_for_location');
       if (!locationSample) latestLocationSample = null;
     }
-    if (response?.browser_session_active === false && Number.isInteger(credentials.systemAccessSessionId)
-      && !handoffRetrying && !handoffLinkFailed) {
+    const adoptedSessionId = sessionIdToAdopt(response?.system_access_session_id, credentials.systemAccessSessionId);
+    if (adoptedSessionId !== null) {
+      credentials.systemAccessSessionId = adoptedSessionId;
+      saveCredentials();
+    }
+    if (shouldClearBoundSession({
+      browserSessionActive: response?.browser_session_active,
+      sentSessionId,
+      currentSessionId: credentials.systemAccessSessionId,
+      handoffRetrying,
+      handoffLinkFailed,
+    })) {
       clearBoundSession();
       lastMessage = 'The previous browser session ended or expired. This desktop stays paired and will reconnect when you sign in to the portal again; local records are preserved.';
       publish();
