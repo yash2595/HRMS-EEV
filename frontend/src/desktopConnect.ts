@@ -30,9 +30,39 @@ const defaultNavigate: DesktopConnectNavigator = (url: string) => {
   window.location.assign(url);
 };
 
+export const DESKTOP_STALE_REPLACE_AFTER_MS = 10 * 60 * 1000;
+
+/**
+ * A paired desktop is abandoned when the server says its heartbeat is
+ * stale AND the last heartbeat is older than the server's auto-replace
+ * window (10 minutes — the same window createEnrollment uses to
+ * auto-revoke a stale device), or when the account was never registered.
+ * A session link cannot revive an abandoned desktop: the companion that
+ * owns it is gone (quit, reinstalled, another machine), so the only
+ * working action is a fresh auto-pair, which auto-revokes the stale
+ * device server-side. A merely-stale heartbeat (under 10 minutes) is
+ * NOT abandoned — the companion may still check in.
+ */
+export function isDesktopAbandoned(readiness: {
+  state?: string;
+  last_heartbeat_at_utc?: string | null;
+} | null | undefined): boolean {
+  if (!readiness) return false;
+  if (readiness.state === 'not_registered') return true;
+  if (readiness.state !== 'stale') return false;
+  const last = Date.parse(readiness.last_heartbeat_at_utc ?? '');
+  if (!Number.isFinite(last)) return true;
+  return Date.now() - last >= DESKTOP_STALE_REPLACE_AFTER_MS;
+}
+
 export function desktopConnectErrorMessage(failure: unknown): string {
   if (failure instanceof ApiError && failure.status === 409) {
-    return 'A desktop is already paired to this account. Revoke it under Sessions & devices, then connect again.';
+    // The server's message already names the exact block (fresh device
+    // paired vs a pending pairing code) — surface it instead of a
+    // generic "already paired" line, which is wrong for the pending case.
+    return failure.message.trim()
+      ? failure.message
+      : 'A desktop is already paired to this account. Revoke it under Sessions & devices, then connect again.';
   }
   if (failure instanceof ApiError && failure.status === 429) {
     const seconds = failure.retryAfterSeconds ?? 60;

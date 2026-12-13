@@ -3,6 +3,7 @@ import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   desktopConnectErrorMessage,
+  isDesktopAbandoned,
   useDesktopConnect,
 } from './desktopConnect';
 import { ApiError } from './api';
@@ -94,7 +95,7 @@ describe('useDesktopConnect', () => {
     expect(result.current.error).toMatch(/did not return a desktop link/i);
   });
 
-  it('fails with the revoke hint when a fresh device is already paired (409)', async () => {
+  it('fails with the server message when a fresh device is already paired (409)', async () => {
     installFetchMock({
       autoPair: () => jsonResponse({ message: 'This account or computer already has an active or pending EEV pairing.' }, 409),
     });
@@ -107,7 +108,7 @@ describe('useDesktopConnect', () => {
 
     expect(navigate).not.toHaveBeenCalled();
     expect(result.current.status).toBe('failed');
-    expect(result.current.error).toMatch(/Revoke it under Sessions & devices/i);
+    expect(result.current.error).toMatch(/already has an active or pending EEV pairing/i);
   });
 
   it('does not fire a second auto-pair while a connect is already launched', async () => {
@@ -155,5 +156,43 @@ describe('desktopConnectErrorMessage', () => {
   it('falls back to the API message for other failures', () => {
     expect(desktopConnectErrorMessage(new ApiError(500, 'The server could not complete this request.')))
       .toMatch(/server could not complete/i);
+  });
+
+  it('surfaces the server message for a 409 instead of a generic already-paired line', () => {
+    expect(desktopConnectErrorMessage(new ApiError(409, 'This account already has a pending desktop pairing. Finish or cancel it before starting another.')))
+      .toMatch(/pending desktop pairing/i);
+    expect(desktopConnectErrorMessage(new ApiError(409, 'This account already has a pending desktop pairing. Finish or cancel it before starting another.')))
+      .not.toMatch(/already paired to this account/i);
+  });
+});
+
+describe('isDesktopAbandoned', () => {
+  const elevenMinutesAgo = new Date(Date.now() - 11 * 60 * 1000).toISOString();
+  const fiveMinutesAgo = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+
+  it('treats a stale heartbeat older than 10 minutes as abandoned', () => {
+    expect(isDesktopAbandoned({ state: 'stale', last_heartbeat_at_utc: elevenMinutesAgo })).toBe(true);
+  });
+
+  it('does not treat a recently-stale heartbeat as abandoned', () => {
+    expect(isDesktopAbandoned({ state: 'stale', last_heartbeat_at_utc: fiveMinutesAgo })).toBe(false);
+  });
+
+  it('treats a stale state with no heartbeat at all as abandoned', () => {
+    expect(isDesktopAbandoned({ state: 'stale', last_heartbeat_at_utc: null })).toBe(true);
+  });
+
+  it('treats never-registered as abandoned', () => {
+    expect(isDesktopAbandoned({ state: 'not_registered', last_heartbeat_at_utc: null })).toBe(true);
+  });
+
+  it('does not treat a fresh-but-unbound device as abandoned', () => {
+    expect(isDesktopAbandoned({ state: 'not_connected', last_heartbeat_at_utc: fiveMinutesAgo })).toBe(false);
+    expect(isDesktopAbandoned({ state: 'connected', last_heartbeat_at_utc: fiveMinutesAgo })).toBe(false);
+  });
+
+  it('returns false without readiness data', () => {
+    expect(isDesktopAbandoned(null)).toBe(false);
+    expect(isDesktopAbandoned(undefined)).toBe(false);
   });
 });

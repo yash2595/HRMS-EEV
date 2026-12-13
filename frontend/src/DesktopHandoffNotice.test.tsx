@@ -101,7 +101,7 @@ describe('DesktopHandoffNotice one-click connect', () => {
     await waitFor(() => expect(screen.getByText(/Copy this link into EEV Desktop Companion/i)).toBeTruthy());
   });
 
-  it('shows the revoke hint and does not navigate when auto-pair 409s', async () => {
+  it('shows the server message and does not navigate when auto-pair 409s', async () => {
     installFetchMock({
       autoPair: () => jsonResponse({ message: 'This account or computer already has an active or pending EEV pairing.' }, 409),
     });
@@ -110,10 +110,53 @@ describe('DesktopHandoffNotice one-click connect', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Connect EEV Desktop' }));
 
-    await waitFor(() => expect(screen.getByText(/Revoke it under Sessions & devices/i)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/already has an active or pending EEV pairing/i)).toBeTruthy());
     expect(navigate).not.toHaveBeenCalled();
     // The button stays available for a retry after the failure.
     expect(screen.getByRole('button', { name: 'Connect EEV Desktop' })).toBeTruthy();
+  });
+
+  it('lets an abandoned stale device connect without picking it from the device list', () => {
+    const devices = [{ id: 24, name: 'EEV Workforce Windows Desktop (Device 24)' }];
+    render(
+      <DesktopHandoffNotice
+        handoff={{ status: 'device_selection_required', devices }}
+        availableDevices={devices}
+        canPair
+        desktopHeartbeatFresh={false}
+        readinessState="stale"
+        connectStatus="idle"
+        connectError=""
+        connectLaunchUrl={null}
+        allowConnectWithoutDevice
+        onConnect={() => undefined}
+      />,
+    );
+
+    // No device picker: the stale device is replaced, not selected.
+    expect(screen.queryByLabelText('Paired desktop device')).toBeNull();
+    const button = screen.getByRole('button', { name: 'Connect EEV Desktop' });
+    expect((button as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('still requires picking a device when the paired device is not abandoned', () => {
+    const devices = [{ id: 24, name: 'EEV Workforce Windows Desktop (Device 24)' }];
+    render(
+      <DesktopHandoffNotice
+        handoff={{ status: 'device_selection_required', devices }}
+        availableDevices={devices}
+        canPair
+        desktopHeartbeatFresh={false}
+        readinessState="not_connected"
+        connectStatus="idle"
+        connectError=""
+        connectLaunchUrl={null}
+        onConnect={() => undefined}
+      />,
+    );
+
+    expect(screen.getByLabelText('Paired desktop device')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Connect EEV Desktop' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('shows the connected state with no connect action when the heartbeat is fresh', () => {

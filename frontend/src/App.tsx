@@ -23,7 +23,7 @@ const IdleExceptionsPage = lazy(() => import('./IdleExceptionsPage').then((modul
 const InitialOrganizationSetup = lazy(() => import('./RoleWorkspacePages').then((module) => ({ default: module.InitialOrganizationSetup })));
 import { onboardingDashboardAllowed } from './onboarding';
 import { DesktopOnboardingWizard, isDesktopOnboardingSkipped } from './DesktopOnboardingWizard';
-import { useDesktopConnect, type DesktopConnectStatus } from './desktopConnect';
+import { isDesktopAbandoned, useDesktopConnect, type DesktopConnectStatus } from './desktopConnect';
 import { backgrounds, effectiveTheme, glass, isFlatDarkTheme, loadColorMode, loadTheme, saveColorMode, saveTheme, themeCssVariables, type ColorMode, type ThemeChoice } from './theme';
 import { ColorModeToggle } from './ColorModeToggle';
 import { canSwitchWorkspace, roleFromWorkspace, type Role } from './workspace';
@@ -458,7 +458,7 @@ function WorkspaceSelection({ user, onSelect, busy }: { user: CurrentUser; onSel
   </AuthPanel>;
 }
 
-export function DesktopHandoffNotice({ handoff, availableDevices, canPair, desktopHeartbeatFresh, readinessState, handoffError, retryAt = 0, connectStatus, connectError, connectLaunchUrl, onConnect }: { handoff: DesktopHandoff | null; availableDevices: { id: number; name: string }[]; canPair: boolean; desktopHeartbeatFresh: boolean; readinessState?: string; handoffError?: string; retryAt?: number; connectStatus: DesktopConnectStatus; connectError: string; connectLaunchUrl: string | null; onConnect: (deviceId?: number) => void }) {
+export function DesktopHandoffNotice({ handoff, availableDevices, canPair, desktopHeartbeatFresh, readinessState, handoffError, retryAt = 0, connectStatus, connectError, connectLaunchUrl, allowConnectWithoutDevice = false, onConnect }: { handoff: DesktopHandoff | null; availableDevices: { id: number; name: string }[]; canPair: boolean; desktopHeartbeatFresh: boolean; readinessState?: string; handoffError?: string; retryAt?: number; connectStatus: DesktopConnectStatus; connectError: string; connectLaunchUrl: string | null; allowConnectWithoutDevice?: boolean; onConnect: (deviceId?: number) => void }) {
   const [deviceId, setDeviceId] = useState('');
   const [copiedUrl, setCopiedUrl] = useState('');
   const [handoffClock, setHandoffClock] = useState(Date.now);
@@ -501,12 +501,12 @@ export function DesktopHandoffNotice({ handoff, availableDevices, canPair, deskt
   if (cooldownSeconds > 0) message = `The server is cooling down desktop reconnect requests. It will retry automatically in ${cooldownSeconds}s. Keep the portal and companion open.`;
   return <section className="desktop-handoff" aria-label="Desktop companion status">
     <div><strong>Desktop companion</strong><p role="status">{message}</p></div>
-    {canPair && !connecting && <button type="button" className="primary-button" disabled={cooldownSeconds > 0 || (needsDeviceSelection && !deviceId) || handoff.status === 'checking'} onClick={() => onConnect(deviceId ? Number(deviceId) : undefined)}>{cooldownSeconds > 0 ? `Retry in ${cooldownSeconds}s` : handoff.status === 'checking' ? 'Checking…' : 'Connect EEV Desktop'}</button>}
+    {canPair && !connecting && <button type="button" className="primary-button" disabled={cooldownSeconds > 0 || (needsDeviceSelection && !deviceId && !allowConnectWithoutDevice) || handoff.status === 'checking'} onClick={() => onConnect(deviceId ? Number(deviceId) : undefined)}>{cooldownSeconds > 0 ? `Retry in ${cooldownSeconds}s` : handoff.status === 'checking' ? 'Checking…' : 'Connect EEV Desktop'}</button>}
     {canPair && connecting && <button type="button" className="primary-button" disabled>Connecting…</button>}
     {!canPair && <p className="status">Desktop pairing needs the manage-own-devices permission for this workspace.</p>}
     {connectError && !connecting && <p className="inline-error" role="alert">{connectError}</p>}
     {connectLaunchUrl && (connecting || connectStatus === 'failed') && <div className="desktop-actions"><button type="button" className="text-button" onClick={() => void copyLink(connectLaunchUrl, 'Desktop link')}>Link not opening? Copy it</button></div>}
-    {(availableDevices.length > 1 || needsDeviceSelection) && <div className="desktop-actions">
+    {!allowConnectWithoutDevice && (availableDevices.length > 1 || needsDeviceSelection) && <div className="desktop-actions">
       <select aria-label="Paired desktop device" value={deviceId} onChange={(event) => setDeviceId(event.target.value)}>
         <option value="">Select device</option>{(availableDevices.length > 0 ? availableDevices : handoff.devices ?? []).map((device) => <option value={device.id} key={device.id}>{device.name}</option>)}
       </select>
@@ -630,7 +630,7 @@ export function App() {
   // while no desktop device is paired and the desktop is not connected.
   // Skipping sets a per-browser flag; dismissing hides it for this session.
   const showDesktopOnboarding = role === 'Employee' && onboardingAllowed
-    && desktopDevicesQuery.isSuccess && activeDesktopDevices.length === 0
+    && desktopDevicesQuery.isSuccess && (activeDesktopDevices.length === 0 || isDesktopAbandoned(readinessData))
     && readinessData?.connected === false
     && !desktopOnboardingDismissed && !isDesktopOnboardingSkipped();
   const restoredDesktopHandoff: DesktopHandoff = useMemo(() => desktopDevicesQuery.isSuccess
@@ -693,12 +693,18 @@ export function App() {
   useEffect(() => {
     if (!user || user.initial_setup_required || role !== 'Employee') return;
     if (!workspace?.permissions.includes('desktop.devices.manage-own')) return;
-    if (!desktopDevicesQuery.isSuccess || activeDesktopDevices.length > 0) return;
-    if (readinessData && readinessData.state !== 'not_registered') return;
+    if (!desktopDevicesQuery.isSuccess || !desktopReadinessQuery.isSuccess) return;
+    if (desktopOnline) return;
+    // Auto-pair when nothing was ever registered, or when the paired
+    // desktop is abandoned (stale heartbeat past the server's 10-minute
+    // auto-replace window) — the server auto-revokes it. A fresh device,
+    // or a merely-stale one that may still check in, is left alone: the
+    // session link is the right action there.
+    if (!readinessData || (readinessData.state !== 'not_registered' && !isDesktopAbandoned(readinessData))) return;
     if (autoPairAttemptedForUserRef.current === user.id) return;
     autoPairAttemptedForUserRef.current = user.id;
     void desktopConnectConnect();
-  }, [user, role, workspace, desktopDevicesQuery.isSuccess, activeDesktopDevices.length, readinessData, desktopConnectConnect]);
+  }, [user, role, workspace, desktopDevicesQuery.isSuccess, desktopReadinessQuery.isSuccess, desktopOnline, readinessData, desktopConnectConnect]);
   useEffect(() => {
     const expired = () => {
       const hadVerifiedSession = Boolean(queryClient.getQueryData(['me']));
@@ -790,6 +796,18 @@ export function App() {
   const connectPendingRef = useRef(false);
   const handleDesktopConnect = useCallback((deviceId?: number) => {
     if (desktopConnect.status === 'connecting' || desktopConnect.status === 'launched') return;
+    // Abandoned desktop (stale heartbeat past the server's 10-minute
+    // auto-replace window, or never registered): a session link cannot
+    // revive it — the companion that owns it is gone. Auto-pair instead;
+    // the server auto-revokes the stale device and issues a fresh
+    // pairing link. Without this, the button below kept opening a
+    // session link for the dead device and the fresh companion kept
+    // answering "Not paired".
+    if (isDesktopAbandoned(readinessData)) {
+      void desktopConnectConnect();
+      void queryClient.invalidateQueries({ queryKey: ['desktop-devices'] });
+      return;
+    }
     const handoff = desktopHandoff ?? restoredDesktopHandoff;
     const url = safeDesktopLaunchUrl(handoff?.launch_url);
     const expiry = Date.parse(handoff?.expires_at_utc ?? '');
@@ -808,7 +826,7 @@ export function App() {
     }
     void desktopConnectConnect();
     void queryClient.invalidateQueries({ queryKey: ['desktop-devices'] });
-  }, [desktopHandoff, restoredDesktopHandoff, activeDesktopDevices.length, desktopConnect.status, desktopConnectConnect, desktopConnectOpenLaunchUrl, requestDesktopHandoff, queryClient]);
+  }, [desktopHandoff, restoredDesktopHandoff, activeDesktopDevices.length, desktopConnect.status, desktopConnectConnect, desktopConnectOpenLaunchUrl, requestDesktopHandoff, queryClient, readinessData]);
   useEffect(() => {
     if (!connectPendingRef.current) return;
     if (desktopHandoff?.status === 'unavailable') {
@@ -1186,7 +1204,7 @@ export function App() {
       </header>
       {(switchError || logoutError) && <p className="inline-error" role="alert">{switchError || logoutError}</p>}
       <main className="content-panel">
-        <DesktopHandoffNotice handoff={desktopHandoff ?? restoredDesktopHandoff} availableDevices={activeDesktopDevices.map((device) => ({ id: device.id, name: `${device.device_name} (Device ${device.id})` }))} canPair={workspace!.permissions.includes('desktop.devices.manage-own')} desktopHeartbeatFresh={desktopHeartbeatFresh} readinessState={connectedToDifferentDevice ? 'device_mismatch' : readinessData?.state ?? (desktopReadinessQuery.isPending ? 'checking' : undefined)} handoffError={desktopHandoffError} retryAt={desktopHandoffRetryAt} connectStatus={desktopConnect.status} connectError={desktopConnect.error} connectLaunchUrl={desktopConnect.launchUrl} onConnect={handleDesktopConnect} />
+        <DesktopHandoffNotice handoff={desktopHandoff ?? restoredDesktopHandoff} availableDevices={activeDesktopDevices.map((device) => ({ id: device.id, name: `${device.device_name} (Device ${device.id})` }))} canPair={workspace!.permissions.includes('desktop.devices.manage-own')} desktopHeartbeatFresh={desktopHeartbeatFresh} readinessState={connectedToDifferentDevice ? 'device_mismatch' : readinessData?.state ?? (desktopReadinessQuery.isPending ? 'checking' : undefined)} handoffError={desktopHandoffError} retryAt={desktopHandoffRetryAt} connectStatus={desktopConnect.status} connectError={desktopConnect.error} connectLaunchUrl={desktopConnect.launchUrl} allowConnectWithoutDevice={isDesktopAbandoned(readinessData)} onConnect={handleDesktopConnect} />
         <Suspense fallback={<p role="status" className="status">Loading workspace page…</p>}>
           <div key={location.pathname} className="anim-page">
           <Routes><Route path="/onboarding" element={role === 'HR' || role === 'Admin'
