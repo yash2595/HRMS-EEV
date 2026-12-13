@@ -14,6 +14,7 @@ use App\Services\Employees\WfhEligibilityResolver;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 
 class AttendanceLocationVerifier
@@ -44,6 +45,26 @@ class AttendanceLocationVerifier
             && in_array('wfh', $attendanceExemptions, true)
             && $this->wfhEligibility->isEligibleForUpdate($employee, $nowUtc);
 
+        // Outside the Admin-specified shift — including weekends and Admin
+        // holidays — NO location is required for ANY work mode, and no
+        // geofence applies. After-hours work is overtime from anywhere.
+        // The Dec 12 fix only exempted the remote branch; office/field
+        // clock-ins after hours were still geofenced, which blocked a
+        // Sunday 21:07 clock-in 546 m from the office. Inside the shift
+        // the per-mode rules below stay in force.
+        if ($workMode !== 'remote' && $this->isOutsideOfficeHours($nowUtc, $employee)) {
+            return [
+                'latitude' => null,
+                'longitude' => null,
+                'accuracy_meters' => null,
+                'captured_at_utc' => $nowUtc,
+                'verification_status' => 'not_provided',
+                'approved_work_location_id' => null,
+                'policy_location_status' => 'OUTSIDE',
+                'official_duty_id' => null,
+            ];
+        }
+
         if ($workMode === 'remote') {
             if ($enforceSessionStartPolicy) {
                 $policyInput = $this->policyContext->forLogin($employee, $nowUtc, 'OUTSIDE');
@@ -63,7 +84,7 @@ class AttendanceLocationVerifier
             // the login gate) decides. Outside it, remote/overtime work from
             // anywhere needs no location, approved WFH or not. Inside office
             // hours the location requirement below stays in force.
-            $offHours = $this->isOutsideOfficeHours($nowUtc);
+            $offHours = $this->isOutsideOfficeHours($nowUtc, $employee);
 
             if ($location === null && ! $wfhExempt && ! $offHours) {
                 throw ValidationException::withMessages(['location' => 'A fresh location is required for this work session.']);
@@ -215,18 +236,52 @@ class AttendanceLocationVerifier
     /**
      * True when the server time is outside the admin-specified office-hours
      * window (OfficeHoursSetting, the same source of truth as the login
-     * gate). Weekends are always outside office hours. When no office-hours
-     * setting is stored, returns false so the previous location requirement
-     * stays in force instead of silently opening a new exemption.
+     * gate). Weekends are always outside office hours, and so is any day
+     * the Admin marked as a holiday. When no office-hours setting is
+     * stored, returns false so the previous location requirement stays in
+     * force instead of silently opening a new exemption.
      */
-    private function isOutsideOfficeHours(CarbonImmutable $nowUtc): bool
+    private function isOutsideOfficeHours(CarbonImmutable $nowUtc, ?Employee $employee = null): bool
     {
         $officeHours = app(OfficeHoursSetting::class)->get();
         if ($officeHours === null) {
             return false;
         }
 
-        return ! app(OfficeHoursSetting::class)->isInsideOfficeHours($nowUtc, $officeHours);
+        if (! app(OfficeHoursSetting::class)->isInsideOfficeHours($nowUtc, $officeHours)) {
+            return true;
+        }
+
+        // Inside the time window — but an Admin holiday still means no shift.
+        return $employee !== null && $this->isAdminHoliday($nowUtc, $officeHours['timezone'], $employee);
+    }
+
+    private function isAdminHoliday(CarbonImmutable $nowUtc, string $timezone, Employee $employee): bool
+    {
+        if (! Schema::hasTable('holidays')) {
+            return false;
+        }
+
+        $date = $nowUtc->setTimezone($timezone)->toDateString();
+        $officeId = null;
+        try {
+            $officeId = (int) $this->officeGeofences->effectiveOffice($employee, $nowUtc)->getKey();
+        } catch (\Throwable) {
+            $officeId = null;
+        }
+
+        return DB::table('holidays')
+            ->where('status', 'active')
+            ->whereDate('holiday_date', $date)
+            ->where(function ($query) use ($officeId): void {
+                // scope_office_id 0 = global holiday; otherwise the
+                // employee's effective office.
+                $query->where('scope_office_id', 0);
+                if ($officeId !== null) {
+                    $query->orWhere('scope_office_id', $officeId);
+                }
+            })
+            ->exists();
     }
 
     private function distanceMeters(float $latitude, float $longitude, float $siteLatitude, float $siteLongitude): float

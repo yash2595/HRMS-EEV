@@ -120,6 +120,16 @@ class AfterHoursLocationTest extends TestCase
             $table->json('setting_value')->nullable();
             $table->timestamps();
         });
+        Schema::create('holidays', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('office_id')->nullable();
+            $table->unsignedBigInteger('scope_office_id')->default(0);
+            $table->string('name', 160);
+            $table->date('holiday_date');
+            $table->enum('holiday_type', ['public', 'company', 'optional'])->default('company');
+            $table->enum('status', ['active', 'cancelled'])->default('active');
+            $table->timestamps();
+        });
 
         $department = Department::query()->create(['code' => 'DEP-AH', 'name' => 'After hours dept', 'status' => 'active']);
         $designation = Designation::query()->create(['department_id' => $department->id, 'code' => 'DES-AH', 'name' => 'Engineer', 'status' => 'active']);
@@ -218,18 +228,79 @@ class AfterHoursLocationTest extends TestCase
         }
     }
 
-    public function test_office_mode_still_requires_location_after_hours(): void
+    public function test_office_mode_after_hours_clock_in_requires_no_location(): void
     {
-        // Office work means "in the office" even after hours; only the
-        // remote/overtime path is exempt from location.
+        // CORRECTION (Yash, 2026-12-13): after the Admin-specified shift,
+        // office-mode work is overtime from anywhere — no location and no
+        // geofence, exactly like the remote path. The old test asserted the
+        // opposite ("office means in the office even after hours") and that
+        // blocked a real Sunday 21:07 clock-in 546 m from the office.
+        // Wednesday 2026-12-02 22:00 IST = after office hours.
         $afterHours = CarbonImmutable::parse('2026-12-02T16:30:00Z');
+
+        $result = app(AttendanceLocationVerifier::class)->validate(
+            $this->employee, 'office', 1, null, 'Asia/Kolkata', $afterHours,
+            enforceSessionStartPolicy: false,
+        );
+
+        $this->assertSame('not_provided', $result['verification_status']);
+        $this->assertSame('OUTSIDE', $result['policy_location_status']);
+        $this->assertNull($result['latitude']);
+    }
+
+    public function test_office_mode_sunday_clock_in_requires_no_location(): void
+    {
+        // Sunday 2026-12-13 21:00 IST: weekend = outside office hours, so
+        // an office-mode clock-in without any location must be accepted.
+        $sundayNight = CarbonImmutable::parse('2026-12-13T15:30:00Z');
+
+        $result = app(AttendanceLocationVerifier::class)->validate(
+            $this->employee, 'office', 1, null, 'Asia/Kolkata', $sundayNight,
+            enforceSessionStartPolicy: false,
+        );
+
+        $this->assertSame('not_provided', $result['verification_status']);
+        $this->assertSame('OUTSIDE', $result['policy_location_status']);
+    }
+
+    public function test_office_mode_admin_holiday_clock_in_requires_no_location(): void
+    {
+        // Wednesday 2026-12-02 13:30 IST is inside office hours, but the
+        // Admin marked the day a (global) holiday — so no shift, no
+        // location, no geofence.
+        DB::table('holidays')->insert([
+            'office_id' => null,
+            'scope_office_id' => 0,
+            'name' => 'Company holiday',
+            'holiday_date' => '2026-12-02',
+            'holiday_type' => 'company',
+            'status' => 'active',
+            'created_at' => now('UTC'),
+            'updated_at' => now('UTC'),
+        ]);
+        $holidayNoon = CarbonImmutable::parse('2026-12-02T08:00:00Z');
+
+        $result = app(AttendanceLocationVerifier::class)->validate(
+            $this->employee, 'office', 1, null, 'Asia/Kolkata', $holidayNoon,
+            enforceSessionStartPolicy: false,
+        );
+
+        $this->assertSame('not_provided', $result['verification_status']);
+        $this->assertSame('OUTSIDE', $result['policy_location_status']);
+    }
+
+    public function test_office_mode_inside_hours_clock_in_still_requires_location(): void
+    {
+        // Wednesday 2026-12-02 13:30 IST = inside office hours on a working
+        // day: the geofence rule stays intact — no location => rejected.
+        $insideHours = CarbonImmutable::parse('2026-12-02T08:00:00Z');
 
         try {
             app(AttendanceLocationVerifier::class)->validate(
-                $this->employee, 'office', 1, null, 'Asia/Kolkata', $afterHours,
+                $this->employee, 'office', 1, null, 'Asia/Kolkata', $insideHours,
                 enforceSessionStartPolicy: false,
             );
-            $this->fail('Office-mode clock-in without location must be rejected.');
+            $this->fail('Inside office hours an office-mode clock-in without location must be rejected.');
         } catch (ValidationException $exception) {
             $this->assertArrayHasKey('location', $exception->errors());
         }
