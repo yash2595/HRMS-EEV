@@ -917,7 +917,10 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         $this->assertSame($dayCountBeforeSpoof, DB::table('attendance_days')->count());
         DB::table('desktop_devices')->where('id', $deviceId)->update(['status' => 'active']);
 
-        // 8. Mid-session heartbeat loss beyond grace closes SYSTEM_WORK interval at last_heartbeat + grace
+        // 8. Mid-session heartbeat loss beyond grace NEVER closes the session
+        // (Yash's rule, 2026-12-13: only the employee clocks out). The
+        // SYSTEM_WORK interval and the session stay open; the loss is flagged
+        // once (audit + notification) so the employee knows tracking paused.
         DB::table('attendance_sessions')->where('id', $sessionId)->update([
             'check_out_at_utc' => $now->subMinutes(16)->format('Y-m-d H:i:s.u'),
         ]);
@@ -939,11 +942,14 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         Sanctum::actingAs($empUser->fresh(), [], 'web');
         $this->getJson("/api/v1/attendance/work-sessions/{$session2Id}/work-mode")
             ->assertOk()
-            ->assertJsonPath('data', null);
-        $closedInterval = DB::table('attendance_work_mode_intervals')->where('attendance_session_id', $session2Id)->first();
-        $this->assertSame('heartbeat_lost', $closedInterval->ended_reason);
-        $this->assertNotNull($closedInterval->ended_at_utc);
-        $this->assertSame(1, DB::table('audit_logs')->where('action', 'attendance.work_mode.paused_heartbeat_lost')->count());
+            ->assertJsonPath('data.mode', 'SYSTEM_WORK');
+        $openInterval = DB::table('attendance_work_mode_intervals')->where('attendance_session_id', $session2Id)->first();
+        $this->assertNull($openInterval->ended_reason);
+        $this->assertNull($openInterval->ended_at_utc);
+        $openSession = DB::table('attendance_sessions')->where('id', $session2Id)->first();
+        $this->assertNull($openSession->check_out_at_utc);
+        $this->assertSame(0, DB::table('audit_logs')->where('action', 'attendance.work_mode.paused_heartbeat_lost')->count());
+        $this->assertSame(1, DB::table('audit_logs')->where('action', 'attendance.session.heartbeat_lost_flagged')->count());
 
         // 9. Boundary tests: (window - 1s) passes, (window + 1s) fails; different user & different session fail
         $window = (int) config('desktop.system_work_required_heartbeat_max_age_seconds', 90);
@@ -999,6 +1005,17 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             $okStatus = $handoffSvc->desktopReadinessStatus($empUser->fresh(), $boundRequest);
             $this->assertTrue($okStatus['connected']);
             $this->assertSame('connected', $okStatus['state']);
+
+            // Dual-role user: the binding was paired under the Employee
+            // view; switching the dashboard to the Team Leader view must
+            // NOT disconnect the desktop (permanent connect fix, 2026-12-13).
+            $tlRole = Role::findOrCreate('Team Leader', 'web');
+            $empUser->assignRole($tlRole);
+            $boundRequest->attributes->set('workspace.role_id', $tlRole->id);
+            $switchedStatus = $handoffSvc->desktopReadinessStatus($empUser->fresh(), $boundRequest);
+            $this->assertTrue($switchedStatus['connected']);
+            $this->assertSame('connected', $switchedStatus['state']);
+            $boundRequest->attributes->set('workspace.role_id', $empRole->id);
 
             $newerUnboundDeviceId = DB::table('desktop_devices')->insertGetId([
                 'employee_id' => $empId,
@@ -1073,7 +1090,7 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             ->assertJsonPath('data.count', 1);
     }
 
-    public function test_scheduled_heartbeat_loss_command_and_grace_period_config(): void
+    public function test_scheduled_heartbeat_loss_command_flags_without_closing(): void
     {
         $empUser = User::factory()->create([
             'email' => 'sched@example.com', 'account_status' => 'active',
@@ -1104,21 +1121,26 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             'mode' => 'SYSTEM_WORK', 'started_at_utc' => $lastHb->subMinutes(10)->format('Y-m-d H:i:s.u'),
         ]);
 
+        // Yash's rule (2026-12-13): heartbeat loss flags the session but
+        // never closes it — only the employee clocks out.
         config()->set('desktop.count_grace_period_as_tracked', false);
         $this->artisan('attendance:close-stale-system-work')
-            ->expectsOutputToContain('Closed 1 stale attendance session(s)')
+            ->expectsOutputToContain('Flagged 1 stale attendance session(s)')
             ->assertExitCode(0);
 
-        $closed = DB::table('attendance_work_mode_intervals')->where('id', $intId)->first();
-        $this->assertSame('heartbeat_lost', $closed->ended_reason);
-        $this->assertSame($lastHb->format('Y-m-d H:i:s'), CarbonImmutable::parse($closed->ended_at_utc, 'UTC')->format('Y-m-d H:i:s'));
+        $interval = DB::table('attendance_work_mode_intervals')->where('id', $intId)->first();
+        $this->assertNull($interval->ended_reason);
+        $this->assertNull($interval->ended_at_utc);
+        $session = DB::table('attendance_sessions')->where('id', $sessId)->first();
+        $this->assertNull($session->check_out_at_utc);
+        $this->assertSame(1, DB::table('audit_logs')->where('action', 'attendance.session.heartbeat_lost_flagged')->count());
 
-        // Idempotent second run closes 0
+        // Idempotent second run flags 0 (already flagged once)
         $this->artisan('attendance:close-stale-system-work')
-            ->expectsOutputToContain('Closed 0 stale attendance session(s)')
+            ->expectsOutputToContain('Flagged 0 stale attendance session(s)')
             ->assertExitCode(0);
 
-        // With count_grace_period_as_tracked = true, ends at last_heartbeat + grace (180s)
+        // With count_grace_period_as_tracked = true, the session still stays open
         config()->set('desktop.count_grace_period_as_tracked', true);
         $secondSessionId = DB::table('attendance_sessions')->insertGetId([
             'attendance_day_id' => $dayId, 'employee_id' => $empId, 'desktop_device_id' => $deviceId,
@@ -1131,10 +1153,13 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             'mode' => 'SYSTEM_WORK', 'started_at_utc' => $lastHb->addSeconds(160)->format('Y-m-d H:i:s.u'),
         ]);
         $this->artisan('attendance:close-stale-system-work')
-            ->expectsOutputToContain('Closed 1 stale attendance session(s)')
+            ->expectsOutputToContain('Flagged 1 stale attendance session(s)')
             ->assertExitCode(0);
-        $closed2 = DB::table('attendance_work_mode_intervals')->where('id', $intId2)->first();
-        $this->assertSame($lastHb->addSeconds(180)->format('Y-m-d H:i:s'), CarbonImmutable::parse($closed2->ended_at_utc, 'UTC')->format('Y-m-d H:i:s'));
+        $interval2 = DB::table('attendance_work_mode_intervals')->where('id', $intId2)->first();
+        $this->assertNull($interval2->ended_reason);
+        $this->assertNull($interval2->ended_at_utc);
+        $secondSession = DB::table('attendance_sessions')->where('id', $secondSessionId)->first();
+        $this->assertNull($secondSession->check_out_at_utc);
     }
 
     public function test_reconciliation_has_no_false_exceptions_for_non_system_work_or_heartbeat_lost_interval(): void

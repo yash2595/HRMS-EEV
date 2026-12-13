@@ -301,18 +301,18 @@ export function AdminPolicyManagementPage() {
   };
 
   return <div className="role-task-workspace">
+    <div className="hero compact"><div><h1>Policy Management</h1></div></div>
     <section className="glass-card" aria-label="Admin policy management">
-      <h2>Policy Management</h2>
       <p>
         Organization-wide policies in one place. Each field shows its effective value, its default, and whether
         an admin set it. Changes apply to the matching rule immediately once saved and are written to the audit log
         with your reason.
       </p>
-      <p className="status" role="note">
+      <p className="form-note" role="note">
         Uploaded documents below are reference only. Rules never come from parsing a document — a policy changes
         only through the settings on this page, with an audit reason.
       </p>
-      {settings.isPending && <p role="status">Loading policy settings…</p>}
+      {settings.isPending && <p role="status" className="dashboard-empty">Loading policy settings…</p>}
       {settings.isError && <p role="alert" className="status error">Policy settings could not be loaded.</p>}
       {data && data.groups.map((group) => {
         const editable = group.policies.filter((entry) => entry.editable_here);
@@ -321,18 +321,18 @@ export function AdminPolicyManagementPage() {
         const hasInvalid = draftErrors.some((error) => error !== null);
         const patch = buildPolicyPatch(editable, drafts, reason);
         const canSave = reason.trim().length >= 3 && patch !== null && !hasInvalid && !saveSection.isPending;
-        return <article key={group.key} className="role-lifecycle-row" aria-label={`${group.label} policies`}>
+        return <article key={group.key} className="glass-card policy-group" aria-label={`${group.label} policies`}>
           <h3>{group.label}</h3>
           {group.key === 'leave' && <p className="status">Leave entitlements, accrual and carry-forward are set per leave type in the versioned leave policy. <Link to="/leave">Open Leave Management</Link>.</p>}
           {group.key === 'breaks' && <p className="status">Break duration is set on each shift, not org-wide. <Link to="/shifts">Open Shifts &amp; schedules</Link>.</p>}
           {group.policies.map((entry) => {
             const raw = drafts[entry.name] ?? draftValue(entry);
             const error = entry.editable_here ? validatePolicyDraft(entry, raw) : null;
-            return <div key={entry.name} className="role-form" style={{ marginTop: 12 }}>
-              <p style={{ margin: 0 }}><strong>{entry.label}</strong>{' '}
+            return <div key={entry.name} className="role-form">
+              <p><strong>{entry.label}</strong>{' '}
                 <span className="status">{policySourceLabel(entry.source)} · effective {formatPolicyValue(entry)} · default {formatPolicyDefault(entry)}</span>
               </p>
-              <p className="status" style={{ margin: 0 }}>{entry.description}</p>
+              <p className="status">{entry.description}</p>
               {entry.editable_here && entry.type === 'bool' && <label className="notification-rule-toggle">
                 <input type="checkbox" checked={raw === 'true'} onChange={(e) => setDrafts({ ...drafts, [entry.name]: e.target.checked ? 'true' : 'false' })} /> {entry.value === true ? 'On' : 'Off'}
               </label>}
@@ -395,7 +395,7 @@ export function AdminPolicyManagementPage() {
         <button className="primary-button" type="submit" disabled={!uploadFile || uploadDocument.isPending}>{uploadDocument.isPending ? 'Uploading…' : 'Upload reference document'}</button>
       </form>
       {uploadNotice && <p role={uploadNotice.includes('could not') ? 'alert' : 'status'} className={uploadNotice.includes('could not') ? 'status error' : 'status'}>{uploadNotice}</p>}
-      {data && data.documents.length === 0 && <p className="status">No reference documents uploaded yet.</p>}
+      {data && data.documents.length === 0 && <p className="dashboard-empty">No reference documents uploaded yet.</p>}
       {data && data.documents.map((doc) => <article key={doc.id} className="role-lifecycle-row">
         <h3>{doc.title ?? doc.original_filename}</h3>
         <p>{groupLabel(doc.policy_group)} · {formatDocumentSize(doc.size_bytes)} · {doc.uploaded_at_utc ? formatTimestamp(doc.uploaded_at_utc) : 'upload time unknown'}</p>

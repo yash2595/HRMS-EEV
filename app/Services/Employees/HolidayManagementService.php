@@ -15,11 +15,12 @@ class HolidayManagementService
         private readonly OrganizationAudit $audit,
     ) {}
 
-    public function index(User $actor, string $from, string $to, ?int $officeId): array
+    public function index(User $actor, string $from, string $to, ?int $officeId, ?string $status = null): array
     {
         $this->authorize($actor);
         $page = DB::table('holidays')->whereBetween('holiday_date', [$from, $to])
             ->when($officeId !== null, fn ($query) => $query->where(fn ($target) => $target->whereNull('office_id')->orWhere('office_id', $officeId)))
+            ->when($status !== null, fn ($query) => $query->where('status', $status))
             ->orderBy('holiday_date')->orderBy('office_id')->orderBy('id')->paginate(100, [
                 'id', 'office_id', 'name', 'holiday_date', 'holiday_type', 'status', 'created_by_user_id', 'created_at',
             ]);

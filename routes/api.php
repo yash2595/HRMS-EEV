@@ -920,6 +920,8 @@ Route::prefix('v1')
             ->middleware('throttle:20,1,api.v1.hr.holidays.store')->name('api.v1.hr.holidays.store');
         Route::post('/hr/holidays/import', [HolidayManagementController::class, 'import'])
             ->middleware('throttle:10,1,api.v1.hr.holidays.import')->name('api.v1.hr.holidays.import');
+        Route::post('/hr/holidays/import/preview', [HolidayManagementController::class, 'importPreview'])
+            ->middleware('throttle:10,1,api.v1.hr.holidays.import.preview')->name('api.v1.hr.holidays.import.preview');
         Route::patch('/hr/holidays/{holiday}', [HolidayManagementController::class, 'update'])
             ->whereNumber('holiday')->middleware('throttle:20,1,api.v1.hr.holidays.update')->name('api.v1.hr.holidays.update');
         Route::post('/hr/holidays/{holiday}/cancel', [HolidayManagementController::class, 'cancel'])

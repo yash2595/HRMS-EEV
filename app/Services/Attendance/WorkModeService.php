@@ -121,6 +121,10 @@ class WorkModeService
             ->whereNull('ended_at_utc')->first();
     }
 
+    // Flags every open session whose desktop heartbeat is stale (see
+    // closeStaleSystemWorkOnHeartbeatLoss). Returns how many were newly
+    // flagged. Nothing is closed: sessions stay open until the employee
+    // clocks out.
     public function closeAllStaleSystemWorkOnHeartbeatLoss(): int
     {
         if (! Schema::hasColumn('attendance_sessions', 'desktop_device_id')) {
@@ -157,6 +161,11 @@ class WorkModeService
         return $closed;
     }
 
+    // Heartbeat loss NEVER closes a work session (Yash's rule, 2026-12-13:
+    // only the employee clocks out). This method flags a stale-heartbeat
+    // open session once (audit + notification) and returns true when it
+    // flagged one, false otherwise. The name is kept so existing callers
+    // (the scheduler, the work-mode read) keep working.
     public function closeStaleSystemWorkOnHeartbeatLoss(int $sessionId, int $employeeId, ?User $actor = null): bool
     {
         if (! Schema::hasColumn('attendance_sessions', 'desktop_device_id')) {
@@ -248,78 +257,38 @@ class WorkModeService
                 return false;
             }
 
-            $checkInAt = CarbonImmutable::parse($session->check_in_at_utc, 'UTC');
-            // A session without an associated desktop has no verified activity
-            // interval to credit. A revoked device stops at revocation; a stale
-            // one stops at its last verified heartbeat (plus grace only when the
-            // organization explicitly counts that grace as tracked time).
-            $pauseAt = $deviceRevoked
-                ? ($revokedAt ?? $latestHb ?? $checkInAt->addSecond())
-                : ($latestHb === null ? $checkInAt->addSecond() : ($countGrace ? $latestHb->addSeconds($grace) : $latestHb));
-            if ($pauseAt->lessThanOrEqualTo($checkInAt)) {
-                $pauseAt = $checkInAt->addSecond();
-            }
-            if ($pauseAt->greaterThan($now)) {
-                $pauseAt = $now;
-            }
-
-            $activeBreak = AttendanceBreakSession::query()->where('attendance_session_id', $session->getKey())
-                ->where('status', 'active')->whereNull('ended_at_utc')->lockForUpdate()->first();
-            $openMode = AttendanceWorkModeInterval::query()->where('attendance_session_id', $session->getKey())
-                ->whereNull('ended_at_utc')->lockForUpdate()->first();
-            $activeTask = Schema::hasTable('employee_task_time_intervals')
-                ? DB::table('employee_task_time_intervals')->where('attendance_session_id', $session->getKey())
-                    ->whereNull('ended_at_utc')->lockForUpdate()->first(['id', 'started_at_utc'])
-                : null;
-
-            foreach ([$activeBreak?->started_at_utc, $openMode?->started_at_utc, $activeTask?->started_at_utc] as $boundary) {
-                if ($boundary !== null) {
-                    $afterBoundary = CarbonImmutable::parse($boundary, 'UTC')->addSecond();
-                    if ($afterBoundary->greaterThan($pauseAt) && $afterBoundary->lessThanOrEqualTo($now)) {
-                        $pauseAt = $afterBoundary;
-                    }
+            // Yash's rule (2026-12-13): heartbeat loss NEVER closes a work
+            // session. Only the employee clocks out. A dead desktop only
+            // stops new activity from being recorded; the session, its work
+            // mode interval, break and task intervals all stay open until
+            // the employee clocks out (or switches mode) themself. Flag the
+            // loss once per session (audit + notification) so the employee
+            // and their reviewer know tracking has paused.
+            $flaggedAt = $latestHb ?? CarbonImmutable::parse($session->check_in_at_utc, 'UTC');
+            $alreadyFlagged = Schema::hasTable('audit_logs') && DB::table('audit_logs')
+                ->where('action', 'attendance.session.heartbeat_lost_flagged')
+                ->where('entity_type', 'attendance_session')
+                ->where('entity_id', (int) $session->getKey())
+                ->exists();
+            if (! $alreadyFlagged) {
+                if ($actor !== null) {
+                    $this->audit->record($actor, 'attendance.session.heartbeat_lost_flagged', 'attendance_session', (int) $session->getKey(),
+                        ['check_out_at_utc' => null],
+                        ['check_out_at_utc' => null, 'check_out_reason' => 'heartbeat_lost', 'last_heartbeat_at_utc' => $flaggedAt->toIso8601String()]);
+                } elseif (Schema::hasTable('audit_logs')) {
+                    $this->audit->recordSystem('attendance.session.heartbeat_lost_flagged', 'attendance_session', (int) $session->getKey(), [
+                        'employee_id' => (int) $session->employee_id,
+                        'desktop_device_id' => (int) $session->desktop_device_id,
+                        'last_heartbeat_at_utc' => $flaggedAt->toIso8601String(),
+                        'check_out_reason' => 'heartbeat_lost',
+                    ]);
                 }
+
+                $this->notifyHeartbeatLoss((int) $session->employee_id, (int) $session->getKey(), $flaggedAt);
             }
 
-            if ($openMode !== null) {
-                $openMode->forceFill([
-                    'ended_at_utc' => $pauseAt->format('Y-m-d H:i:s.u'),
-                    'ended_by_user_id' => null,
-                    'ended_reason' => 'heartbeat_lost',
-                ])->save();
-            }
-            if ($activeBreak !== null) {
-                $activeBreak->ended_at_utc = $pauseAt;
-                $activeBreak->ended_by_user_id = $activeBreak->started_by_user_id;
-                $activeBreak->status = 'ended';
-                $activeBreak->save();
-            }
-            if ($activeTask !== null && Schema::hasTable('employee_task_time_intervals')) {
-                app(\App\Services\Projects\EmployeeTaskTimeTrackingService::class)
-                    ->closeEmployeeWithinTransaction((int) $session->employee_id, $pauseAt, 'heartbeat_lost', null,
-                        attendanceSessionId: (int) $session->getKey());
-            }
-            $session->check_out_at_utc = $pauseAt;
-            $session->check_out_source = 'system';
-            $session->check_out_reason = 'heartbeat_lost';
-            $session->save();
+            return ! $alreadyFlagged;
 
-            if ($actor !== null) {
-                $this->audit->record($actor, 'attendance.work_mode.paused_heartbeat_lost', 'attendance_session', (int) $session->getKey(),
-                    ['check_out_at_utc' => null],
-                    ['check_out_at_utc' => $pauseAt->toIso8601String(), 'check_out_reason' => 'heartbeat_lost']);
-            } elseif (Schema::hasTable('audit_logs')) {
-                $this->audit->recordSystem('attendance.session.closed_heartbeat_lost', 'attendance_session', (int) $session->getKey(), [
-                    'employee_id' => (int) $session->employee_id,
-                    'desktop_device_id' => (int) $session->desktop_device_id,
-                    'check_out_at_utc' => $pauseAt->toIso8601String(),
-                    'check_out_reason' => 'heartbeat_lost',
-                ]);
-            }
-
-            $this->notifyHeartbeatLoss((int) $session->employee_id, (int) $session->getKey(), $pauseAt);
-
-            return true;
         }, 3);
     }
 
@@ -359,8 +328,8 @@ class WorkModeService
         }
         foreach (array_unique($recipients) as $recipientId) {
             $publisher->publish((int) $recipientId, 'attendance.desktop.heartbeat_lost', 'attendance', 'attendance_session', $sessionId,
-                'Work session paused', 'The desktop companion heartbeat was lost. The work session was closed at '.
-                $closedAt->utc()->toIso8601String().'. Sign in again after reconnecting the companion.',
+                'Work session paused', 'The desktop companion heartbeat was lost at '.
+                $closedAt->utc()->toIso8601String().'. Your work session stays open — only you can clock out. Reconnect the companion to resume tracking.',
                 'desktop-heartbeat-lost:'.$sessionId);
         }
     }

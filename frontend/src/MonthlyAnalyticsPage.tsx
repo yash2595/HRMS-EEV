@@ -234,10 +234,10 @@ function SecondsCards({ title, block, caption }: { title: string; block: Monthly
   if (cards.length === 0) return null;
   return <section className="c" aria-label={title}>
     <div className="hd"><h3>{title}</h3>{caption ? <small>{caption}</small> : null}</div>
-    <div className="r" style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(120px,1fr))', margin: 0 }}>
-      {cards.map((card) => <div key={card.label} className="gv" style={{ margin: 0 }}>
+    <div className="r seconds-grid">
+      {cards.map((card) => <div key={card.label} className="gv gv--sm">
         <small>{card.label}</small>
-        <b style={{ fontSize: 20 }}>{card.value}</b>
+        <b>{card.value}</b>
         {card.hint ? <small>{card.hint}</small> : null}
       </div>)}
     </div>
@@ -283,7 +283,7 @@ export function MonthlyAnalyticsPage({ role, userId }: { role: Role; userId: num
     <div className="hero compact"><div><div className="hero-kicker">Reporting · Monthly analytics</div><h1>Monthly Analytics</h1></div></div>
 
     <section className="c" aria-label="Month selector">
-      <form className="role-form" style={{ display: 'flex', gap: 12, alignItems: 'flex-end', flexWrap: 'wrap' }} onSubmit={(event) => event.preventDefault()}>
+      <form className="role-inline" onSubmit={(event) => event.preventDefault()}>
         <label style={{ minWidth: 180 }}>Month
           <input type="month" value={month} max={currentMonthIst()} onChange={(event) => {
             const value = event.target.value;
@@ -303,7 +303,7 @@ export function MonthlyAnalyticsPage({ role, userId }: { role: Role; userId: num
           const lastDay = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).getUTCDate();
           const to = `${month}-${String(lastDay).padStart(2, '0')}`;
           const base = `/api/v1/attendance/employees/${employeeId}/activity-export?from=${from}&to=${to}`;
-          return <span style={{ display: 'inline-flex', gap: 8, flexWrap: 'wrap' }}>
+          return <span className="role-inline">
             <a className="secondary-button" href={`${base}&format=xlsx`}>Export XLSX</a>
             <a className="secondary-button" href={`${base}&format=pdf`}>Export PDF</a>
             <a className="secondary-button" href={base}>Export CSV</a>
@@ -317,8 +317,8 @@ export function MonthlyAnalyticsPage({ role, userId }: { role: Role; userId: num
       </small>
     </section>
 
-    {query.isPending && <p role="status" className="status">Loading monthly analytics…</p>}
-    {query.isError && <div role="alert" className="status error" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+    {query.isPending && <p role="status" className="dashboard-empty">Loading monthly analytics…</p>}
+    {query.isError && <div role="alert" className="status error status-action-row">
       <span>{isNotAvailable
         ? 'Monthly analytics is not available on this server yet — the monthly endpoint is still being rolled out. Daily activity on the dashboard is unaffected.'
         : 'Monthly analytics could not be loaded. Try again.'}</span>
@@ -344,7 +344,7 @@ export function MonthlyAnalyticsPage({ role, userId }: { role: Role; userId: num
       </section>}
       {analytics.weeklyScore !== null && <section className="c" aria-label="Weekly productivity score">
         <div className="hd"><h3>Weekly productivity score</h3>{analytics.weeklyWeekStart && analytics.weeklyWeekEnd ? <small>{analytics.weeklyWeekStart} – {analytics.weeklyWeekEnd}</small> : null}</div>
-        <p style={{ fontSize: 24, margin: '4px 0' }}><b>{analytics.weeklyScore}%</b></p>
+        <div className="gv gv--sm"><b>{analytics.weeklyScore}%</b></div>
         <small>
           {analytics.weeklyProductiveSeconds !== null ? <>Productive {formatSecondsClock(analytics.weeklyProductiveSeconds)}</> : null}
           {analytics.weeklyIdleSeconds !== null ? <> · Idle {formatSecondsClock(analytics.weeklyIdleSeconds)}</> : null}

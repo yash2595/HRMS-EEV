@@ -19,6 +19,7 @@ const RoleWorkspacePage = lazy(() => import('./RoleWorkspacePages').then((module
 const MonthlyAnalyticsPage = lazy(() => import('./MonthlyAnalyticsPage').then((module) => ({ default: module.MonthlyAnalyticsPage })));
 const ProductivityComparisonPage = lazy(() => import('./ProductivityComparisonPage').then((module) => ({ default: module.ProductivityComparisonPage })));
 const AdminPolicyManagementPage = lazy(() => import('./AdminPolicyManagementPage').then((module) => ({ default: module.AdminPolicyManagementPage })));
+const HolidayCalendarPage = lazy(() => import('./HolidayCalendarPage').then((module) => ({ default: module.HolidayCalendarPage })));
 const IdleExceptionsPage = lazy(() => import('./IdleExceptionsPage').then((module) => ({ default: module.IdleExceptionsPage })));
 const InitialOrganizationSetup = lazy(() => import('./RoleWorkspacePages').then((module) => ({ default: module.InitialOrganizationSetup })));
 import { onboardingDashboardAllowed } from './onboarding';
@@ -200,6 +201,7 @@ const navigation: Record<Role, NavItem[]> = {
     { label: 'Permissions', path: '/permissions', icon: 'shield', group: 'Governance' },
     { label: 'Policies & Video', path: '/policies', icon: 'vid', group: 'Governance' },
     { label: 'Policy Management', path: '/policy-settings', icon: 'doc', group: 'Governance' },
+    { label: 'Holiday Calendar', path: '/holiday-calendar', icon: 'doc', group: 'Governance' },
     { label: 'Reports', path: '/reports', icon: 'bars', group: 'Insights' },
     { label: 'Monthly Analytics', path: '/monthly-analytics', icon: 'bars', group: 'Insights' },
     { label: 'Team Comparison', path: '/team-comparison', icon: 'bars', group: 'Insights' },
@@ -240,6 +242,7 @@ function ResourcePage({ item, role, user }: { item: NavItem; role: Role; user: C
   if (item.path === '/monthly-analytics') return <MonthlyAnalyticsPage role={role} userId={user.id} />;
   if (item.path === '/team-comparison') return <ProductivityComparisonPage />;
   if (item.path === '/policy-settings') return <AdminPolicyManagementPage />;
+  if (item.path === '/holiday-calendar') return <HolidayCalendarPage />;
   if (item.path === '/idle-exceptions') return <IdleExceptionsPage role={role} />;
   if (role === 'Employee') return <EmployeeWorkspacePage item={item} user={user} />;
   return <RoleWorkspacePage role={role} item={item} />;

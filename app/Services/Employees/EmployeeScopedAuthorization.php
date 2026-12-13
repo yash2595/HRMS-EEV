@@ -27,6 +27,19 @@ class EmployeeScopedAuthorization
     }
 
     /**
+     * Capability check used by the calendar/policy import service.
+     *
+     * Capabilities are stored as permission names in the Spatie store, so a
+     * capability check is a permission check. This method exists because
+     * CalendarAndPolicyImportService calls it; without it every holiday /
+     * leave-policy import fatals with "Call to undefined method".
+     */
+    public function hasCapability(User $actor, string $capability): bool
+    {
+        return $this->hasPermission($actor, $capability);
+    }
+
+    /**
      * Scopes employee records before retrieval. Callers select only scopes expressly
      * permitted by the current business operation; an unknown or unverified scope denies access.
      *

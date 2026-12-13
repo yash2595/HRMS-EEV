@@ -674,7 +674,11 @@ async function flushPending({ maxBatches = MAX_BATCHES_PER_SYNC, timeoutMs = ACT
 
 async function rotateIfRequired() {
   const expiresAt = Date.parse(credentials?.credentialExpiresAtUtc ?? '');
-  if (!Number.isFinite(expiresAt) || expiresAt - Date.now() > 7 * 24 * 60 * 60 * 1000) return;
+  // Rotate only when under 24h remains. The credential lives 7 days, so
+  // the old 7-day threshold rotated on EVERY heartbeat cycle (constant
+  // token churn); a single failed rotation then wiped the credentials and
+  // quit the app (2026-12-13).
+  if (!Number.isFinite(expiresAt) || expiresAt - Date.now() > 24 * 60 * 60 * 1000) return;
   if (!credentialStore.available()) throw new Error('Operating-system credential encryption is unavailable.');
   const rotated = await api().rotate(credentials.accessToken);
   if (typeof rotated?.access_token !== 'string' || typeof rotated?.expires_at_utc !== 'string') {
@@ -691,7 +695,15 @@ async function heartbeatNow() {
   try {
     const activityState = engine.activeInterval?.state ?? 'unknown';
     engine.checkpoint('heartbeat_checkpoint');
-    await rotateIfRequired();
+    try {
+      await rotateIfRequired();
+    } catch (error) {
+      // A failed rotation must never kill the heartbeat or the app: the
+      // current credential is still valid, and the next cycle retries the
+      // rotation. A rotate 401 used to reach the catch below, which wiped
+      // the device credentials and quit the app mid-session (2026-12-13).
+      lastMessage = 'Desktop credential rotation failed; will retry. Heartbeat continues with the current credential.';
+    }
     // Activity records are durable locally; their upload must not hold up the
     // lease/heartbeat that keeps the current System Work session authorized.
     const pendingSync = flushPending().catch(() => null);

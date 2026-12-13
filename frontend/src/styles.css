@@ -445,11 +445,20 @@ textarea:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
+  flex-wrap: wrap;
   margin-bottom: 22px;
   padding: 20px 23px;
   border-radius: 24px;
   background: linear-gradient(115deg, color-mix(in srgb, var(--a) 28%, transparent), var(--cd));
   border: 1px solid var(--ln);
+}
+
+/* Heroes that sit in grid page containers already get the container's gap;
+   the 22px margin-bottom would double it to ~36px under the header
+   (same treatment .role-workspace-page > .hero already has). */
+.employee-module > .hero,
+.role-task-workspace > .hero {
+  margin-bottom: 0;
 }
 
 .hero h1 {
@@ -578,6 +587,28 @@ textarea:focus-visible {
   font-size: 16px;
 }
 
+/* Sub-section titles inside cards: previously unstyled, so they fell back
+   to the browser default (~19px) — larger than the card h2 (16px). */
+.glass-card h3 {
+  margin: 0 0 10px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+/* Policy group sub-cards (Admin Policy Management): a group is a card
+   whose children stack with an even gap, replacing the per-entry inline
+   marginTop/margin styles the page used to carry. */
+.policy-group {
+  display: grid;
+  gap: 12px;
+  align-content: start;
+}
+
+.policy-group > p {
+  margin: 0;
+}
+
 .empty-state {
   display: grid;
   place-items: center;
@@ -654,19 +685,36 @@ textarea:focus-visible {
   color: var(--mu);
 }
 
+/* Shared UI polish (Dec 2026, visual only): the 20px base padding only
+   showed up where .status escaped a card (page-level lines, spans inside
+   <p>), ballooning them; card children already override to 4px 0. */
 .status {
-  padding: 20px;
+  padding: 4px 0;
   color: var(--mu);
 }
 
 .status.error,
 .form-error {
   padding: 10px 14px;
-  border: 1px solid rgba(220, 38, 38, .35);
+  border: 1px solid color-mix(in srgb, #f87171 45%, transparent);
   border-radius: 12px;
-  background: #fef2f2;
-  color: #991b1b;
+  background: color-mix(in srgb, #dc2626 16%, var(--cd));
+  color: var(--ink);
   font-weight: 500;
+}
+
+/* Inline status/note line used by standalone pages (e.g. Idle
+   Exceptions). Previously this class had no rule at all, so notices
+   rendered as unstyled browser paragraphs. */
+.form-note {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--ln);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--cd) 70%, transparent);
+  color: var(--mu);
+  font-size: 13px;
+  line-height: 1.5;
 }
 
 .inline-error {
@@ -830,6 +878,7 @@ textarea:focus-visible {
 .primary-button {
   min-height: 45px;
   margin-top: 8px;
+  padding: 9px 18px;
   border: 0;
   border-radius: 12px;
   background: var(--a);
@@ -880,7 +929,7 @@ textarea:focus-visible {
 
 .login-panel .form-error {
   margin: 0;
-  color: #171717;
+  color: var(--ink);
   font-weight: 700;
 }
 
@@ -1799,7 +1848,8 @@ textarea:focus-visible {
 .policy-pdf-footer .onboarding-checkbox { color: #eef7f4; }
 .policy-pdf-footer .onboarding-actions { margin-top: 0; }
 .policy-pdf-status { margin: 0; font-size: 12px; color: var(--mu); }
-.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.sr-only,
+.visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 
 .document-row {
   display: flex;
@@ -2200,6 +2250,10 @@ textarea:focus-visible {
   vertical-align: top;
 }
 
+.employee-table-wrap th {
+  white-space: nowrap;
+}
+
 .employee-table-wrap td:last-child {
   overflow-wrap: break-word;
 }
@@ -2259,6 +2313,12 @@ textarea:focus-visible {
 
 .employee-action-form form button,
 .employee-action-form form textarea {
+  grid-column: 1 / -1;
+}
+
+/* A button row inside a nested 2-col form (e.g. Work Summary Save/Submit)
+   spans the full width like a lone button would. */
+.employee-action-form form > .employee-actions {
   grid-column: 1 / -1;
 }
 
@@ -2351,6 +2411,16 @@ textarea:focus-visible {
 
 .role-panel-grid:has(> :only-child) {
   grid-template-columns: 1fr;
+}
+
+/* Role panels are data-heavy: at laptop widths a 2-column grid squeezes
+   them to ~440px each and tables scroll inside their cards. Collapse to
+   one roomy column below 1180px viewport width (the old 760px breakpoint
+   below still handles phones). */
+@media (max-width: 1180px) {
+  .role-panel-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .role-data-panel:only-child {
@@ -2500,13 +2570,14 @@ textarea:focus-visible {
 .dashboard-metric dd {
   margin: 6px 0 0;
   color: var(--ink);
-  font-size: clamp(19px, 2.2vw, 27px);
+  font-size: clamp(17px, 2vw, 20px);
   font-weight: 750;
   line-height: 1.15;
-  overflow-wrap: anywhere;
-  word-break: break-word;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 
+.role-empty,
 .dashboard-empty {
   display: grid;
   align-content: center;
@@ -2620,6 +2691,12 @@ textarea:focus-visible {
   color: var(--ink);
 }
 
+/* Status badges read as pills, like the Dashboard .pill (99px radius),
+   instead of the squarest badge in the UI. */
+.role-status-badge {
+  border-radius: 999px;
+}
+
 .role-status-badge.status-active,
 .role-status-badge.status-approved,
 .role-status-badge.status-published {
@@ -2638,6 +2715,67 @@ textarea:focus-visible {
 .role-status-badge.status-cancelled {
   border-color: rgba(239, 68, 68, .4);
   background: rgba(239, 68, 68, .12);
+}
+
+/* Attendance / task status slugs that previously fell back to the neutral
+   grey chip: present + submitted + in-progress + completed read as done/active
+   (teal); half-day + on-hold + pending-review + high as attention (amber);
+   absent + overdue + delayed + urgent as problems (red); weekly-off +
+   not-started as muted. */
+.role-status-badge.status-present,
+.role-status-badge.status-submitted,
+.role-status-badge.status-in-progress,
+.role-status-badge.status-completed {
+  border-color: color-mix(in srgb, var(--a) 55%, transparent);
+  background: color-mix(in srgb, var(--a) 14%, transparent);
+}
+
+.role-status-badge.status-half-day,
+.role-status-badge.status-on-hold,
+.role-status-badge.status-pending-review,
+.role-status-badge.status-high {
+  border-color: rgba(245, 158, 11, .45);
+  background: rgba(245, 158, 11, .12);
+}
+
+.role-status-badge.status-absent,
+.role-status-badge.status-overdue,
+.role-status-badge.status-delayed,
+.role-status-badge.status-urgent {
+  border-color: rgba(239, 68, 68, .4);
+  background: rgba(239, 68, 68, .12);
+}
+
+.role-status-badge.status-weekly-off,
+.role-status-badge.status-not-started {
+  border-color: var(--ln);
+  background: transparent;
+  color: var(--mu);
+}
+
+/* Native <progress> bars (employee Tasks panel): theme them teal instead of
+   the OS-default grey/blue bar. */
+progress {
+  appearance: none;
+  height: 8px;
+  border-radius: 99px;
+  background: var(--tk);
+  border: none;
+  overflow: hidden;
+}
+
+progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+progress::-webkit-progress-value {
+  background: var(--a);
+  border-radius: 99px;
+}
+
+progress::-moz-progress-bar {
+  background: var(--a);
+  border-radius: 99px;
 }
 
 .role-dashboard-data,
@@ -2921,11 +3059,32 @@ textarea:focus-visible {
   margin-top: 4px;
 }
 
+/* Labels inside an inline row (filters, in-cell hours/minutes) stack their
+   caption above the control, like .role-form labels do. */
+.role-inline label {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+/* A filter row that is a direct card child needs breathing room below it. */
+.glass-card > .role-inline {
+  margin-bottom: 12px;
+}
+
 .role-action-row button,
 .role-inline button,
 .role-form button {
   padding: 9px 14px;
   cursor: pointer;
+}
+
+/* Buttons that are direct children of a .role-form grid stretch to the
+   full 680px form width (e.g. every Policy Settings Save button rendered
+   as a ~680px teal bar). Left-align them to their content instead. */
+.role-form > button {
+  justify-self: start;
 }
 
 .role-action-row button:disabled,
@@ -2948,6 +3107,7 @@ textarea:focus-visible {
 
 .role-form.role-form-grid > .role-form-full,
 .role-form.role-form-grid > .role-checkbox,
+.role-form.role-form-grid > h3,
 .role-form.role-form-grid > button {
   grid-column: 1 / -1;
 }
@@ -4032,6 +4192,26 @@ small,
   color: var(--ink);
 }
 
+/* Dense value tiles (e.g. the 9 Monthly Analytics seconds cards): 24px so
+   "07:42:11" fits without shrinking the tile below 150px. */
+.gv--sm b {
+  font-size: 24px;
+}
+
+/* Seconds-card grid: 150px minimum so clock values don't wrap mid-number. */
+.seconds-grid {
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  margin: 0;
+}
+
+/* Error banner with an action (e.g. Retry) on the right. */
+.status-action-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
 .dn {
   position: relative;
   width: 164px;
@@ -4115,6 +4295,16 @@ small,
   gap: 10px;
   align-items: flex-end;
   height: 176px;
+}
+
+/* 31-bar monthly chart: day captions ("7h 30m") don't fit in ~17px columns,
+   so hide them and keep the day numbers; the 7-bar weekly chart is unaffected. */
+.wb:has(.wc:nth-child(15)) {
+  gap: 4px;
+}
+
+.wb:has(.wc:nth-child(15)) .wc small {
+  display: none;
 }
 
 .wc {
@@ -4959,6 +5149,18 @@ small,
   font-weight: 650;
 }
 
+/* Expanded TCR detail inside the approval queue. This class was used by
+   RoleWorkspacePages but had no definition, so the detail sat flush
+   against its row with no padding, border, or background. */
+.role-tcr-review {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, var(--a) 40%, var(--ln));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--cd) 90%, transparent);
+}
+
 .automation-confirm-box input,
 .automation-confirm-box textarea {
   min-height: 38px;
@@ -5190,9 +5392,9 @@ small,
 }
 
 .leave-pay-pill.paid {
-  background: rgba(16, 185, 129, .18);
-  color: #6ee7b7;
-  border: 1px solid rgba(16, 185, 129, .35);
+  background: color-mix(in srgb, var(--a) 18%, transparent);
+  color: color-mix(in srgb, var(--a) 70%, #fff);
+  border: 1px solid color-mix(in srgb, var(--a) 35%, transparent);
 }
 
 .leave-pay-pill.unpaid {
@@ -6264,9 +6466,29 @@ details.role-lifecycle-row[open] > summary {
   gap: 10px;
 }
 
+/* Lead paragraph under a page hero on standalone pages. */
+.page-lead {
+  margin: 0;
+  color: var(--mu);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+/* Plain paragraphs inside a data-card item (reasons, notes). */
+.data-card-item > p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--mu);
+}
+
+.data-card-item > p strong {
+  color: var(--ink);
+}
+
 /* Horizontal Filter Bar */
 .role-form.role-filter-bar {
-  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
   max-width: 100%;
   align-items: end;
 }
@@ -6279,7 +6501,7 @@ details.role-lifecycle-row[open] > summary {
 
 .data-card-item {
   border: 1px solid var(--ln);
-  border-radius: 12px;
+  border-radius: 16px;
   background: var(--cd);
   padding: 12px 14px;
   display: grid;
@@ -6302,7 +6524,7 @@ details.role-lifecycle-row[open] > summary {
 
 .data-card-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   gap: 8px 14px;
   margin: 0;
 }

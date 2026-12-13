@@ -291,51 +291,56 @@ export function IdleExceptionsPage({ role }: { role: string }) {
   const revokeReasonError = validateReason(revokeReason);
 
   return (
-    <div>
-      <h1>Idle Exceptions</h1>
-      <p>
+    <div className="employee-module">
+      <header className="hero compact"><div><div className="hero-kicker">Work &amp; Time</div><h1>Idle Exceptions</h1></div></header>
+      <p className="page-lead">
         Idle time that should not count — a meeting, a call, approved work away from the keyboard —
         can be raised here and approved by a Team Leader or Admin. Approved idle is excluded from
         counted idle and from the productivity deduction; it is never silently counted as active.
       </p>
 
-      <section className="glass-card">
+      <section className="glass-card employee-data-card">
         <h2>Raise an idle exception</h2>
         <p>Pick the idle window from your work-mode summary and tell us why it should not count.</p>
-        <label>
-          Idle from
-          <input type="datetime-local" value={raiseStart} onChange={(event) => setRaiseStart(event.target.value)} />
-        </label>
-        <label>
-          Idle until
-          <input type="datetime-local" value={raiseEnd} onChange={(event) => setRaiseEnd(event.target.value)} />
-        </label>
-        <label>
-          Reason (audited)
-          <textarea value={raiseReason} onChange={(event) => setRaiseReason(event.target.value)} placeholder="e.g. Was in a client meeting, laptop idle by design." />
-        </label>
-        <Notice message={raiseMessage ?? raiseWindowError ?? raiseReasonError} />
-        <button
-          type="button"
-          disabled={raiseMutation.isPending || raiseWindowError !== null || raiseReasonError !== null}
-          onClick={() => { setRaiseMessage(null); raiseMutation.mutate(); }}
-        >
-          {raiseMutation.isPending ? 'Raising…' : 'Raise exception'}
-        </button>
+        <div className="employee-action-form">
+          <label>
+            Idle from
+            <input type="datetime-local" value={raiseStart} onChange={(event) => setRaiseStart(event.target.value)} />
+          </label>
+          <label>
+            Idle until
+            <input type="datetime-local" value={raiseEnd} onChange={(event) => setRaiseEnd(event.target.value)} />
+          </label>
+          <label>
+            Reason (audited)
+            <textarea value={raiseReason} onChange={(event) => setRaiseReason(event.target.value)} placeholder="e.g. Was in a client meeting, laptop idle by design." />
+          </label>
+          <Notice message={raiseMessage ?? raiseWindowError ?? raiseReasonError} />
+          <button
+            type="button"
+            className="primary-button"
+            disabled={raiseMutation.isPending || raiseWindowError !== null || raiseReasonError !== null}
+            onClick={() => { setRaiseMessage(null); raiseMutation.mutate(); }}
+          >
+            {raiseMutation.isPending ? 'Raising…' : 'Raise exception'}
+          </button>
+        </div>
       </section>
 
-      <section className="glass-card">
+      <section className="glass-card employee-data-card">
         <h2>My exceptions</h2>
-        {ownQuery.isPending && <p>Loading…</p>}
-        {ownQuery.isError && <p role="status">Could not load your exceptions.</p>}
-        {ownQuery.data !== undefined && ownQuery.data.length === 0 && <p>No idle exceptions raised yet.</p>}
+        {ownQuery.isPending && <p className="dashboard-empty">Loading…</p>}
+        {ownQuery.isError && <p role="status" className="status error">Could not load your exceptions.</p>}
+        {ownQuery.data !== undefined && ownQuery.data.length === 0 && <p className="dashboard-empty">No idle exceptions raised yet.</p>}
         {ownQuery.data !== undefined && ownQuery.data.length > 0 && (
-          <ul>
+          <ul className="data-card-list">
             {ownQuery.data.map((item) => (
-              <li key={item.id}>
-                <strong>{formatIdleTimestamp(item.started_at_utc)} – {formatIdleTimestamp(item.ended_at_utc)}</strong>
-                {' · '}{item.status}{' · '}{item.reason}
-                {item.decision_reason !== null && <> — decision: {item.decision_reason}</>}
+              <li className="data-card-item" key={item.id}>
+                <div className="data-card-head">
+                  <strong className="data-card-title">{formatIdleTimestamp(item.started_at_utc)} – {formatIdleTimestamp(item.ended_at_utc)}</strong>
+                  <span className={`role-field role-status-badge status-${item.status}`}>{item.status}</span>
+                </div>
+                <p>{item.reason}{item.decision_reason !== null && <> — decision: {item.decision_reason}</>}</p>
               </li>
             ))}
           </ul>
@@ -344,59 +349,68 @@ export function IdleExceptionsPage({ role }: { role: string }) {
 
       {isApprover && (
         <>
-          <section className="glass-card">
+          <section className="glass-card employee-data-card">
             <h2>Review queue</h2>
             <Notice message={decisionMessage} />
-            {queueQuery.isPending && <p>Loading…</p>}
-            {queueQuery.isError && <p role="status">Could not load the review queue.</p>}
-            {queueQuery.data !== undefined && queueQuery.data.length === 0 && <p>No pending idle exceptions.</p>}
+            {queueQuery.isPending && <p className="dashboard-empty">Loading…</p>}
+            {queueQuery.isError && <p role="status" className="status error">Could not load the review queue.</p>}
+            {queueQuery.data !== undefined && queueQuery.data.length === 0 && <p className="dashboard-empty">No pending idle exceptions.</p>}
             {queueQuery.data !== undefined && queueQuery.data.length > 0 && (
-              <ul>
+              <ul className="data-card-list">
                 {queueQuery.data.map((item) => (
-                  <li key={item.id}>
-                    <strong>Employee {item.employee_id}</strong>
-                    {' · '}{formatIdleTimestamp(item.started_at_utc)} – {formatIdleTimestamp(item.ended_at_utc)}
-                    {' · '}{item.reason}
-                    <label>
-                      Decision reason (audited)
-                      <input
-                        value={decisionReasons[item.id] ?? ''}
-                        onChange={(event) => setDecisionReasons((current) => ({ ...current, [item.id]: event.target.value }))}
-                        placeholder="e.g. Verified against the call log."
-                      />
-                    </label>
-                    <button
-                      type="button"
-                      disabled={decideMutation.isPending || validateReason(decisionReasons[item.id] ?? '') !== null}
-                      onClick={() => decideMutation.mutate({ id: item.id, decision: 'approved', reason: (decisionReasons[item.id] ?? '').trim() })}
-                    >
-                      Approve
-                    </button>
-                    <button
-                      type="button"
-                      disabled={decideMutation.isPending || validateReason(decisionReasons[item.id] ?? '') !== null}
-                      onClick={() => decideMutation.mutate({ id: item.id, decision: 'rejected', reason: (decisionReasons[item.id] ?? '').trim() })}
-                    >
-                      Reject
-                    </button>
+                  <li className="data-card-item" key={item.id}>
+                    <div className="data-card-head">
+                      <strong className="data-card-title">Employee {item.employee_id} · {formatIdleTimestamp(item.started_at_utc)} – {formatIdleTimestamp(item.ended_at_utc)}</strong>
+                    </div>
+                    <p>{item.reason}</p>
+                    <div className="employee-action-form">
+                      <label>
+                        Decision reason (audited)
+                        <input
+                          value={decisionReasons[item.id] ?? ''}
+                          onChange={(event) => setDecisionReasons((current) => ({ ...current, [item.id]: event.target.value }))}
+                          placeholder="e.g. Verified against the call log."
+                        />
+                      </label>
+                      <div className="employee-actions">
+                        <button
+                          type="button"
+                          className="primary-button"
+                          disabled={decideMutation.isPending || validateReason(decisionReasons[item.id] ?? '') !== null}
+                          onClick={() => decideMutation.mutate({ id: item.id, decision: 'approved', reason: (decisionReasons[item.id] ?? '').trim() })}
+                        >
+                          Approve
+                        </button>
+                        <button
+                          type="button"
+                          className="secondary-button"
+                          disabled={decideMutation.isPending || validateReason(decisionReasons[item.id] ?? '') !== null}
+                          onClick={() => decideMutation.mutate({ id: item.id, decision: 'rejected', reason: (decisionReasons[item.id] ?? '').trim() })}
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    </div>
                   </li>
                 ))}
               </ul>
             )}
           </section>
 
-          <section className="glass-card">
+          <section className="glass-card employee-data-card">
             <h2>Day idle report</h2>
             <p>Gross idle = counted idle + approved-excluded idle. Excluded idle is shown separately, never hidden inside active time.</p>
-            <label>
-              Employee ID
-              <input inputMode="numeric" value={reportEmployeeId} onChange={(event) => setReportEmployeeId(event.target.value)} placeholder="e.g. 4" />
-            </label>
-            <label>
-              Work date
-              <input type="date" value={reportDate} onChange={(event) => setReportDate(event.target.value)} />
-            </label>
-            <button type="button" onClick={() => setReportRequested(true)}>Show day idle report</button>
+            <div className="employee-action-form">
+              <label>
+                Employee ID
+                <input inputMode="numeric" value={reportEmployeeId} onChange={(event) => setReportEmployeeId(event.target.value)} placeholder="e.g. 4" />
+              </label>
+              <label>
+                Work date
+                <input type="date" value={reportDate} onChange={(event) => setReportDate(event.target.value)} />
+              </label>
+              <button type="button" className="primary-button" onClick={() => setReportRequested(true)}>Show day idle report</button>
+            </div>
             {reportQuery.data !== undefined && reportQuery.data !== null && (
               <div>
                 <p>
@@ -407,28 +421,31 @@ export function IdleExceptionsPage({ role }: { role: string }) {
                   {' · '}productive {formatIdleSeconds(reportQuery.data.productive_hours_seconds)}
                   {reportQuery.data.productivity_percent !== null && <> · productivity {reportQuery.data.productivity_percent}%</>}
                 </p>
-                {reportQuery.data.idle_exclusions.length === 0 && <p>No approved exclusions for this day.</p>}
+                {reportQuery.data.idle_exclusions.length === 0 && <p className="dashboard-empty">No approved exclusions for this day.</p>}
                 {reportQuery.data.idle_exclusions.length > 0 && (
-                  <ul>
+                  <ul className="data-card-list">
                     {reportQuery.data.idle_exclusions.map((exclusion) => (
-                      <li key={exclusion.id}>
-                        <strong>{formatIdleTimestamp(exclusion.started_at_utc)} – {formatIdleTimestamp(exclusion.ended_at_utc)}</strong>
-                        {' · excluded '}{formatIdleSeconds(exclusion.applied_seconds)}
-                        {' · '}{exclusion.reason}
+                      <li className="data-card-item" key={exclusion.id}>
+                        <div className="data-card-head">
+                          <strong className="data-card-title">{formatIdleTimestamp(exclusion.started_at_utc)} – {formatIdleTimestamp(exclusion.ended_at_utc)}</strong>
+                          <span className="att-flag-chip">excluded <b>{formatIdleSeconds(exclusion.applied_seconds)}</b></span>
+                        </div>
+                        <p>{exclusion.reason}</p>
                         {role === 'Admin' && (
-                          <>
+                          <div className="employee-action-form">
                             <label>
                               Revoke reason (audited)
                               <input value={revokeReason} onChange={(event) => setRevokeReason(event.target.value)} placeholder="e.g. Wrong window, re-checking." />
                             </label>
                             <button
                               type="button"
+                              className="secondary-button"
                               disabled={revokeMutation.isPending || revokeReasonError !== null}
                               onClick={() => revokeMutation.mutate(exclusion.id)}
                             >
                               Revoke exclusion
                             </button>
-                          </>
+                          </div>
                         )}
                       </li>
                     ))}
@@ -437,36 +454,39 @@ export function IdleExceptionsPage({ role }: { role: string }) {
                 <Notice message={revokeMessage} />
               </div>
             )}
-            {reportQuery.isError && <p role="status">Could not load the day idle report.</p>}
+            {reportQuery.isError && <p role="status" className="status error">Could not load the day idle report.</p>}
           </section>
 
-          <section className="glass-card">
+          <section className="glass-card employee-data-card">
             <h2>Exclude an idle window directly</h2>
             <p>No exception needed — approve an idle window straight away. A reason is required and audited.</p>
-            <label>
-              Employee ID
-              <input inputMode="numeric" value={directEmployeeId} onChange={(event) => setDirectEmployeeId(event.target.value)} placeholder="e.g. 4" />
-            </label>
-            <label>
-              Idle from
-              <input type="datetime-local" value={directStart} onChange={(event) => setDirectStart(event.target.value)} />
-            </label>
-            <label>
-              Idle until
-              <input type="datetime-local" value={directEnd} onChange={(event) => setDirectEnd(event.target.value)} />
-            </label>
-            <label>
-              Reason (audited)
-              <textarea value={directReason} onChange={(event) => setDirectReason(event.target.value)} placeholder="e.g. Approved: team stand-up, laptop idle." />
-            </label>
-            <Notice message={directMessage ?? directWindowError ?? directReasonError} />
-            <button
-              type="button"
-              disabled={directMutation.isPending || directEmployeeId.trim() === '' || directWindowError !== null || directReasonError !== null}
-              onClick={() => { setDirectMessage(null); directMutation.mutate(); }}
-            >
-              {directMutation.isPending ? 'Excluding…' : 'Exclude idle window'}
-            </button>
+            <div className="employee-action-form">
+              <label>
+                Employee ID
+                <input inputMode="numeric" value={directEmployeeId} onChange={(event) => setDirectEmployeeId(event.target.value)} placeholder="e.g. 4" />
+              </label>
+              <label>
+                Idle from
+                <input type="datetime-local" value={directStart} onChange={(event) => setDirectStart(event.target.value)} />
+              </label>
+              <label>
+                Idle until
+                <input type="datetime-local" value={directEnd} onChange={(event) => setDirectEnd(event.target.value)} />
+              </label>
+              <label>
+                Reason (audited)
+                <textarea value={directReason} onChange={(event) => setDirectReason(event.target.value)} placeholder="e.g. Approved: team stand-up, laptop idle." />
+              </label>
+              <Notice message={directMessage ?? directWindowError ?? directReasonError} />
+              <button
+                type="button"
+                className="primary-button"
+                disabled={directMutation.isPending || directEmployeeId.trim() === '' || directWindowError !== null || directReasonError !== null}
+                onClick={() => { setDirectMessage(null); directMutation.mutate(); }}
+              >
+                {directMutation.isPending ? 'Excluding…' : 'Exclude idle window'}
+              </button>
+            </div>
           </section>
         </>
       )}

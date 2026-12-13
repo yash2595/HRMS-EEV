@@ -788,10 +788,17 @@ class DesktopSessionHandoffService
     {
         $request ??= request();
         $binding = Cache::store('database')->get($this->activeSessionKey((int) $device->getKey()));
+        // The binding is tied to the person + browser session, not to the
+        // dashboard view: session, employee, user, MFA snapshot, role
+        // membership, eligibility and liveness are all validated by
+        // isBoundSessionActive above. The workspace role is only a view
+        // preference, so a dual-role user (Employee + Team Leader) must
+        // stay connected when they switch views. (2026-12-13: the old
+        // workspace_role_id equality check here made the portal loop
+        // "Connecting..." forever for dual-role users.)
         if (! is_array($binding)
             || (int) ($binding['employee_id'] ?? 0) !== (int) $device->employee_id
-            || (int) ($binding['user_id'] ?? 0) !== (int) $actor->getKey()
-            || (int) ($binding['workspace_role_id'] ?? 0) !== (int) $request->attributes->get('workspace.role_id', 0)) {
+            || (int) ($binding['user_id'] ?? 0) !== (int) $actor->getKey()) {
             return null;
         }
         $sessionId = (int) ($binding['system_access_session_id'] ?? 0);
