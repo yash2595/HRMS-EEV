@@ -306,6 +306,27 @@ class AfterHoursLocationTest extends TestCase
         }
     }
 
+    public function test_after_hours_office_clock_in_returns_effective_office_id(): void
+    {
+        // LIVE BUG (2026-12-13 22:12 IST): the after-hours exemption payload
+        // carried no office_id, so the session insert violated the
+        // attendance_session_office_mode_check constraint (office work_mode
+        // requires office_id) and the clock-in 500'd — after the location
+        // gate itself had passed. The exemption must still name the
+        // employee's effective office, so the session can be recorded.
+        // Wednesday 2026-12-02 22:00 IST = after office hours.
+        $afterHours = CarbonImmutable::parse('2026-12-02T16:30:00Z');
+
+        $result = app(AttendanceLocationVerifier::class)->validate(
+            $this->employee, 'office', 1, null, 'Asia/Kolkata', $afterHours,
+            enforceSessionStartPolicy: false,
+        );
+
+        $this->assertSame('not_provided', $result['verification_status']);
+        $this->assertSame('OUTSIDE', $result['policy_location_status']);
+        $this->assertSame($this->employee->office_id, $result['office_id']);
+    }
+
     public function test_office_mode_sunday_clock_in_requires_no_location_when_office_hours_unset(): void
     {
         // LIVE BUG (2026-12-13): the live portal never had office.hours

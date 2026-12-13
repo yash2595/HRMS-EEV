@@ -136,7 +136,12 @@ class AttendanceService
                 'check_in_at_utc' => $now,
                 'check_in_source' => 'manual_entry',
                 'work_mode' => $workMode,
-                'office_id' => $location['office_id'] ?? null,
+                // Office mode always needs an office_id (DB check
+                // constraint). The verifier supplies the measured /
+                // effective office; fall back to the request's office_id,
+                // which validation already requires for office mode, so
+                // an after-hours no-location clock-in can never 500 here.
+                'office_id' => $location['office_id'] ?? $officeId,
                 'desktop_device_id' => $desktopStatus['device_id'] ?? null,
             ];
             if (Schema::hasColumn('attendance_sessions', 'desktop_pairing_enforced')) {

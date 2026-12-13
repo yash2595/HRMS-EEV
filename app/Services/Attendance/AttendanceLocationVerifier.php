@@ -53,6 +53,24 @@ class AttendanceLocationVerifier
         // Sunday 21:07 clock-in 546 m from the office. Inside the shift
         // the per-mode rules below stay in force.
         if ($workMode !== 'remote' && $this->isOutsideShift($employee, $nowUtc)) {
+            // After hours no location is needed, but an office-mode session
+            // still belongs to the employee's effective office: the
+            // attendance_sessions check constraint requires office_id for
+            // office work_mode, and the session insert reads it from this
+            // payload. A Sunday 22:12 clock-in 500'd on exactly this
+            // (office_id null) after the location gate was fixed. Resolve
+            // it server-side, the same source the in-shift geofence path
+            // uses, instead of trusting the request.
+            $effectiveOfficeId = null;
+            try {
+                $effectiveOfficeId = (int) $this->officeGeofences->effectiveOffice($employee, $nowUtc)->getKey();
+            } catch (\Throwable) {
+                // Same legacy fallback the office resolver itself uses:
+                // an employee with a stored office but no resolvable
+                // assignment still belongs to that office.
+                $effectiveOfficeId = $employee->office_id === null ? null : (int) $employee->office_id;
+            }
+
             return [
                 'latitude' => null,
                 'longitude' => null,
@@ -62,6 +80,7 @@ class AttendanceLocationVerifier
                 'approved_work_location_id' => null,
                 'policy_location_status' => 'OUTSIDE',
                 'official_duty_id' => null,
+                'office_id' => $effectiveOfficeId,
             ];
         }
 
