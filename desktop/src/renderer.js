@@ -1,0 +1,222 @@
+const pairingSection = document.querySelector('#pairing');
+const deviceControls = document.querySelector('#device-controls');
+const linkSection = document.querySelector('#link-section');
+const errorBox = document.querySelector('#error');
+const portalLinkInput = document.querySelector('#portal-link-input');
+const applyLinkButton = document.querySelector('#apply-link-btn');
+const apiUrlInput = document.querySelector('#api-base-url');
+const apiUrlWrap = document.querySelector('#api-url-wrap');
+let currentStatus;
+let locationWatchId = null;
+let locationWatchEnabled = false;
+
+function formatLocalTime(value) {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  const parsed = new Date(value);
+  if (!Number.isFinite(parsed.getTime())) return value;
+  return new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short' }).format(parsed);
+}
+
+function formatDuration(seconds) {
+  const safe = Math.max(0, Math.floor(Number(seconds) || 0));
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  const s = safe % 60;
+  if (h > 0) return `${h}h ${String(m).padStart(2, '0')}m`;
+  return `${m}m ${String(s).padStart(2, '0')}s`;
+}
+
+function render(status) {
+  currentStatus = status;
+  const presentation = connectionPresentation(status);
+  document.querySelector('#status-heading').textContent = presentation.heading;
+  const authorizedUntil = formatLocalTime(status.authorizedUntilUtc) ?? 'soon';
+  document.querySelector('#status-detail').textContent = status.tracking
+    ? `Server ${status.networkState}; authorization window expires ${authorizedUntil}.`
+    : presentation.detail;
+
+  document.querySelector('#status-message').textContent = status.lastMessage ?? '';
+  document.querySelector('#device-uuid').textContent = status.deviceUuid ?? 'Unavailable';
+  document.querySelector('#paired-device-id').textContent = status.deviceId ?? '';
+  if (document.activeElement !== document.querySelector('#sample-interval')) {
+    document.querySelector('#sample-interval').value = status.sampleIntervalSeconds;
+  }
+  if (apiUrlWrap && apiUrlInput) {
+    apiUrlWrap.hidden = Boolean(status.isPackaged);
+    if (document.activeElement !== apiUrlInput && status.apiBaseUrl) {
+      apiUrlInput.value = status.apiBaseUrl;
+    }
+  }
+
+  document.querySelector('#encryption-warning').hidden = status.credentialEncryptionAvailable;
+  pairingSection.hidden = status.paired;
+  deviceControls.hidden = !status.paired;
+  if (linkSection) linkSection.hidden = Boolean(status.paired);
+  document.querySelector('#open-portal').hidden = !status.paired || status.sessionBound || !status.portalUrl;
+  document.querySelector('#pause-collection').textContent = status.collectionPaused ? 'Resume collection' : 'Pause collection';
+  const locationControls = document.querySelector('#location-controls');
+  const locationConsent = document.querySelector('#share-office-location');
+  const locationStatus = document.querySelector('#location-status');
+  locationControls.hidden = status.locationSampleRequired !== true;
+  if (document.activeElement !== locationConsent) locationConsent.checked = status.locationSharingEnabled === true;
+  const locationMessages = {
+    not_requested: 'Location has not been requested.',
+    consent_required: 'Enable location sharing to verify the office geofence.',
+    waiting_for_location: 'Waiting for a fresh location from Windows.',
+    sample_ready: 'Fresh office location received; checking with the HRMS.',
+    checking: 'The HRMS is checking the office geofence.',
+    verified: 'Office location verified.',
+    outside_geofence: 'Location is outside the assigned office geofence. Collection is paused.',
+    outside_pending_confirmation: 'The HRMS is checking repeated location samples before changing access.',
+    inaccurate: 'Location accuracy is insufficient. Check Windows Location settings and try again.',
+    unavailable: 'Location is unavailable. Check Windows Location settings and try again.',
+    not_provided: 'A current office location is required before collection can start.',
+    not_required: 'Location checks are not needed for this work mode.',
+    disabled: 'Location sharing is off. Office collection remains paused.',
+  };
+  locationStatus.textContent = locationMessages[status.locationCaptureStatus] ?? 'Office location verification is pending.';
+  ensureLocationWatch(status.locationSampleRequired === true && status.locationSharingEnabled === true);
+
+  // Live idle timer + productivity metrics
+  const idleThreshold = Number(status.idleThresholdSeconds);
+  const idlePolicy = document.querySelector('#idle-threshold-value');
+  idlePolicy.textContent = status.idleThresholdConfirmed && Number.isInteger(idleThreshold) && idleThreshold > 0
+    ? `${formatDuration(idleThreshold)} (${idleThreshold}s)`
+    : 'Waiting for HRMS policy…';
+  const idleEl = document.querySelector('#idle-counter');
+  const idleTelemetry = idleTelemetryPresentation(status.currentIdleSeconds, idleThreshold);
+  idleEl.textContent = idleTelemetry.label;
+  idleEl.style.color = idleTelemetry.color;
+  const portalState = !status.paired ? 'not paired'
+    : status.networkState === 'offline' ? 'reconnecting'
+      : !status.sessionBound ? 'waiting for portal'
+        : status.serverWorkState === 'system_work' ? 'System Work'
+          : status.serverWorkState === 'break' ? 'on break'
+            : 'waiting for clock-in';
+  document.querySelector('#server-work-state').textContent = `Portal: ${portalState}`;
+
+  const stats = status.stats ?? {};
+  document.querySelector('#stat-active').textContent = formatDuration(stats.activeSeconds ?? 0);
+  document.querySelector('#stat-active-sub').textContent = presentation.activityHint;
+  document.querySelector('#stat-idle').textContent = formatDuration(stats.idleSeconds ?? 0);
+  document.querySelector('#stat-idle-sub').textContent = !status.sessionBound && status.inputState === 'idle'
+    ? 'Idle detected locally; link a portal work session to record time'
+    : status.sessionBound ? 'No input over the configured threshold' : 'Starts after session authorization';
+  document.querySelector('#stat-unverified').textContent = formatDuration(stats.unverifiedSeconds ?? 0);
+  const prod = stats.productivityPercent;
+  document.querySelector('#stat-productivity').textContent = prod === null || prod === undefined ? '—' : `${prod}%`;
+  document.querySelector('#stat-productivity-sub').textContent = status.sessionBound
+    ? 'Observed input time ÷ active + idle time'
+    : 'Available after portal sign-in and System Work';
+  document.querySelector('#stat-productivity-bar').style.width = prod === null || prod === undefined ? '0%' : `${prod}%`;
+  document.querySelector('#stat-sync').textContent = `${stats.syncedCount ?? 0} synced · ${stats.pendingCount ?? 0} pending`;
+  document.querySelector('#stat-sync-sub').textContent = presentation.syncHint;
+
+  const update = status.update ?? { status: 'unavailable' };
+  const updateStatus = document.querySelector('#update-status');
+  const downloadUpdate = document.querySelector('#download-update');
+  const installUpdate = document.querySelector('#install-update');
+  updateStatus.textContent = update.status === 'available' ? `Signed update ${update.version ?? ''} is available.`
+    : update.status === 'downloading' ? `Downloading signed update (${Math.round(update.percent ?? 0)}%).`
+      : update.status === 'downloaded' ? `Signed update ${update.version ?? ''} is ready. Sign out before installing.`
+        : update.status === 'current' ? 'This desktop has the latest available version.'
+          : update.status === 'checking' ? 'Checking for a signed update…'
+            : update.status === 'cloud-review' ? 'Unsigned cloud review build connected to live HRMS. For employee use, install the production-signed release.'
+              : update.status === 'review' ? 'Local review build. Signed updates are disabled; install a production-signed release to receive updates.'
+              : 'Signed update status is not available.';
+  document.querySelector('#check-updates').hidden = update.status === 'review' || update.status === 'cloud-review';
+  downloadUpdate.hidden = update.status !== 'available';
+  downloadUpdate.disabled = update.status !== 'available';
+  installUpdate.hidden = update.status !== 'downloaded';
+  installUpdate.disabled = update.status !== 'downloaded' || status.sessionBound || status.tracking;
+
+  const pill = document.querySelector('#state-pill');
+  pill.textContent = presentation.pill;
+  pill.className = status.tracking ? (status.state === 'idle' ? 'pill idle' : 'pill active') : 'pill';
+
+  const tbody = document.querySelector('#intervals');
+  tbody.replaceChildren();
+  if (status.recentIntervals.length === 0) {
+    const row = tbody.insertRow();
+    const cell = row.insertCell(); cell.colSpan = 4; cell.textContent = 'No local intervals recorded.';
+    return;
+  }
+  for (const item of status.recentIntervals) {
+    const row = tbody.insertRow();
+    const state = item.state === 'active' ? 'Active (Input)' : 'Idle (No input)';
+    const duration = item.duration_seconds === null ? 'In progress' : `${item.duration_seconds}s`;
+    const startedLabel = formatLocalTime(item.started_at_utc) ?? item.started_at_utc;
+    const syncLabel = item.sync_state === 'synced' ? 'Synced'
+      : item.sync_rejection ? `Rejected · retained locally (${item.sync_rejection})`
+        : 'Pending';
+    for (const value of [state, startedLabel, duration, syncLabel]) {
+      row.insertCell().textContent = String(value);
+    }
+  }
+}
+
+function ensureLocationWatch(enabled) {
+  if (enabled === locationWatchEnabled) return;
+  locationWatchEnabled = enabled;
+  if (!enabled) {
+    if (locationWatchId !== null && navigator.geolocation) navigator.geolocation.clearWatch(locationWatchId);
+    locationWatchId = null;
+    return;
+  }
+  if (!navigator.geolocation) {
+    void window.workModeDesktop.submitLocationSample({}).catch(() => {});
+    return;
+  }
+  locationWatchId = navigator.geolocation.watchPosition(
+    (position) => {
+      void window.workModeDesktop.submitLocationSample({
+        latitude: position.coords.latitude,
+        longitude: position.coords.longitude,
+        accuracy_meters: position.coords.accuracy,
+        captured_at_utc: new Date(position.timestamp).toISOString(),
+      }).catch(() => {});
+    },
+    () => {
+      document.querySelector('#location-status').textContent = 'Location permission or Windows Location is unavailable. Enable it to continue office tracking.';
+    },
+    { enableHighAccuracy: true, maximumAge: 0, timeout: 15_000 },
+  );
+}
+
+async function run(action) {
+  errorBox.hidden = true;
+  try { render(await action()); }
+  catch (error) {
+    errorBox.textContent = error instanceof Error ? error.message : 'Action failed.';
+    errorBox.hidden = false;
+  }
+}
+
+applyLinkButton.disabled = portalLinkInput.value.trim() === '';
+portalLinkInput.addEventListener('input', () => { applyLinkButton.disabled = portalLinkInput.value.trim() === ''; });
+applyLinkButton.addEventListener('click', async () => {
+  await run(async () => {
+    const next = await window.workModeDesktop.applyLink(portalLinkInput.value);
+    portalLinkInput.value = '';
+    applyLinkButton.disabled = true;
+    return next;
+  });
+});
+document.querySelector('#open-portal').addEventListener('click', () => run(() => window.workModeDesktop.openPortal()));
+document.querySelector('#sync-now').addEventListener('click', () => run(() => window.workModeDesktop.syncNow()));
+document.querySelector('#pause-collection').addEventListener('click', () => run(() => window.workModeDesktop.setPaused(!currentStatus?.collectionPaused)));
+document.querySelector('#share-office-location').addEventListener('change', (event) => {
+  void run(() => window.workModeDesktop.setLocationSharing(event.currentTarget.checked));
+});
+document.querySelector('#revoke-device').addEventListener('click', () => {
+  if (window.confirm('Revoke this desktop credential? Local history will be preserved.')) run(() => window.workModeDesktop.revoke());
+});
+document.querySelector('#save-settings').addEventListener('click', () => run(() => window.workModeDesktop.setSettings({
+  sampleIntervalSeconds: document.querySelector('#sample-interval').value,
+  ...(apiUrlInput ? { apiBaseUrl: apiUrlInput.value } : {}),
+})));
+document.querySelector('#check-updates').addEventListener('click', () => run(() => window.workModeDesktop.checkForUpdates()));
+document.querySelector('#download-update').addEventListener('click', () => run(() => window.workModeDesktop.downloadUpdate()));
+document.querySelector('#install-update').addEventListener('click', () => run(() => window.workModeDesktop.installUpdate()));
+window.workModeDesktop.subscribe(render);
+window.workModeDesktop.getStatus().then(render).catch(() => {});

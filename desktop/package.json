@@ -1,0 +1,64 @@
+{
+  "name": "eev-workforce-desktop",
+  "version": "0.1.14",
+  "private": true,
+  "description": "Local Windows feasibility companion for work-mode activity intervals",
+  "main": "src/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test",
+    "dist:win": "node src/release-config.cjs --check && npm audit && electron-builder --config electron-builder.config.cjs --win nsis --x64"
+  },
+  "build": {
+    "appId": "com.eev.workforce.companion",
+    "productName": "EEV Workforce",
+    "artifactName": "EEV Workforce Setup.${ext}",
+    "asar": true,
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "protocols": [
+      {
+        "name": "EEV Workforce Session",
+        "schemes": [
+          "eevworkforce"
+        ]
+      }
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    }
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.12"
+  },
+  "devDependencies": {
+    "electron": "^45.6.0",
+    "electron-builder": "^26.18.1"
+  },
+  "overrides": {
+    "@electron/asar": "4.3.4",
+    "@electron/universal": "3.0.6",
+    "glob": "15.0.0",
+    "minimatch": "11.0.10",
+    "tar": "8.1.3",
+    "rimraf": "6.1.4",
+    "electron-winstaller": "5.4.4"
+  }
+}

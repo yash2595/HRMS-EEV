@@ -1,0 +1,166 @@
+<?php
+
+namespace App\Services\Employees;
+
+use App\Models\User;
+use App\Support\VersionedCache;
+use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+
+class NotificationPublisher
+{
+    public function publish(int $recipientId, string $eventKey, string $category, string $referenceType, int $referenceId, string $title, string $body, ?string $occurrenceKey = null, ?string $requiredPermission = null, ?array $context = null): bool
+    {
+        $recipient = User::query()->find($recipientId);
+        if (! $recipient?->canCompleteAuthentication()) {
+            return false;
+        }
+
+        $rule = DB::table('notification_rules')->where('event_key', $eventKey)->where('status', 'active')
+            ->orderByDesc('version')->first();
+        $configuredChannels = $rule === null ? null : json_decode($rule->channels, true);
+        $channels = $rule === null ? ['in_app'] : ($rule->enabled && is_array($configuredChannels) ? $configuredChannels : []);
+        $employeeId = $recipient->employee()->value('id');
+        $preferences = $employeeId === null ? collect() : DB::table('notification_preferences')
+            ->where('employee_id', $employeeId)->where('event_key', $eventKey)->get()->keyBy('channel');
+        $inAppPreference = $preferences->get('in_app');
+        $inAppEnabled = in_array('in_app', $channels, true) && ($inAppPreference === null || $inAppPreference->enabled);
+
+        // Optional caller context (e.g. the employee the alert is ABOUT, as
+        // opposed to the recipient) rides in the payload so the inbox and
+        // the admin notification log can show trigger + employee + time
+        // without a second lookup. Context never overrides core keys.
+        $payload = ['title' => $title, 'body' => $body, 'event_key' => $eventKey, 'reference_type' => $referenceType,
+            'reference_id' => $referenceId, 'required_permission' => $requiredPermission];
+        foreach ($context ?? [] as $key => $value) {
+            if (is_string($key) && ! array_key_exists($key, $payload)) {
+                $payload[$key] = $value;
+            }
+        }
+        $data = json_encode($payload, JSON_THROW_ON_ERROR);
+        $key = hash('sha256', implode('|', [$occurrenceKey ?? $eventKey, $category, $referenceType, $referenceId, $recipientId, 'in_app']));
+        $inAppInserted = $inAppEnabled ? DB::table('notifications')->insertOrIgnore([
+            'id' => (string) Str::uuid(), 'type' => 'workflow', 'notifiable_type' => $recipient->getMorphClass(),
+            'notifiable_id' => $recipientId, 'data' => $data, 'idempotency_key' => $key,
+            'category' => $category, 'reference_type' => $referenceType, 'reference_id' => $referenceId,
+            'channel' => 'in_app', 'delivery_status' => 'delivered', 'delivered_at_utc' => now('UTC'),
+            'created_at' => now('UTC'), 'updated_at' => now('UTC'),
+        ]) : 0;
+        if ($inAppInserted === 1) {
+            VersionedCache::bump('notif_ver:'.$recipientId);
+        }
+
+        if (! in_array('email', $channels, true) || ! $this->smtpConfigured()) {
+            return $inAppInserted === 1;
+        }
+        $emailPreference = $preferences->get('email');
+        if ($employeeId === null || ($emailPreference !== null && ! $emailPreference->enabled)) {
+            return $inAppInserted === 1;
+        }
+        $nextAttempt = $this->emailDeliveryTime($emailPreference, (int) ($rule->delay_minutes ?? 0));
+
+        $emailInserted = DB::table('notifications')->insertOrIgnore([
+            'id' => (string) Str::uuid(), 'type' => 'workflow', 'notifiable_type' => $recipient->getMorphClass(),
+            'notifiable_id' => $recipientId, 'data' => $data,
+            'idempotency_key' => hash('sha256', implode('|', [$occurrenceKey ?? $eventKey, $category, $referenceType, $referenceId, $recipientId, 'email'])),
+            'category' => $category, 'reference_type' => $referenceType, 'reference_id' => $referenceId,
+            'channel' => 'email', 'delivery_status' => 'pending', 'next_attempt_at_utc' => $nextAttempt,
+            'created_at' => now('UTC'), 'updated_at' => now('UTC'),
+        ]);
+
+        return $inAppInserted === 1 || $emailInserted === 1;
+    }
+
+    public function assignedReviewer(int $employeeId, string $permission): ?int
+    {
+        $at = now('UTC');
+        $managerId = DB::table('reporting_relationships as reports')
+            ->join('employees as managers', 'managers.id', '=', 'reports.reports_to_employee_id')
+            ->where('reports.employee_id', $employeeId)->where('reports.relationship_type', 'primary')
+            ->where('reports.status', 'active')->where('reports.effective_from', '<=', $at)
+            ->where(fn ($query) => $query->whereNull('reports.effective_to')->orWhere('reports.effective_to', '>', $at))
+            ->where('managers.status', 'active')->whereNull('managers.archived_at')
+            ->value('managers.user_id');
+        if ($managerId === null) {
+            return null;
+        }
+
+        $manager = User::query()->find($managerId);
+        if (! $manager?->canCompleteAuthentication()) {
+            return null;
+        }
+
+        return $manager->roles()->whereHas('permissions', fn ($query) => $query->where('name', $permission))
+            ->exists() ? (int) $managerId : null;
+    }
+
+    public function assignedTeamReviewer(int $employeeId, string $permission): ?int
+    {
+        $at = CarbonImmutable::now('UTC');
+        $reviewerIds = DB::table('team_members as members')
+            ->join('teams', 'teams.id', '=', 'members.team_id')
+            ->join('team_lead_assignments as leadership', 'leadership.team_id', '=', 'members.team_id')
+            ->join('employees as leaders', 'leaders.id', '=', 'leadership.employee_id')
+            ->where('members.employee_id', $employeeId)->where('members.status', 'active')
+            ->where('members.effective_from', '<=', $at)
+            ->where(fn ($query) => $query->whereNull('members.effective_to')->orWhere('members.effective_to', '>', $at))
+            ->where('teams.status', 'active')->whereNull('teams.deleted_at')
+            ->where('leadership.status', 'active')->where('leadership.effective_from', '<=', $at)
+            ->where(fn ($query) => $query->whereNull('leadership.effective_to')->orWhere('leadership.effective_to', '>', $at))
+            ->where('leaders.status', 'active')->whereNull('leaders.archived_at')
+            ->whereNull('leaders.employment_ended_at')->whereNotNull('leaders.user_id')
+            ->orderBy('members.team_id')->orderBy('leadership.id')->pluck('leaders.user_id')->unique();
+
+        foreach ($reviewerIds as $reviewerId) {
+            $reviewer = User::query()->find($reviewerId);
+            if ($reviewer?->canCompleteAuthentication()
+                && $reviewer->roles()->whereHas('permissions', fn ($query) => $query->where('name', $permission))->exists()) {
+                return (int) $reviewerId;
+            }
+        }
+
+        return null;
+    }
+
+    public function smtpConfigured(): bool
+    {
+        return config('mail.default') === 'smtp'
+            && filled(config('mail.mailers.smtp.host'))
+            && filled(config('mail.mailers.smtp.username'))
+            && filled(config('mail.mailers.smtp.password'))
+            && filled(config('mail.from.address'));
+    }
+
+    private function emailDeliveryTime(?object $preference, int $delayMinutes): ?\DateTimeInterface
+    {
+        $now = CarbonImmutable::now('UTC')->addMinutes(max(0, min($delayMinutes, 10080)));
+        if ($preference === null || $preference->quiet_hours_start === null || $preference->quiet_hours_end === null) {
+            return $now;
+        }
+        try {
+            $timezone = $preference->timezone ?: config('app.timezone', 'UTC');
+            $local = $now->setTimezone($timezone);
+            $start = CarbonImmutable::parse($local->format('Y-m-d').' '.$preference->quiet_hours_start, $timezone);
+            $end = CarbonImmutable::parse($local->format('Y-m-d').' '.$preference->quiet_hours_end, $timezone);
+            if ($start->equalTo($end)) {
+                return $now;
+            }
+            if ($start->greaterThan($end)) {
+                if ($local->greaterThanOrEqualTo($start)) {
+                    $end = $end->addDay();
+                } elseif ($local->lessThan($end)) {
+                    return $end->utc();
+                } else {
+                    return $now;
+                }
+            } elseif ($local->lessThan($start) || $local->greaterThanOrEqualTo($end)) {
+                return $now;
+            }
+
+            return $end->utc();
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+}

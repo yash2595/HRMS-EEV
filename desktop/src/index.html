@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>EEV Workforce Companion</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main>
+    <header class="hero">
+      <div>
+        <p class="eyebrow">EEV Workforce Desktop Companion</p>
+        <h1>Real-Time Activity &amp; Presence</h1>
+        <p class="intro">Transparent Windows keyboard &amp; mouse input classification during server-authorized System Work. No keystrokes, screenshots, or file contents are ever captured.</p>
+      </div>
+      <span id="state-pill" class="pill">Paused</span>
+    </header>
+
+    <section class="status-card" aria-labelledby="status-heading">
+      <div class="status-copy">
+        <p class="eyebrow">Tracking status</p>
+        <h2 id="status-heading">Not paired</h2>
+        <p id="status-detail">Pair this device with your HRMS portal account.</p>
+        <p id="status-message" class="hint" aria-live="polite"></p>
+      </div>
+      <div class="live-input-box">
+        <small>Last keyboard/mouse input</small>
+        <strong id="idle-counter">0s ago</strong>
+        <small id="server-work-state">Mode: —</small>
+      </div>
+    </section>
+
+    <section class="kpi-grid" aria-label="Today's telemetry summary">
+      <article class="kpi">
+        <small>Active Time</small>
+        <strong id="stat-active">0m 00s</strong>
+        <span id="stat-active-sub" class="sub">Input observed today</span>
+      </article>
+      <article class="kpi">
+        <small>Idle Time</small>
+        <strong id="stat-idle">0m 00s</strong>
+        <span id="stat-idle-sub" class="sub">No input over threshold</span>
+      </article>
+      <article class="kpi">
+        <small>Active Input Ratio</small>
+        <strong id="stat-productivity">—</strong>
+        <div class="bar"><i id="stat-productivity-bar"></i></div>
+        <span id="stat-productivity-sub" class="sub">Observed input time ÷ active + idle time</span>
+      </article>
+      <article class="kpi">
+        <small>Offline / Unverified</small>
+        <strong id="stat-unverified">0m 00s</strong>
+        <span class="sub">Excluded from active input totals</span>
+      </article>
+      <article class="kpi">
+        <small>Telemetry Sync</small>
+        <strong id="stat-sync">0 / 0</strong>
+        <span class="sub" id="stat-sync-sub">Synced · Pending</span>
+      </article>
+    </section>
+
+    <section id="link-section" class="settings" aria-labelledby="link-heading">
+      <h2 id="link-heading">Connect via Web Portal Link</h2>
+      <p class="hint">Click <strong>Pair this desktop</strong> or <strong>Open desktop companion</strong> in your browser. If Windows does not auto-launch this window, paste the copied <code>eevworkforce://...</code> link below and click <strong>Connect</strong>.</p>
+      <div class="link-row">
+        <input id="portal-link-input" type="text" placeholder="eevworkforce://device/pair?... or eevworkforce://session/start?...">
+        <button id="apply-link-btn" type="button">Connect</button>
+      </div>
+    </section>
+
+    <section id="pairing" class="settings" aria-labelledby="pairing-heading">
+      <h2 id="pairing-heading">Secure device pairing</h2>
+      <p class="hint">Device reference: <code id="device-uuid">Loading…</code></p>
+      <p id="encryption-warning" class="error" hidden>Windows credential encryption is unavailable. Pairing is disabled.</p>
+    </section>
+
+    <section id="device-controls" class="settings" aria-label="Device controls" hidden>
+      <div class="section-head">
+        <div>
+          <h2>Paired device</h2>
+          <p class="hint">Device ID: <code id="paired-device-id"></code></p>
+          <p class="hint">This computer is securely paired and stays paired after restarts. Sign in to the EEV portal with the same employee account; the portal session connects automatically. Clock in and select System Work to start tracking. A saved pairing never resumes a work session by itself, and each new computer needs its own initial pairing.</p>
+          <button id="open-portal" type="button" class="secondary">Open EEV portal to connect</button>
+        </div>
+        <div class="controls">
+          <button id="sync-now" type="button">Sync now</button>
+          <button id="pause-collection" type="button" class="secondary">Pause collection</button>
+          <button id="revoke-device" type="button" class="danger">Revoke device</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="location-controls" class="settings" aria-labelledby="location-heading" hidden>
+      <h2 id="location-heading">Office location verification</h2>
+      <p class="hint">During an office System Work session, the HRMS needs a fresh location check to authorize activity. Location is requested only after you enable it here. Coordinates are sent for office geofence verification; they are not collected during WFH or other work modes.</p>
+      <label class="location-consent"><input id="share-office-location" type="checkbox"> Allow location checks while this office session is active</label>
+      <p id="location-status" class="hint" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="settings" aria-labelledby="settings-heading">
+      <h2 id="settings-heading">Activity &amp; Connection Settings</h2>
+      <div class="setting-grid">
+        <div class="setting-policy" role="status" aria-live="polite">
+          <span>Idle threshold · HRMS controlled</span>
+          <strong id="idle-threshold-value">Waiting for HRMS policy…</strong>
+        </div>
+        <label>Sampling interval (seconds)<input id="sample-interval" type="number" min="2" max="5" step="1" value="2"></label>
+        <p class="hint full-span">Live status refreshes every 2–5 seconds. Windows reports the last-input age in whole seconds; once it exceeds the HRMS idle threshold, live totals count the uninterrupted no-input window from its start as idle. Interval records remain unchanged for audit.</p>
+        <label id="api-url-wrap" class="full-span">HRMS Server URL<input id="api-base-url" type="url" placeholder="http://127.0.0.1:8000"></label>
+      </div>
+      <div class="controls">
+        <button id="save-settings" type="button" class="secondary">Save settings</button>
+      </div>
+      <p class="hint">HRMS sets the inactivity threshold. This computer only samples activity; changing the sample interval cannot change the server's idle policy.</p>
+    </section>
+
+    <section id="updates" class="settings" aria-labelledby="updates-heading">
+      <h2 id="updates-heading">Application updates</h2>
+      <p id="update-status" class="hint" role="status">Signed update status is not available.</p>
+      <div class="controls">
+        <button id="check-updates" type="button" class="secondary">Check for updates</button>
+        <button id="download-update" type="button" hidden>Download signed update</button>
+        <button id="install-update" type="button" class="secondary" hidden>Install after sign-out</button>
+      </div>
+    </section>
+
+    <section class="history" aria-labelledby="history-heading">
+      <h2 id="history-heading">Local activity intervals</h2>
+      <p class="hint">Intervals sync automatically at transition boundaries and heartbeats. Pending intervals persist offline in local SQLite. If the HRMS rejects a batch, it stays on this computer and is marked for review instead of being discarded.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Classification</th><th>Started</th><th>Duration</th><th>Sync</th></tr></thead>
+          <tbody id="intervals"><tr><td colspan="4">No local intervals recorded.</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+    <p id="error" role="alert" class="error" hidden></p>
+  </main>
+  <script src="companion-display.cjs"></script>
+  <script src="renderer.js"></script>
+</body>
+</html>
