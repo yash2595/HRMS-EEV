@@ -132,10 +132,17 @@ export function useDesktopConnect(options: UseDesktopConnectOptions = {}) {
 
   const markConnected = useCallback(() => {
     setStatus('connected');
+    // A connected desktop proves any earlier connect error stale.
+    setError('');
     if (!connectedNotifiedRef.current) {
       connectedNotifiedRef.current = true;
       onConnectedRef.current?.();
     }
+  }, []);
+
+  /** Drop a stale connect error without starting a new attempt. */
+  const clearError = useCallback(() => {
+    setError('');
   }, []);
 
   /** Open an already-issued desktop deep link (session handoff) and poll until connected. */
@@ -188,5 +195,5 @@ export function useDesktopConnect(options: UseDesktopConnectOptions = {}) {
     };
   }, [status, pollIntervalMs, markConnected]);
 
-  return { status, launchUrl, error, connect, openLaunchUrl };
+  return { status, launchUrl, error, connect, openLaunchUrl, clearError };
 }

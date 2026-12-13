@@ -686,6 +686,19 @@ export function App() {
   });
   const desktopConnectConnect = desktopConnect.connect;
   const desktopConnectOpenLaunchUrl = desktopConnect.openLaunchUrl;
+  // A failed connect error belongs to the situation it came from. Once the
+  // signed-in user, the workspace, or the server-reported desktop state
+  // changes, the old error is stale and must not keep showing — a 426 from
+  // before the live TLS fix kept displaying after the server was fixed
+  // (Dec 2026) because nothing cleared it.
+  const desktopConnectContextRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const context = `${user?.id ?? ''}:${workspace?.id ?? ''}:${readinessData?.state ?? ''}`;
+    if (desktopConnectContextRef.current !== undefined && desktopConnectContextRef.current !== context) {
+      desktopConnect.clearError();
+    }
+    desktopConnectContextRef.current = context;
+  }, [user?.id, workspace?.id, readinessData?.state, desktopConnect.clearError]);
   // Desktop auto-pair on login (Dec 2026): when the signed-in Employee has
   // no paired desktop, run the same one-click connect once per login.
   // The dashboard “Connect EEV Desktop” button and the first-login wizard

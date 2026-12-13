@@ -111,6 +111,38 @@ describe('useDesktopConnect', () => {
     expect(result.current.error).toMatch(/already has an active or pending EEV pairing/i);
   });
 
+  it('clears a failed connect error when clearError is called (stale errors must not stick)', async () => {
+    installFetchMock({
+      autoPair: () => jsonResponse({ message: 'This account or computer already has an active or pending EEV pairing.' }, 409),
+    });
+    const navigate = vi.fn();
+    const { result } = renderHook(() => useDesktopConnect({ pollIntervalMs: 10, navigate }));
+
+    await act(async () => {
+      await result.current.connect();
+    });
+    expect(result.current.status).toBe('failed');
+    expect(result.current.error).toMatch(/already has an active or pending EEV pairing/i);
+
+    act(() => {
+      result.current.clearError();
+    });
+    expect(result.current.error).toBe('');
+  });
+
+  it('clears the connect error once the desktop reports connected', async () => {
+    installFetchMock({ statusSequence: [false, false, true] });
+    const navigate = vi.fn();
+    const { result } = renderHook(() => useDesktopConnect({ pollIntervalMs: 10, navigate }));
+
+    await act(async () => {
+      await result.current.connect();
+    });
+    expect(result.current.status).toBe('launched');
+    await waitFor(() => expect(result.current.status).toBe('connected'));
+    expect(result.current.error).toBe('');
+  });
+
   it('does not fire a second auto-pair while a connect is already launched', async () => {
     installFetchMock({ statusSequence: [false] });
     const navigate = vi.fn();
