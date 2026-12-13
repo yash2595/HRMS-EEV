@@ -24,13 +24,22 @@ return Application::configure(basePath: dirname(__DIR__))
         // Security fix (Dec 2026 — Worker C H1): never trust every proxy.
         // `trustProxies(at: '*')` made $request->ip() client-controlled via
         // X-Forwarded-For, so the login throttle could be reset by rotating
-        // the header. Only the proxies in TRUSTED_PROXIES (default loopback
-        // only; see config/trustedproxy.php) are trusted. Parsed from env
-        // here because config() is not available yet inside this closure.
-        $trustedProxies = array_values(array_filter(array_map(
-            'trim', explode(',', (string) env('TRUSTED_PROXIES', '127.0.0.1,::1')),
-        ), static fn (string $proxy): bool => $proxy !== ''));
-        $middleware->trustProxies(at: $trustedProxies !== [] ? $trustedProxies : ['127.0.0.1', '::1']);
+        // the header. Only the loopback addresses plus the proxies in
+        // TRUSTED_PROXIES (see config/trustedproxy.php) are trusted.
+        // Loopback is ALWAYS merged in: on Render the edge router reaches
+        // the container over ::1, so a TRUSTED_PROXIES value without
+        // loopback (e.g. `10.0.0.0/8`) left no proxy trusted, the
+        // X-Forwarded-Proto header was ignored, $request->isSecure()
+        // was false, and RequireDesktopTls 426d every desktop endpoint
+        // on live (2026-12-13). Parsed from env here because config()
+        // is not available yet inside this closure. `*` is rejected.
+        $trustedProxies = array_values(array_unique(array_merge(
+            ['127.0.0.1', '::1'],
+            array_filter(array_map(
+                'trim', explode(',', (string) env('TRUSTED_PROXIES', '')),
+            ), static fn (string $proxy): bool => $proxy !== '' && $proxy !== '*'),
+        )));
+        $middleware->trustProxies(at: $trustedProxies);
         $middleware->validateCsrfTokens(except: [
             'iclock/cdata',
             'iclock/cdata.aspx',
