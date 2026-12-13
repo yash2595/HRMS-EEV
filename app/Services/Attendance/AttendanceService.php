@@ -30,141 +30,7 @@ class AttendanceService
         private readonly WorkModeService $workModes,
         private readonly AttendanceWorkSummaryService $workSummaries,
         private readonly EmployeeOfficeAssignmentResolver $officeAssignments,
-        private readonly TcrDraftService $tcrDrafts,
     ) {}
-
-    /**
-     * Validate the mandatory task-wise logout summary.
-     *
-     * @param mixed $summary
-     * @return list<array{project_id: int|null, project_task_id: int|null, minutes: int, work_done: string}>
-     */
-    private function validateLogoutWorkSummary(mixed $summary, AttendanceSession $session, CarbonImmutable $now): array
-    {
-        if (! is_array($summary) || $summary === []) {
-            throw ValidationException::withMessages(['work_summary' => 'Add a task-wise summary of today\'s work before clocking out. Every entry needs the task, the minutes spent, and what you did.']);
-        }
-        if (count($summary) > 50) {
-            throw ValidationException::withMessages(['work_summary' => 'A clock-out summary can have at most 50 entries.']);
-        }
-
-        $checkInAt = CarbonImmutable::parse($session->check_in_at_utc, 'UTC');
-        $elapsedSeconds = max(0, $now->getTimestamp() - $checkInAt->getTimestamp());
-        // Whole minutes, rounded up: a session a few seconds old can still
-        // carry a 1-minute entry; anything longer is capped at the session.
-        $allowedMinutes = max(1, (int) ceil($elapsedSeconds / 60));
-
-        $normalized = [];
-        $total = 0;
-        foreach (array_values($summary) as $index => $raw) {
-            if (! is_array($raw)) {
-                throw ValidationException::withMessages(["work_summary.$index" => 'Each work summary entry must list a task, minutes and the work done.']);
-            }
-            $minutes = $raw['minutes'] ?? null;
-            if (! is_int($minutes) && ! (is_string($minutes) && ctype_digit((string) $minutes))) {
-                throw ValidationException::withMessages(["work_summary.$index.minutes" => 'Minutes must be a whole number.']);
-            }
-            $minutes = (int) $minutes;
-            if ($minutes < 1 || $minutes > 1440) {
-                throw ValidationException::withMessages(["work_summary.$index.minutes" => 'Entry minutes must be between 1 and 1440.']);
-            }
-            $workDone = is_string($raw['work_done'] ?? null) ? trim((string) $raw['work_done']) : '';
-            if (mb_strlen($workDone) < 3) {
-                throw ValidationException::withMessages(["work_summary.$index.work_done" => 'Describe the work done (at least 3 characters).']);
-            }
-            if (mb_strlen($workDone) > 2000) {
-                throw ValidationException::withMessages(["work_summary.$index.work_done" => 'The work description is too long (max 2000 characters).']);
-            }
-            $taskId = isset($raw['project_task_id']) && $raw['project_task_id'] !== '' && $raw['project_task_id'] !== null
-                ? (int) $raw['project_task_id'] : null;
-            $projectId = isset($raw['project_id']) && $raw['project_id'] !== '' && $raw['project_id'] !== null
-                ? (int) $raw['project_id'] : null;
-            if ($taskId !== null && $taskId < 1) {
-                throw ValidationException::withMessages(["work_summary.$index.project_task_id" => 'Choose an existing task.']);
-            }
-            if ($projectId !== null && $projectId < 1) {
-                throw ValidationException::withMessages(["work_summary.$index.project_id" => 'Choose an existing project.']);
-            }
-            if ($taskId !== null && $projectId === null) {
-                $projectId = DB::table('project_tasks')->where('id', $taskId)->value('project_id');
-                if ($projectId === null) {
-                    throw ValidationException::withMessages(["work_summary.$index.project_task_id" => 'Choose an existing task.']);
-                }
-                $projectId = (int) $projectId;
-            }
-            $total += $minutes;
-            $normalized[] = ['project_id' => $projectId, 'project_task_id' => $taskId, 'minutes' => $minutes, 'work_done' => $workDone];
-        }
-
-        if ($total > 1440) {
-            throw ValidationException::withMessages(['work_summary' => 'The summary claims more than 24 hours of work in one day. Adjust the minutes.']);
-        }
-        if ($total > $allowedMinutes) {
-            throw ValidationException::withMessages(['work_summary' => "The summary claims {$total} minutes but this session lasted about {$allowedMinutes} minutes. Adjust the minutes to match the work done."]);
-        }
-
-        return $normalized;
-    }
-
-    /**
-     * Flow the validated logout summary into the day's TCR draft.
-     * @param list<array{project_id: int|null, project_task_id: int|null, minutes: int, work_done: string}> $summary
-     * @return array<string, mixed>
-     */
-    private function applyLogoutWorkSummary(User $actor, Employee $employee, AttendanceDay $day, AttendanceSession $session, array $summary): array
-    {
-        $workDate = $day->work_date->toDateString();
-        $totalMinutes = array_sum(array_column($summary, 'minutes'));
-        try {
-            $draft = $this->tcrDrafts->appendLogoutSummary((int) $employee->getKey(), $workDate, $summary, $actor);
-
-            return [
-                'tcr_report_id' => $draft['report']['id'] ?? null,
-                'tcr_status' => $draft['report']['status'] ?? 'draft',
-                'tcr_total_minutes' => $draft['total_minutes'] ?? $totalMinutes,
-                'entries_added' => count($summary),
-                'total_minutes' => $totalMinutes,
-                'note' => 'Added to today\'s TCR draft. Review and submit it from the TCR page.',
-            ];
-        } catch (ConflictHttpException) {
-            // The day's TCR is already submitted: clock-out must not be
-            // blocked. Keep the summary as a session work-summary draft so
-            // it is not lost; the employee can add it via a controlled
-            // TCR revision.
-            $rendered = collect($summary)->map(function (array $entry): string {
-                $task = $entry['project_task_id'] !== null ? "Task #{$entry['project_task_id']}" : 'General work';
-
-                return "{$task} — {$entry['minutes']} min: {$entry['work_done']}";
-            })->implode("\n");
-            DB::table('attendance_session_work_summaries')->updateOrInsert(
-                ['attendance_session_id' => (int) $session->getKey()],
-                [
-                    'attendance_day_id' => (int) $day->getKey(),
-                    'employee_id' => (int) $employee->getKey(),
-                    'completed_work' => mb_substr($rendered, 0, 2000),
-                    'regular_minutes' => $totalMinutes,
-                    'after_hours_minutes' => 0,
-                    'status' => 'draft',
-                    'version' => 1,
-                    'created_at' => CarbonImmutable::now('UTC'),
-                    'updated_at' => CarbonImmutable::now('UTC'),
-                ],
-            );
-            $this->audit->record($actor, 'attendance.session.work_summary.tcr_submitted_fallback', 'attendance_session', (int) $session->getKey(), null, [
-                'attendance_day_id' => (int) $day->getKey(),
-                'total_minutes' => $totalMinutes,
-            ]);
-
-            return [
-                'tcr_report_id' => null,
-                'tcr_status' => 'submitted',
-                'tcr_total_minutes' => null,
-                'entries_added' => 0,
-                'total_minutes' => $totalMinutes,
-                'note' => 'Today\'s TCR is already submitted, so this summary was saved with the session instead. Add it through a controlled TCR revision.',
-            ];
-        }
-    }
 
     /** @param array<string, mixed> $data */
     public function start(User $actor, Request $request, array $data): AttendanceSession
@@ -375,12 +241,6 @@ class AttendanceService
                 throw ValidationException::withMessages(['break' => 'The server time must follow the break start before clock-out.']);
             }
 
-            // Mandatory logout work summary (Yash's rule, 2026-12-13): no
-            // clock-out without a task-wise summary of the day's work.
-            // Validated before anything is closed, so a bad summary leaves
-            // the session open.
-            $logoutSummary = $this->validateLogoutWorkSummary($data['work_summary'] ?? null, $session, $now);
-
             $location = $this->locations->validate(
                 $employee,
                 $session->work_mode,
@@ -416,13 +276,6 @@ class AttendanceService
             $session->save();
             $this->workSummaries->markPending($actor, $day);
 
-            // The logout summary flows into the day's TCR draft (appended;
-            // never auto-submitted). If the day's TCR is already submitted,
-            // clock-out must still succeed: keep the summary as a session
-            // work-summary draft so nothing is lost, and the employee can
-            // add it through a controlled TCR revision.
-            $workSummaryOutcome = $this->applyLogoutWorkSummary($actor, $employee, $day, $session, $logoutSummary);
-
             $this->locations->record($session, $request, 'attendance_checkout', $location, $now);
             $this->audit->record($actor, 'attendance.session.ended', 'attendance_session', (int) $session->getKey(), null, [
                 'attendance_day_id' => (int) $day->getKey(),
@@ -435,7 +288,6 @@ class AttendanceService
             ]);
 
             $result = $session->fresh(['attendanceDay', 'office']);
-            $result->setAttribute('work_summary_outcome', $workSummaryOutcome);
             $result->setAttribute('location_outcome', [
                 'status' => $location['verification_status'],
                 'office_id' => $location['office_id'] ?? null,
