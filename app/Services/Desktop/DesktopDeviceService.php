@@ -407,12 +407,21 @@ class DesktopDeviceService
             // clock-in already apply. Without this, an after-hours
             // office-mode session clocked in fine but the collection lease
             // was withheld pending location verification, so Electron
-            // tracked nothing (2026-12-13).
+            // tracked nothing (2026-12-13). The check must cover BOTH the
+            // current moment and the session's check-in moment: an overtime
+            // session that started Sunday night is still overtime at 00:03
+            // Monday (pre-shift for Monday), and demanding location then
+            // stopped tracking at midnight (2026-12-14).
+            $locationVerifier = app(\App\Services\Attendance\AttendanceLocationVerifier::class);
+            $checkInAt = $context['session'] instanceof AttendanceSession && $context['session']->check_in_at_utc !== null
+                ? CarbonImmutable::instance($context['session']->check_in_at_utc)->utc()
+                : null;
             $locationSampleRequired = $context['work_state'] === 'system_work'
                 && $context['session'] instanceof AttendanceSession
                 && $context['session']->work_mode === 'office'
                 && ! $officeCheckInVerified
-                && ! app(\App\Services\Attendance\AttendanceLocationVerifier::class)->isOutsideShiftNow($employee, $now);
+                && ! $locationVerifier->isOutsideShiftNow($employee, $now)
+                && ($checkInAt === null || ! $locationVerifier->isOutsideShiftNow($employee, $checkInAt));
             $locationSharingEnabled = $locationSampleRequired && ($data['location_sharing_enabled'] ?? false) === true;
             $locationStatus = $officeCheckInVerified ? 'verified' : 'not_required';
             if ($locationSampleRequired) {
