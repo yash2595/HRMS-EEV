@@ -1,0 +1,422 @@
+<?php
+
+namespace App\Services\Attendance;
+
+use App\Models\AttendanceBreakSession;
+use App\Models\AttendanceDay;
+use App\Models\AttendanceSession;
+use App\Models\Employee;
+use App\Models\User;
+use App\Services\Desktop\DesktopSessionHandoffService;
+use App\Services\Employees\EmployeeOfficeAssignmentResolver;
+use App\Services\Employees\EmployeeScopedAuthorization;
+use App\Services\Employees\OrganizationAudit;
+use App\Services\Employees\PolicySettings;
+use App\Services\Projects\EmployeeTaskTimeTrackingService;
+use Carbon\CarbonImmutable;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
+
+class AttendanceService
+{
+    public function __construct(
+        private readonly EmployeeScopedAuthorization $authorization,
+        private readonly AttendanceScheduleContextResolver $scheduleContext,
+        private readonly AttendanceLocationVerifier $locations,
+        private readonly OrganizationAudit $audit,
+        private readonly WorkModeService $workModes,
+        private readonly AttendanceWorkSummaryService $workSummaries,
+        private readonly EmployeeOfficeAssignmentResolver $officeAssignments,
+    ) {}
+
+    /** @param array<string, mixed> $data */
+    public function start(User $actor, Request $request, array $data): AttendanceSession
+    {
+        $this->assertOwnSessionPermission($actor);
+        $workMode = (string) ($data['work_mode'] ?? '');
+        if (! in_array($workMode, ['office', 'remote', 'field'], true)) {
+            throw ValidationException::withMessages(['work_mode' => 'A supported work mode is required.']);
+        }
+        $officeId = isset($data['office_id']) ? (int) $data['office_id'] : null;
+        if (($workMode === 'office' && $officeId === null) || ($workMode !== 'office' && $officeId !== null)) {
+            throw ValidationException::withMessages(['office_id' => 'An office is required only for office work sessions.']);
+        }
+        $activityMode = (string) ($data['activity_mode'] ?? 'SYSTEM_WORK');
+        if (! in_array($activityMode, ['SYSTEM_WORK', 'NON_SYSTEM_WORK'], true)) {
+            throw ValidationException::withMessages(['activity_mode' => 'A supported activity mode is required.']);
+        }
+        $desktopHandoffs = app(DesktopSessionHandoffService::class);
+        // Fail before opening the attendance transaction so denied attempts remain audited.
+        $desktopHandoffs->assertWorkStartAllowed($actor, $request, 'attendance_check_in:'.$activityMode);
+
+        return DB::transaction(function () use ($actor, $request, $data, $workMode, $officeId, $activityMode, $desktopHandoffs): AttendanceSession {
+            $employee = $this->lockedActiveEmployee($actor);
+            $desktopStatus = $desktopHandoffs->assertWorkStartAllowed($actor, $request, 'attendance_check_in:'.$activityMode);
+            $now = CarbonImmutable::now('UTC');
+            $context = $this->scheduleContext->forInstant($employee, $now);
+            $timezone = (string) ($context['schedule']['timezone'] ?? config('app.business_timezone', 'Asia/Kolkata'));
+            $location = $this->locations->validate($employee, $workMode, $officeId, $data['location'] ?? null, $timezone, $now);
+            $policyInput = app(AttendancePolicyContextResolver::class)->forLogin(
+                $employee,
+                $now,
+                (string) ($location['policy_location_status'] ?? 'UNVERIFIABLE'),
+                isset($location['official_duty_id']) ? (int) $location['official_duty_id'] : null,
+            );
+            $policyInput['attendance_session_start'] = true;
+            $policyInput['policy_config'] = app(PolicySettings::class)->policyConfig();
+            $policyDecision = app(AttendancePolicyEngine::class)->evaluate($policyInput);
+            if (! $policyDecision['allowed']) {
+                $policyError = match ($policyDecision['count_reason']) {
+                    'POLICY_CONFIGURATION_INVALID' => 'Attendance policy configuration is invalid. Ask an administrator to review it.',
+                    'INVALID_SERVER_TIME' => 'The server time could not be verified. Retry shortly or contact support.',
+                    'NO_SHIFT_ASSIGNED' => 'No active shift is assigned to your account. Ask your team lead or HR to assign one, then retry.',
+                    'PREVIOUS_OVERTIME_WINDOW_UNRESOLVED' => 'Your previous shift is still unresolved. Ask HR to review your schedule before clocking in.',
+                    'OVERTIME_CUTOFF_REACHED' => 'The attendance window is closed for today. Contact HR to record any additional work.',
+                    'LOCATION_UNVERIFIABLE' => 'Your location could not be verified. Allow location access and retry from your assigned work area.',
+                    default => 'The attendance policy could not verify this session. Check your location and shift, then retry.',
+                };
+                throw ValidationException::withMessages([
+                    'attendance_policy' => $policyDecision['required_action'] === 'REQUEST_WFH'
+                        ? 'You are outside the office during your shift. Request WFH approval before starting remote work.'
+                        : $policyError,
+                ]);
+            }
+
+            $conflictingSession = AttendanceSession::query()
+                ->where('employee_id', $employee->getKey())
+                ->where('status', 'active')
+                ->where(function ($query) use ($now): void {
+                    $query->whereNull('check_out_at_utc')->orWhere('check_out_at_utc', '>', $now);
+                })
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->first();
+
+            if ($conflictingSession !== null) {
+                throw new ConflictHttpException('An active or overlapping work session already exists.');
+            }
+
+            $day = AttendanceDay::query()
+                ->where('employee_id', $employee->getKey())
+                ->whereDate('work_date', $context['work_date'])
+                ->lockForUpdate()
+                ->first();
+
+            if ($day === null) {
+                $day = AttendanceDay::query()->create([
+                    'employee_id' => $employee->getKey(),
+                    'shift_id' => $context['shift']['id'] ?? null,
+                    'office_id' => $this->officeAssignments->officeIdAt($employee, $now),
+                    'work_date' => $context['work_date'],
+                    'work_timezone' => $timezone,
+                ]);
+            }
+
+            if (in_array($day->status, ['finalized', 'void'], true)) {
+                throw new ConflictHttpException('This attendance day is no longer open for work sessions.');
+            }
+            if (DB::table('attendance_work_summaries')->where('attendance_day_id', $day->getKey())->where('status', 'submitted')->exists()) {
+                throw new ConflictHttpException('The submitted work summary closes this work date.');
+            }
+
+            $sessionNumber = (int) AttendanceSession::query()
+                ->where('attendance_day_id', $day->getKey())
+                ->max('session_number') + 1;
+            if ($sessionNumber > 65535) {
+                throw new ConflictHttpException('No additional work sessions can be recorded for this day.');
+            }
+
+            $sessionAttributes = [
+                'attendance_day_id' => $day->getKey(),
+                'employee_id' => $employee->getKey(),
+                'session_number' => $sessionNumber,
+                'check_in_at_utc' => $now,
+                'check_in_source' => 'manual_entry',
+                'work_mode' => $workMode,
+                'office_id' => $location['office_id'] ?? null,
+                'desktop_device_id' => $desktopStatus['device_id'] ?? null,
+            ];
+            if (Schema::hasColumn('attendance_sessions', 'desktop_pairing_enforced')) {
+                $sessionAttributes['desktop_pairing_enforced'] = $desktopStatus['exemption_id'] === null;
+            }
+            $session = AttendanceSession::query()->create($sessionAttributes);
+
+            $this->workModes->switch($actor, (int) $session->getKey(), [
+                'mode' => $activityMode,
+                'non_system_category' => $data['non_system_category'] ?? null,
+                'description' => $data['description'] ?? null,
+            ], $request);
+
+            $recordedPolicyDecision = app(AttendancePolicyDecisionService::class)->evaluateAndRecord(
+                $policyInput,
+                (int) $employee->getKey(),
+                'session',
+                (int) $session->getKey(),
+            );
+
+            $this->locations->record($session, $request, 'attendance_checkin', $location, $now);
+            $this->audit->record($actor, 'attendance.session.started', 'attendance_session', (int) $session->getKey(), null, [
+                'attendance_day_id' => (int) $day->getKey(),
+                'work_mode' => $workMode,
+                'source' => 'manual_entry',
+                'location_verification_status' => $location['verification_status'],
+                'geofence_test_bypassed' => (bool) ($location['geofence_test_bypassed'] ?? false),
+                'location_distance_meters' => $location['distance_meters'] ?? null,
+                'office_radius_meters' => $location['radius_meters'] ?? null,
+                'policy_version' => $recordedPolicyDecision['policy_version'],
+                'policy_window' => $recordedPolicyDecision['window_type'],
+                'policy_countable' => $recordedPolicyDecision['countable'],
+                'policy_count_reason' => $recordedPolicyDecision['count_reason'],
+            ]);
+
+            $result = $session->fresh(['attendanceDay', 'office']);
+            $result->setAttribute('location_outcome', [
+                'status' => $location['verification_status'],
+                'office_id' => $location['office_id'] ?? null,
+                'approved_work_location_id' => $location['approved_work_location_id'],
+                'distance_meters' => $location['distance_meters'] ?? null,
+                'radius_meters' => $location['radius_meters'] ?? null,
+                'accuracy_meters' => $location['accuracy_meters'],
+                'geofence_test_bypassed' => (bool) ($location['geofence_test_bypassed'] ?? false),
+            ]);
+            $result->setAttribute('attendance_policy_outcome', [
+                'countable' => (bool) $recordedPolicyDecision['countable'],
+                'count_reason' => $recordedPolicyDecision['count_reason'],
+                'required_action' => $recordedPolicyDecision['required_action'],
+                'flags' => $recordedPolicyDecision['flags'],
+            ]);
+            DB::afterCommit(fn () => app(AttendanceReconciliationService::class)->refreshFromSource(
+                $actor, (int) $employee->getKey(), $day->work_date->toDateString()));
+
+            return $result;
+        }, 3);
+    }
+
+    /** @param array<string, mixed> $data */
+    public function end(User $actor, Request $request, int $sessionId, array $data): AttendanceSession
+    {
+        $this->assertOwnSessionPermission($actor);
+
+        return DB::transaction(function () use ($actor, $request, $sessionId, $data): AttendanceSession {
+            $employee = $this->lockedActiveEmployee($actor);
+            $sessionIdentity = AttendanceSession::query()
+                ->whereKey($sessionId)
+                ->where('employee_id', $employee->getKey())
+                ->first();
+            abort_if($sessionIdentity === null, 404);
+
+            $day = AttendanceDay::query()->whereKey($sessionIdentity->attendance_day_id)->lockForUpdate()->firstOrFail();
+            $session = AttendanceSession::query()
+                ->whereKey($sessionId)
+                ->where('employee_id', $employee->getKey())
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if ($session->status !== 'active' || $session->check_in_at_utc === null || $session->check_out_at_utc !== null) {
+                throw new ConflictHttpException('This work session cannot be ended in its current state.');
+            }
+            if (in_array($day->status, ['finalized', 'void'], true)) {
+                throw new ConflictHttpException('This attendance day is no longer open for changes.');
+            }
+
+            $activeBreak = AttendanceBreakSession::query()
+                ->where('attendance_session_id', $session->getKey())
+                ->where('status', 'active')
+                ->lockForUpdate()
+                ->first();
+
+            $now = CarbonImmutable::now('UTC');
+            if ($now->lessThanOrEqualTo($session->check_in_at_utc)) {
+                throw ValidationException::withMessages(['session' => 'The server time must follow the work session start.']);
+            }
+            if ($activeBreak !== null && $now->lessThanOrEqualTo($activeBreak->started_at_utc)) {
+                throw ValidationException::withMessages(['break' => 'The server time must follow the break start before clock-out.']);
+            }
+
+            $location = $this->locations->validate(
+                $employee,
+                $session->work_mode,
+                $session->office_id === null ? null : (int) $session->office_id,
+                $data['location'] ?? null,
+                $day->work_timezone,
+                $now,
+                enforceSessionStartPolicy: false,
+            );
+
+            // Clock-out closes an open break at the exact same server boundary,
+            // so the session and break timeline stay consistent in one transaction.
+            if ($activeBreak !== null) {
+                $activeBreak->ended_at_utc = $now;
+                $activeBreak->ended_by_user_id = $actor->getKey();
+                $activeBreak->status = 'ended';
+                $activeBreak->save();
+                $this->audit->record($actor, 'attendance.break.ended', 'attendance_break_session', (int) $activeBreak->getKey(), null, [
+                    'attendance_session_id' => (int) $session->getKey(),
+                    'closed_during_checkout' => true,
+                ]);
+            }
+
+            $this->workModes->closeActiveForSession($session, $actor, 'session_ended', $now);
+            app(EmployeeTaskTimeTrackingService::class)
+                ->closeEmployeeWithinTransaction(
+                    (int) $employee->getKey(), $now, 'attendance_session_ended', (int) $actor->getKey(),
+                    attendanceSessionId: (int) $session->getKey(),
+                );
+            $session->check_out_at_utc = $now;
+            $session->check_out_source = 'manual_entry';
+            $session->save();
+            $this->workSummaries->markPending($actor, $day);
+
+            $this->locations->record($session, $request, 'attendance_checkout', $location, $now);
+            $this->audit->record($actor, 'attendance.session.ended', 'attendance_session', (int) $session->getKey(), null, [
+                'attendance_day_id' => (int) $day->getKey(),
+                'source' => 'manual_entry',
+                'location_verification_status' => $location['verification_status'],
+                'geofence_test_bypassed' => (bool) ($location['geofence_test_bypassed'] ?? false),
+                'location_distance_meters' => $location['distance_meters'] ?? null,
+                'office_radius_meters' => $location['radius_meters'] ?? null,
+                'closed_active_break' => $activeBreak !== null,
+            ]);
+
+            $result = $session->fresh(['attendanceDay', 'office']);
+            $result->setAttribute('location_outcome', [
+                'status' => $location['verification_status'],
+                'office_id' => $location['office_id'] ?? null,
+                'approved_work_location_id' => $location['approved_work_location_id'],
+                'distance_meters' => $location['distance_meters'] ?? null,
+                'radius_meters' => $location['radius_meters'] ?? null,
+                'accuracy_meters' => $location['accuracy_meters'],
+                'geofence_test_bypassed' => (bool) ($location['geofence_test_bypassed'] ?? false),
+            ]);
+            DB::afterCommit(fn () => app(AttendanceReconciliationService::class)->refreshFromSource(
+                $actor, (int) $employee->getKey(), $day->work_date->toDateString()));
+
+            return $result;
+        }, 3);
+    }
+
+    /** @param array<string, mixed> $data */
+    public function startBreak(User $actor, int $sessionId, array $data, Request $request): AttendanceBreakSession
+    {
+        $this->assertOwnSessionPermission($actor);
+        $breakType = (string) ($data['break_type'] ?? 'scheduled');
+        if (! in_array($breakType, ['scheduled', 'unscheduled'], true)) {
+            throw ValidationException::withMessages(['break_type' => 'A supported break type is required.']);
+        }
+        app(DesktopSessionHandoffService::class)->assertWorkStartAllowed($actor, $request, 'attendance_break_start');
+
+        return DB::transaction(function () use ($actor, $sessionId, $breakType, $request): AttendanceBreakSession {
+            $employee = $this->lockedActiveEmployee($actor);
+            app(DesktopSessionHandoffService::class)->assertWorkStartAllowed($actor, $request, 'attendance_break_start');
+            $identity = AttendanceSession::query()->whereKey($sessionId)->where('employee_id', $employee->getKey())->first();
+            abort_if($identity === null, 404);
+            $day = AttendanceDay::query()->whereKey($identity->attendance_day_id)->lockForUpdate()->firstOrFail();
+            $session = AttendanceSession::query()->whereKey($sessionId)->where('employee_id', $employee->getKey())->lockForUpdate()->firstOrFail();
+            $now = CarbonImmutable::now('UTC');
+
+            if ($session->status !== 'active' || $session->check_in_at_utc === null || $session->check_out_at_utc !== null
+                || in_array($day->status, ['finalized', 'void'], true)
+                || $now->lessThanOrEqualTo($session->check_in_at_utc)) {
+                throw new ConflictHttpException('A break can only start inside an open work session.');
+            }
+
+            $activeBreak = AttendanceBreakSession::query()
+                ->where('attendance_session_id', $session->getKey())
+                ->where('status', 'active')
+                ->lockForUpdate()
+                ->first();
+            if ($activeBreak !== null) {
+                throw new ConflictHttpException('An active break already exists for this work session.');
+            }
+
+            $this->workModes->closeActiveForSession($session, $actor, 'break_started', $now);
+            app(EmployeeTaskTimeTrackingService::class)
+                ->closeEmployeeWithinTransaction(
+                    (int) $employee->getKey(), $now, 'break_started', (int) $actor->getKey(),
+                    attendanceSessionId: (int) $session->getKey(),
+                );
+            $break = AttendanceBreakSession::query()->create([
+                'attendance_day_id' => $day->getKey(),
+                'attendance_session_id' => $session->getKey(),
+                'employee_id' => $employee->getKey(),
+                'started_by_user_id' => $actor->getKey(),
+                'break_type' => $breakType,
+                'started_at_utc' => $now,
+            ]);
+
+            $this->audit->record($actor, 'attendance.break.started', 'attendance_break_session', (int) $break->getKey(), null, [
+                'attendance_session_id' => (int) $session->getKey(),
+                'break_type' => $breakType,
+            ]);
+
+            return $break;
+        }, 3);
+    }
+
+    public function endBreak(User $actor, int $sessionId, int $breakId, Request $request): AttendanceBreakSession
+    {
+        $this->assertOwnSessionPermission($actor);
+
+        return DB::transaction(function () use ($actor, $request, $sessionId, $breakId): AttendanceBreakSession {
+            $employee = $this->lockedActiveEmployee($actor);
+            $identity = AttendanceSession::query()->whereKey($sessionId)->where('employee_id', $employee->getKey())->first();
+            abort_if($identity === null, 404);
+            $day = AttendanceDay::query()->whereKey($identity->attendance_day_id)->lockForUpdate()->firstOrFail();
+            $session = AttendanceSession::query()->whereKey($sessionId)->where('employee_id', $employee->getKey())->lockForUpdate()->firstOrFail();
+            $break = AttendanceBreakSession::query()
+                ->whereKey($breakId)
+                ->where('attendance_session_id', $session->getKey())
+                ->where('attendance_day_id', $day->getKey())
+                ->where('employee_id', $employee->getKey())
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if ($break->status !== 'active' || $session->status !== 'active' || $session->check_out_at_utc !== null
+                || in_array($day->status, ['finalized', 'void'], true)) {
+                throw new ConflictHttpException('This break cannot be ended in its current state.');
+            }
+
+            $now = CarbonImmutable::now('UTC');
+            if ($now->lessThanOrEqualTo($break->started_at_utc) || $now->lessThanOrEqualTo($session->check_in_at_utc)) {
+                throw ValidationException::withMessages(['break' => 'The server time must follow the break start.']);
+            }
+
+            $break->ended_at_utc = $now;
+            $break->ended_by_user_id = $actor->getKey();
+            $break->status = 'ended';
+            $break->save();
+
+            $this->audit->record($actor, 'attendance.break.ended', 'attendance_break_session', (int) $break->getKey(), null, [
+                'attendance_session_id' => (int) $session->getKey(),
+            ]);
+
+            $resumedMode = $this->workModes->resumeAfterBreak($actor, $request, $session, $now);
+            $break->setAttribute('resumed_work_mode', $resumedMode?->mode);
+
+            return $break;
+        }, 3);
+    }
+
+    private function assertOwnSessionPermission(User $actor): void
+    {
+        abort_unless($this->authorization->hasPermission($actor, 'attendance.sessions.manage-own'), 403);
+    }
+
+    private function lockedActiveEmployee(User $actor): Employee
+    {
+        $employee = Employee::query()
+            ->where('user_id', $actor->getKey())
+            ->where('status', 'active')
+            ->whereNull('archived_at')
+            ->whereNull('employment_ended_at')
+            ->lockForUpdate()
+            ->first();
+
+        abort_if($employee === null || $actor->account_status !== 'active' || $actor->trashed(), 403);
+
+        return $employee;
+    }
+}

@@ -1,0 +1,718 @@
+<?php
+
+namespace App\Services\Desktop;
+
+use App\Models\AttendanceBreakSession;
+use App\Models\AttendanceDay;
+use App\Models\AttendanceSession;
+use App\Models\AttendanceWorkModeInterval;
+use App\Models\DesktopActivityInterval;
+use App\Models\DesktopDevice;
+use App\Models\Employee;
+use App\Models\User;
+use App\Services\Employees\PolicySettings;
+use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
+
+class DesktopActivitySyncService
+{
+    public function __construct(private readonly OfflineAuthorizationLease $leaseSigner) {}
+
+    /** @param array<string, mixed> $data
+     * @return array{accepted_event_uuids: list<string>, duplicate_event_uuids: list<string>, reclassified_event_uuids: list<string>}
+     */
+    public function sync(User $actor, DesktopDevice $device, array $data, int $accessTokenId): array
+    {
+        $now = CarbonImmutable::now('UTC');
+        $lease = $data['offline_lease'] ?? null;
+        if (! is_array($lease) || ! $this->leaseSigner->verify($lease)) {
+            throw ValidationException::withMessages(['offline_lease' => 'The offline authorization is invalid.']);
+        }
+
+        $leaseIssuedAt = $this->parseUtc($lease['issued_at_utc'] ?? null, 'offline_lease');
+        $leaseExpiresAt = $this->parseUtc($lease['expires_at_utc'] ?? null, 'offline_lease');
+        $maximumLeaseSeconds = (int) config('desktop.offline_authorization_minutes', 5) * 60;
+        $maximumSkew = (int) config('desktop.maximum_future_skew_seconds', 30);
+        $maximumAge = (int) config('desktop.maximum_sync_age_hours', 24) * 3600;
+
+        if (
+            (int) ($lease['device_id'] ?? 0) !== (int) $device->getKey()
+            || (int) ($lease['employee_id'] ?? 0) !== (int) $device->employee_id
+            || (int) ($lease['system_access_session_id'] ?? 0) < 1
+            || (int) ($lease['attendance_session_id'] ?? 0) !== (int) $data['attendance_session_id']
+            || $leaseExpiresAt->lessThanOrEqualTo($leaseIssuedAt)
+            || ($leaseExpiresAt->getPreciseTimestamp(6) - $leaseIssuedAt->getPreciseTimestamp(6)) > $maximumLeaseSeconds * 1_000_000
+            || $leaseIssuedAt->greaterThan($now->addSeconds($maximumSkew))
+        ) {
+            throw ValidationException::withMessages(['offline_lease' => 'The offline authorization is invalid.']);
+        }
+
+        // Retroactive idle (Dec 2026): explicit `reclassifications` are
+        // normalized exactly like fresh intervals (same lease, age and
+        // duration bounds) and tagged, then merged. A batch may carry only
+        // fresh intervals, only reclassifications, or both; an event UUID
+        // must not appear in both lists.
+        $intervals = $this->normalizeIntervals($data['intervals'] ?? [], $lease, $leaseIssuedAt, $leaseExpiresAt, $now, $maximumAge, $maximumSkew);
+        $reclassifications = $this->normalizeIntervals($data['reclassifications'] ?? [], $lease, $leaseIssuedAt, $leaseExpiresAt, $now, $maximumAge, $maximumSkew, true);
+        foreach ($reclassifications as $reclassification) {
+            if ($reclassification['activity_state'] !== 'system_idle') {
+                throw ValidationException::withMessages(['reclassifications' => 'Only idle reclassifications are accepted.']);
+            }
+        }
+        $intervals = array_merge($intervals, $reclassifications);
+        usort($intervals, static fn (array $left, array $right): int => $left['started_at_utc']->getTimestamp() <=> $right['started_at_utc']->getTimestamp());
+        $mergedEventIds = array_column($intervals, 'client_event_uuid');
+        if (count($mergedEventIds) !== count(array_unique($mergedEventIds))) {
+            throw ValidationException::withMessages(['intervals' => 'Duplicate event identifiers are not allowed in one batch.']);
+        }
+        $this->assertNoBatchOverlap($intervals);
+
+        return DB::transaction(function () use ($actor, $device, $data, $accessTokenId, $lease, $leaseIssuedAt, $leaseExpiresAt, $intervals, $now): array {
+            $user = User::query()->with('employee')->lockForUpdate()->findOrFail($actor->getKey());
+            $employee = Employee::query()->where('user_id', $user->getKey())->lockForUpdate()->firstOrFail();
+            $lockedDevice = DesktopDevice::query()->whereKey($device->getKey())->lockForUpdate()->firstOrFail();
+
+            $user->setRelation('employee', $employee);
+            abort_unless(
+                $employee->status === 'active'
+                    && $employee->archived_at === null
+                    && $employee->employment_ended_at === null
+                    && $user->canCompleteAuthentication()
+                    && (int) $lockedDevice->employee_id === (int) $employee->getKey()
+                    && $lockedDevice->status === 'active'
+                    && (int) $lockedDevice->access_token_id === $accessTokenId,
+                401,
+            );
+
+            $systemAccessSession = DB::table('system_access_sessions')
+                ->where('id', (int) $lease['system_access_session_id'])
+                ->where('employee_id', $employee->getKey())
+                ->first(['logged_in_at_utc', 'logged_out_at_utc']);
+            if ($systemAccessSession === null
+                || $leaseIssuedAt->lessThan(CarbonImmutable::parse($systemAccessSession->logged_in_at_utc)->utc())) {
+                throw ValidationException::withMessages(['offline_lease' => 'The offline authorization is not linked to this employee browser session.']);
+            }
+            if ($systemAccessSession->logged_out_at_utc !== null) {
+                $loggedOutAt = CarbonImmutable::parse($systemAccessSession->logged_out_at_utc)->utc();
+                foreach ($intervals as $interval) {
+                    if ($interval['ended_at_utc']->greaterThan($loggedOutAt)) {
+                        throw ValidationException::withMessages(['intervals' => 'Activity cannot be recorded after the linked browser session ended.']);
+                    }
+                }
+            }
+
+            $day = AttendanceDay::query()->whereKey((int) $lease['attendance_day_id'])->lockForUpdate()->firstOrFail();
+            $session = AttendanceSession::query()
+                ->whereKey((int) $data['attendance_session_id'])
+                ->where('attendance_day_id', $day->getKey())
+                ->where('employee_id', $employee->getKey())
+                ->lockForUpdate()
+                ->firstOrFail();
+            $mode = AttendanceWorkModeInterval::query()
+                ->whereKey((int) $lease['work_mode_interval_id'])
+                ->where('attendance_session_id', $session->getKey())
+                ->where('attendance_day_id', $day->getKey())
+                ->where('employee_id', $employee->getKey())
+                ->where('mode', 'SYSTEM_WORK')
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if ($session->status !== 'active' || $session->check_in_at_utc === null
+                || $leaseIssuedAt->lessThan(CarbonImmutable::parse($mode->started_at_utc)->utc())
+                || ($mode->ended_at_utc !== null && $leaseIssuedAt->greaterThan(CarbonImmutable::parse($mode->ended_at_utc)->utc()))
+                || ($session->check_out_at_utc !== null && $leaseIssuedAt->greaterThan(CarbonImmutable::parse($session->check_out_at_utc)->utc()))) {
+                throw ValidationException::withMessages(['attendance_session_id' => 'The recorded attendance session is no longer eligible for synchronization.']);
+            }
+
+            $eventIds = array_column($intervals, 'client_event_uuid');
+            $existing = DesktopActivityInterval::query()
+                ->where('desktop_device_id', $lockedDevice->getKey())
+                ->whereIn('client_event_uuid', $eventIds)
+                ->get(['id', 'client_event_uuid', 'payload_hash', 'client_end_reason', 'activity_state', 'connectivity_state', 'offline_lease_id', 'attendance_session_id', 'started_at_utc', 'ended_at_utc'])
+                ->keyBy('client_event_uuid');
+
+            $accepted = [];
+            $duplicates = [];
+            $reclassified = [];
+            $newIntervals = [];
+            $reclassifyTargets = [];
+            foreach ($intervals as $interval) {
+                $prior = $existing->get($interval['client_event_uuid']);
+                if ($prior === null) {
+                    if ($interval['reclassify']) {
+                        throw ValidationException::withMessages(['reclassifications' => 'A reclassified activity interval was never accepted by the server.']);
+                    }
+                    $newIntervals[] = $interval;
+
+                    continue;
+                }
+                $matchesLegacyConnectivity = $interval['legacy_payload_hash'] !== null
+                    && hash_equals((string) $prior->payload_hash, $interval['legacy_payload_hash']);
+                $matchesLegacyEndReason = $prior->client_end_reason === null
+                    && hash_equals((string) $prior->payload_hash, $interval['legacy_no_end_reason_payload_hash']);
+                if (! hash_equals((string) $prior->payload_hash, $interval['payload_hash'])
+                    && ! $matchesLegacyConnectivity && ! $matchesLegacyEndReason) {
+                    // Retroactive idle (Dec 2026): the desktop re-sends an
+                    // already-synced active interval with the same lease,
+                    // boundaries and end reason but activity_state flipped
+                    // to system_idle — but ONLY when it arrives under the
+                    // explicit `reclassifications` key. An unflagged flip
+                    // in `intervals` is still a tampered replay (409),
+                    // which is what the single-use sync test asserts.
+                    if ($interval['reclassify'] && $this->isRetroactiveIdleReclassify($prior, $interval, $lease, $session)) {
+                        $reclassifyTargets[] = ['interval' => $interval, 'row' => $prior];
+
+                        continue;
+                    }
+                    throw new ConflictHttpException('A previously used event identifier has different content.');
+                }
+                $duplicates[] = $interval['client_event_uuid'];
+            }
+
+            // Policy evaluation needs location samples for new and
+            // reclassified intervals alike (the reclassified interval gets a
+            // fresh decision row; readers use the latest decision).
+            $policyIntervals = $newIntervals === []
+                ? array_map(static fn (array $target): array => $target['interval'], $reclassifyTargets)
+                : $newIntervals;
+            $locationSamples = $policyIntervals === [] ? [] : $this->locationSamples($employee, $session, $policyIntervals, $now);
+            // Throughput (remote 79c8b2e): pre-fetch the break / activity /
+            // WFH rows once per batch instead of one query per interval.
+            $overlappingBreaks = [];
+            $overlappingActivityIntervals = [];
+            $wfhCandidates = [];
+            if ($newIntervals !== []) {
+                $batchStart = $newIntervals[0]['started_at_utc'];
+                $batchEnd = $newIntervals[array_key_last($newIntervals)]['ended_at_utc'];
+                $batchStartSql = $batchStart->format('Y-m-d H:i:s.u');
+                $batchEndSql = $batchEnd->format('Y-m-d H:i:s.u');
+
+                $overlappingBreaks = AttendanceBreakSession::query()
+                    ->where('attendance_session_id', $session->getKey())
+                    ->whereIn('status', ['active', 'ended'])
+                    ->where('started_at_utc', '<', $batchEndSql)
+                    ->where(fn ($query) => $query->whereNull('ended_at_utc')->orWhere('ended_at_utc', '>', $batchStartSql))
+                    ->get(['started_at_utc', 'ended_at_utc'])
+                    ->map(static fn (AttendanceBreakSession $break): array => [
+                        'started_at_utc' => CarbonImmutable::parse($break->started_at_utc)->utc(),
+                        'ended_at_utc' => $break->ended_at_utc === null
+                            ? null
+                            : CarbonImmutable::parse($break->ended_at_utc)->utc(),
+                    ])->all();
+
+                $overlappingActivityIntervals = DesktopActivityInterval::query()
+                    ->where('attendance_session_id', $session->getKey())
+                    ->where('started_at_utc', '<', $batchEndSql)
+                    ->where('ended_at_utc', '>', $batchStartSql)
+                    ->get(['started_at_utc', 'ended_at_utc'])
+                    ->map(static fn (DesktopActivityInterval $activity): array => [
+                        'started_at_utc' => CarbonImmutable::parse($activity->started_at_utc)->utc(),
+                        'ended_at_utc' => CarbonImmutable::parse($activity->ended_at_utc)->utc(),
+                    ])->all();
+
+                if ($session->work_mode === 'remote') {
+                    $wfhCandidates = $employee->wfhRequests()
+                        ->whereIn('status', ['approved', 'revoked'])
+                        ->where('starts_at_utc', '<=', $batchEndSql)
+                        ->where('ends_at_utc', '>=', $batchStartSql)
+                        ->where(fn ($query) => $query->whereNull('revoked_at_utc')->orWhere('revoked_at_utc', '>=', $batchStartSql))
+                        ->orderBy('starts_at_utc')->orderBy('id')
+                        ->lockForUpdate()
+                        ->get(['id', 'starts_at_utc', 'ends_at_utc', 'revoked_at_utc']);
+                }
+            }
+            $officeCheckInVerified = $session->work_mode === 'office'
+                && DB::table('attendance_location_records')
+                    ->where('employee_id', $employee->getKey())
+                    ->where('attendance_session_id', $session->getKey())
+                    ->where('event_type', 'attendance_checkin')
+                    ->where('verification_status', 'verified')
+                    ->exists();
+            $sharedPolicyInput = $policyIntervals === [] ? [] : app(\App\Services\Attendance\AttendancePolicyContextResolver::class)
+                ->forLogin($employee, $policyIntervals[0]['started_at_utc'], 'UNVERIFIABLE');
+
+            // A reclassified interval must never be extended into a break.
+            // Validate this before any new interval is inserted so a bad
+            // reclassify rejects the whole batch, like any other bad row.
+            foreach ($reclassifyTargets as $target) {
+                $this->assertNoBreakOverlap(
+                    (int) $session->getKey(),
+                    $target['interval']['started_at_utc'],
+                    $target['interval']['ended_at_utc'],
+                );
+            }
+
+            foreach ($newIntervals as $interval) {
+                $start = $interval['started_at_utc'];
+                $end = $interval['ended_at_utc'];
+                $modeStart = CarbonImmutable::parse($mode->started_at_utc)->utc();
+                $modeEnd = $mode->ended_at_utc === null ? $now : CarbonImmutable::parse($mode->ended_at_utc)->utc();
+                $sessionStart = CarbonImmutable::parse($session->check_in_at_utc)->utc();
+                $sessionEnd = $session->check_out_at_utc === null ? $now : CarbonImmutable::parse($session->check_out_at_utc)->utc();
+
+                if (
+                    $start->lessThan($leaseIssuedAt)
+                    || $end->greaterThan($leaseExpiresAt)
+                    || $start->lessThan($modeStart)
+                    || $end->greaterThan($modeEnd)
+                    || $start->lessThan($sessionStart)
+                    || $end->greaterThan($sessionEnd)
+                ) {
+                    throw ValidationException::withMessages(['intervals' => 'An activity interval falls outside its authorized System Work session.']);
+                }
+
+                // Throughput (remote 79c8b2e): break overlap against the
+                // batch-prefetched rows instead of one query per interval.
+                // (assertNoBreakOverlap is still used for the rare
+                // reclassify path, which has no batch pre-fetch.)
+                $breakOverlap = false;
+                foreach ($overlappingBreaks as $break) {
+                    if ($this->overlapsInterval($start, $end, $break['started_at_utc'], $break['ended_at_utc'])) {
+                        $breakOverlap = true;
+                        break;
+                    }
+                }
+                if ($breakOverlap) {
+                    throw ValidationException::withMessages(['intervals' => 'An activity interval overlaps a break.']);
+                }
+
+                $wfhApproval = null;
+                if ($session->work_mode === 'remote') {
+                    foreach ($wfhCandidates as $candidate) {
+                        $candidateStart = CarbonImmutable::parse($candidate->starts_at_utc)->utc();
+                        $candidateEnd = CarbonImmutable::parse($candidate->ends_at_utc)->utc();
+                        $candidateRevokedAt = $candidate->revoked_at_utc === null
+                            ? null
+                            : CarbonImmutable::parse($candidate->revoked_at_utc)->utc();
+                        if ($candidateStart->lessThanOrEqualTo($start)
+                            && $candidateEnd->greaterThanOrEqualTo($end)
+                            && ($candidateRevokedAt === null || $candidateRevokedAt->greaterThanOrEqualTo($end))) {
+                            $wfhApproval = $candidate;
+                            break;
+                        }
+                    }
+                }
+
+                $overlap = false;
+                foreach ($overlappingActivityIntervals as $activity) {
+                    if ($this->overlapsInterval($start, $end, $activity['started_at_utc'], $activity['ended_at_utc'])) {
+                        $overlap = true;
+                        break;
+                    }
+                }
+                if ($overlap) {
+                    throw new ConflictHttpException('Activity intervals cannot overlap within an attendance session.');
+                }
+
+                $row = new DesktopActivityInterval;
+                $row->forceFill([
+                    'desktop_device_id' => $lockedDevice->getKey(),
+                    'employee_id' => $employee->getKey(),
+                    'attendance_session_id' => $session->getKey(),
+                    'attendance_day_id' => $day->getKey(),
+                    'work_mode_interval_id' => $mode->getKey(),
+                    'offline_lease_id' => $lease['lease_id'],
+                    'client_event_uuid' => $interval['client_event_uuid'],
+                    'activity_state' => $interval['activity_state'],
+                    'connectivity_state' => $interval['connectivity_state'],
+                    'client_end_reason' => $interval['client_end_reason'],
+                    'started_at_utc' => $start->format('Y-m-d H:i:s.u'),
+                    'ended_at_utc' => $end->format('Y-m-d H:i:s.u'),
+                    'payload_hash' => $interval['payload_hash'],
+                    'received_at_utc' => $now->format('Y-m-d H:i:s.u'),
+                ])->save();
+                $this->recordIntervalPolicy(
+                    $sharedPolicyInput,
+                    $employee,
+                    $session,
+                    $locationSamples,
+                    $officeCheckInVerified,
+                    $interval,
+                    (int) $row->getKey(),
+                    $wfhApproval,
+                    true,
+                );
+                $accepted[] = $interval['client_event_uuid'];
+            }
+
+            // Retroactive idle: flip already-synced active intervals to idle
+            // in place (same client_event_uuid, same boundaries — no
+            // duplicate row) and record a fresh policy decision for each.
+            // Readers use the latest decision per interval, so the
+            // reclassified idle flows into work-mode summaries. The update
+            // uses the query builder deliberately: the Eloquent model guards
+            // accepted evidence as immutable, and reclassify is the one
+            // sanctioned correction path; the original receipt time and
+            // boundaries are preserved and the payload hash is recomputed
+            // for the new state.
+            //
+            // Backfill double-count fix (Dec 2026, spec-gaps §1 FLAG): the
+            // flip is also PERSISTED on the row (`reclassified_from_active`
+            // + `reclassified_at_utc`). The server knows at this moment —
+            // and only at this moment — that this idle interval starts at
+            // the last input rather than at a threshold crossing, and the
+            // summary needs that fact to skip the retroactive-idle backfill
+            // for it (see WorkModeSummaryCalculator::isBackdatedIdleShape).
+            // Without the flag the row would be indistinguishable from a
+            // threshold-crossing slice.
+            foreach ($reclassifyTargets as $target) {
+                $interval = $target['interval'];
+                $prior = $target['row'];
+                DB::table('desktop_activity_intervals')
+                    ->where('id', (int) $prior->getKey())
+                    ->where('activity_state', 'system_active')
+                    ->update([
+                        'activity_state' => 'system_idle',
+                        'payload_hash' => $interval['payload_hash'],
+                        'reclassified_from_active' => true,
+                        'reclassified_at_utc' => $now->format('Y-m-d H:i:s.u'),
+                    ]);
+                $this->recordIntervalPolicy(
+                    $sharedPolicyInput,
+                    $employee,
+                    $session,
+                    $locationSamples,
+                    $officeCheckInVerified,
+                    $interval,
+                    (int) $prior->getKey(),
+                );
+                $reclassified[] = $interval['client_event_uuid'];
+            }
+
+            return [
+                'accepted_event_uuids' => $accepted,
+                'duplicate_event_uuids' => $duplicates,
+                'reclassified_event_uuids' => $reclassified,
+            ];
+        }, 3);
+    }
+
+    private function overlapsInterval(
+        CarbonImmutable $start,
+        CarbonImmutable $end,
+        CarbonImmutable $otherStart,
+        ?CarbonImmutable $otherEnd,
+    ): bool {
+        return $otherStart->lessThan($end)
+            && ($otherEnd === null || $otherEnd->greaterThan($start));
+    }
+
+    /**
+     * A stored interval qualifies for retroactive-idle reclassify only when
+     * the re-sent row is identical except for the activity state flipping
+     * from system_active to system_idle: same session, same lease, same
+     * boundaries and same end reason. Connectivity is deliberately not
+     * compared — rows recorded before connectivity was stored must still
+     * be reclassifiable. Anything else stays a conflicting duplicate.
+     *
+     * @param array<string, mixed> $lease
+     * @param array{client_event_uuid: string, activity_state: string, connectivity_state: string, client_end_reason: string|null, started_at_utc: CarbonImmutable, ended_at_utc: CarbonImmutable, payload_hash: string, legacy_payload_hash: string|null, legacy_no_end_reason_payload_hash: string, reclassify: bool} $interval
+     */
+    private function isRetroactiveIdleReclassify(DesktopActivityInterval $prior, array $interval, array $lease, AttendanceSession $session): bool
+    {
+        return $prior->activity_state === 'system_active'
+            && $interval['activity_state'] === 'system_idle'
+            && (int) $prior->attendance_session_id === (int) $session->getKey()
+            && (string) $prior->offline_lease_id === (string) ($lease['lease_id'] ?? '')
+            && $prior->started_at_utc instanceof CarbonImmutable
+            && $prior->ended_at_utc instanceof CarbonImmutable
+            && $prior->started_at_utc->equalTo($interval['started_at_utc'])
+            && $prior->ended_at_utc->equalTo($interval['ended_at_utc'])
+            && ($prior->client_end_reason ?? null) === ($interval['client_end_reason'] ?? null);
+    }
+
+    private function assertNoBreakOverlap(int $attendanceSessionId, CarbonImmutable $start, CarbonImmutable $end): void
+    {
+        $breakOverlap = AttendanceBreakSession::query()
+            ->where('attendance_session_id', $attendanceSessionId)
+            ->whereIn('status', ['active', 'ended'])
+            ->where('started_at_utc', '<', $end->format('Y-m-d H:i:s.u'))
+            ->where(fn ($query) => $query->whereNull('ended_at_utc')->orWhere('ended_at_utc', '>', $start->format('Y-m-d H:i:s.u')))
+            ->exists();
+        if ($breakOverlap) {
+            throw ValidationException::withMessages(['intervals' => 'An activity interval overlaps a break.']);
+        }
+    }
+
+    /**
+     * Evaluate and record the attendance policy decision for one activity
+     * interval (new or reclassified). The policy engine itself is
+     * untouched: a demo employee with an assigned shift and a verified
+     * office location (or an approved WFH for remote work) gets
+     * countable=true here; otherwise the decision row records
+     * countable=false with its count_reason, and the interval lands in
+     * unknown_or_unverified_seconds downstream instead of idle/active.
+     *
+     * @param array<string, mixed> $sharedPolicyInput
+     * @param list<array{verification_status: string, captured_at_utc: string}> $locationSamples
+     * @param array{client_event_uuid: string, activity_state: string, connectivity_state: string, client_end_reason: string|null, started_at_utc: CarbonImmutable, ended_at_utc: CarbonImmutable, payload_hash: string, legacy_payload_hash: string|null, legacy_no_end_reason_payload_hash: string, reclassify: bool} $interval
+     * @param object|null $prefetchedWfhApproval  WFH row resolved from the batch-prefetched
+     *             candidates (remote 79c8b2e); only honoured when $usePrefetchedWfh is true.
+     *             Reclassify calls pass neither, so they keep the per-interval lookup.
+     */
+    private function recordIntervalPolicy(array $sharedPolicyInput, Employee $employee, AttendanceSession $session, array $locationSamples, bool $officeCheckInVerified, array $interval, int $desktopActivityIntervalId, mixed $prefetchedWfhApproval = null, bool $usePrefetchedWfh = false): void
+    {
+        $start = $interval['started_at_utc'];
+        $end = $interval['ended_at_utc'];
+        $policyInput = $sharedPolicyInput;
+        $policyInput['server_time_utc'] = $start->toIso8601String();
+        $policyInput['interval_start_at_utc'] = $start->toIso8601String();
+        $policyInput['interval_end_at_utc'] = $end->toIso8601String();
+        $policyInput['interval_policy_boundary_crossed'] = false;
+        if ($session->work_mode === 'office') {
+            if ($officeCheckInVerified && $locationSamples === []) {
+                $locationStatus = 'INSIDE';
+                $outsideConfirmed = false;
+            } else {
+                [$locationStatus, $outsideConfirmed] = $this->locationState($locationSamples, $start);
+                $policyInput['interval_policy_boundary_crossed'] = $this->locationPolicyChangedWithin($locationSamples, $start, $end);
+            }
+        } elseif ($session->work_mode === 'remote') {
+            $wfhApproval = $usePrefetchedWfh ? $prefetchedWfhApproval : $employee->wfhRequests()
+                ->whereIn('status', ['approved', 'revoked'])
+                ->where('starts_at_utc', '<=', $start->format('Y-m-d H:i:s.u'))
+                ->where('ends_at_utc', '>=', $end->format('Y-m-d H:i:s.u'))
+                ->where(fn ($query) => $query->whereNull('revoked_at_utc')
+                    ->orWhere('revoked_at_utc', '>=', $end->format('Y-m-d H:i:s.u')))
+                ->lockForUpdate()
+                ->first(['id']);
+            $locationStatus = $wfhApproval === null ? 'UNVERIFIABLE' : 'OUTSIDE';
+            $outsideConfirmed = false;
+            $policyInput['wfh_active'] = $wfhApproval !== null;
+            $policyInput['wfh_approval_id'] = $wfhApproval?->id === null ? null : (int) $wfhApproval->id;
+        } else {
+            $fromDuty = app(\App\Services\Employees\OfficialDutyEligibilityResolver::class)
+                ->approvedFieldAccessId($employee, $start);
+            $toDuty = app(\App\Services\Employees\OfficialDutyEligibilityResolver::class)
+                ->approvedFieldAccessId($employee, $end->subMicrosecond());
+            $outingId = $fromDuty !== null && $fromDuty === $toDuty ? $fromDuty : null;
+            $locationStatus = 'OUTSIDE';
+            $outsideConfirmed = false;
+            $policyInput['outing_active'] = $outingId !== null;
+            $policyInput['outing_approval_id'] = $outingId;
+        }
+        $policyInput['evidence']['location_status'] = $locationStatus;
+        $policyInput['device_info']['session_active'] = true;
+        $policyInput['session_state']['outside_confirmation_complete'] = $outsideConfirmed;
+        $policyInput['active_minutes'] = $interval['activity_state'] === 'system_active'
+            ? intdiv(max(0, $end->getTimestamp() - $start->getTimestamp()), 60) : 0;
+        app(\App\Services\Attendance\AttendancePolicyDecisionService::class)->evaluateAndRecord(
+            $policyInput,
+            (int) $employee->getKey(),
+            'activity_interval',
+            (int) $session->getKey(),
+            $desktopActivityIntervalId,
+        );
+    }
+
+    /** @param list<array<string, mixed>> $intervals
+     *  @return list<array{verification_status: string, captured_at_utc: string}>
+     */
+    private function locationSamples(Employee $employee, AttendanceSession $session, array $intervals, CarbonImmutable $now): array
+    {
+        $maxAge = max(1, app(PolicySettings::class)->attendanceLocationMaxAgeSeconds());
+        $earliest = $intervals[0]['started_at_utc']->subSeconds($maxAge * 2)->format('Y-m-d H:i:s.u');
+
+        return DB::table('attendance_location_records')
+            ->where('employee_id', $employee->getKey())
+            ->where('attendance_session_id', $session->getKey())
+            ->where('event_type', 'continuous_sample')
+            ->where('captured_at_utc', '>=', $earliest)
+            ->where('captured_at_utc', '<=', $now->format('Y-m-d H:i:s.u'))
+            ->orderBy('captured_at_utc')->orderBy('id')
+            ->get(['verification_status', 'captured_at_utc'])
+            ->map(static fn (object $sample): array => [
+                'verification_status' => (string) $sample->verification_status,
+                'captured_at_utc' => (string) $sample->captured_at_utc,
+            ])->all();
+    }
+
+    /** @param list<array{verification_status: string, captured_at_utc: string}> $samples
+     *  @return array{0: string, 1: bool}
+     */
+    private function locationState(array $samples, CarbonImmutable $at): array
+    {
+        $maxAge = max(1, app(PolicySettings::class)->attendanceLocationMaxAgeSeconds());
+        $confirmationCount = max(1, app(PolicySettings::class)->attendanceOutsideConfirmationSamples());
+        $sampleInterval = max(1, app(PolicySettings::class)->attendanceLocationSampleIntervalSeconds());
+        $latestIndex = null;
+        foreach ($samples as $index => $sample) {
+            if (CarbonImmutable::parse($sample['captured_at_utc'])->utc()->lessThanOrEqualTo($at)) {
+                $latestIndex = $index;
+            } else {
+                break;
+            }
+        }
+        if ($latestIndex === null) {
+            return ['UNVERIFIABLE', false];
+        }
+        $latest = $samples[$latestIndex];
+        $latestAt = CarbonImmutable::parse($latest['captured_at_utc'])->utc();
+        if ($at->utc()->getTimestamp() - $latestAt->getTimestamp() > $maxAge) {
+            return ['UNVERIFIABLE', false];
+        }
+        if ($latest['verification_status'] === 'verified') {
+            return ['INSIDE', false];
+        }
+        if ($latest['verification_status'] !== 'outside_geofence') {
+            return ['UNVERIFIABLE', false];
+        }
+
+        $confirmed = 1;
+        $laterAt = $latestAt;
+        for ($index = $latestIndex - 1; $index >= 0; $index--) {
+            $sample = $samples[$index];
+            if ($sample['verification_status'] !== 'outside_geofence') {
+                break;
+            }
+            $sampleAt = CarbonImmutable::parse($sample['captured_at_utc'])->utc();
+            if ($laterAt->getTimestamp() - $sampleAt->getTimestamp() > $sampleInterval * 2) {
+                break;
+            }
+            $confirmed++;
+            $laterAt = $sampleAt;
+        }
+
+        return ['OUTSIDE', $confirmed >= $confirmationCount];
+    }
+
+    /**
+     * Keep a raw interval non-countable if verified office status changed inside
+     * it. The immutable source interval is retained; partial credit needs a
+     * separately bounded policy decision and is not inferred from the raw row.
+     *
+     * @param list<array{verification_status: string, captured_at_utc: string}> $samples
+     */
+    private function locationPolicyChangedWithin(array $samples, CarbonImmutable $start, CarbonImmutable $end): bool
+    {
+        [$initialState, $initialOutsideConfirmed] = $this->locationState($samples, $start);
+        $previousState = $initialState === 'OUTSIDE' && ! $initialOutsideConfirmed
+            ? 'OUTSIDE_PENDING_CONFIRMATION'
+            : $initialState;
+        foreach ($samples as $sample) {
+            $sampleAt = CarbonImmutable::parse($sample['captured_at_utc'])->utc();
+            if ($sampleAt <= $start || $sampleAt >= $end) {
+                continue;
+            }
+
+            [$state, $outsideConfirmed] = $this->locationState($samples, $sampleAt);
+            if ($state === 'OUTSIDE' && ! $outsideConfirmed) {
+                continue;
+            }
+            if ($state !== $previousState) {
+                return true;
+            }
+            $previousState = $state;
+        }
+
+        return false;
+    }
+
+    /** @param list<array<string, mixed>> $rawIntervals
+     * @param  array<string, mixed>  $lease
+     * @param bool $reclassify Whether these rows arrived under the explicit
+     *             `reclassifications` key (retroactive idle), as opposed to
+     *             fresh `intervals`.
+     * @return list<array{client_event_uuid: string, activity_state: string, connectivity_state: string, client_end_reason: string|null, started_at_utc: CarbonImmutable, ended_at_utc: CarbonImmutable, payload_hash: string, legacy_payload_hash: string|null, legacy_no_end_reason_payload_hash: string, reclassify: bool}>
+     */
+    private function normalizeIntervals(array $rawIntervals, array $lease, CarbonImmutable $leaseIssuedAt, CarbonImmutable $leaseExpiresAt, CarbonImmutable $now, int $maximumAge, int $maximumSkew, bool $reclassify = false): array
+    {
+        $normalized = [];
+        $seen = [];
+        // Retroactive idle (Dec 2026): a single idle interval may run past
+        // the 300s active cap (301s of no input = 301s idle). The idle cap
+        // is therefore higher; the lease window below still binds every
+        // interval to its <=300s lease, so this cannot accept unbounded
+        // idle. Active intervals keep the strict 300s cap.
+        $maxActiveDuration = (int) config('desktop.maximum_interval_seconds', 300);
+        $maxIdleDuration = (int) config('desktop.maximum_idle_interval_seconds', 3600);
+
+        foreach ($rawIntervals as $raw) {
+            $eventId = (string) $raw['client_event_uuid'];
+            if (isset($seen[$eventId])) {
+                throw ValidationException::withMessages(['intervals' => 'Duplicate event identifiers are not allowed in one batch.']);
+            }
+            $seen[$eventId] = true;
+            $activityState = (string) ($raw['activity_state'] ?? '');
+            if (! in_array($activityState, ['system_active', 'system_idle'], true)) {
+                throw ValidationException::withMessages(['intervals' => 'An activity interval has an unsupported activity state.']);
+            }
+            $maxDuration = $activityState === 'system_idle' ? $maxIdleDuration : $maxActiveDuration;
+            $start = $this->parseUtc($raw['started_at_utc'], 'intervals');
+            $end = $this->parseUtc($raw['ended_at_utc'], 'intervals');
+            $connectivityState = (string) ($raw['connection_state'] ?? 'unknown');
+            $duration = $end->getPreciseTimestamp(6) - $start->getPreciseTimestamp(6);
+
+            if (
+                $end->lessThanOrEqualTo($start)
+                || $duration < 1_000_000
+                || $duration > $maxDuration * 1_000_000
+                || $start->lessThan($leaseIssuedAt)
+                || $end->greaterThan($leaseExpiresAt)
+                || $end->greaterThan($now->addSeconds($maximumSkew))
+                || $now->getTimestamp() - $start->getTimestamp() > $maximumAge
+            ) {
+                throw ValidationException::withMessages(['intervals' => 'An activity interval has invalid or stale UTC boundaries.']);
+            }
+
+            $canonical = [
+                'lease_id' => (string) $lease['lease_id'],
+                'attendance_session_id' => (int) $lease['attendance_session_id'],
+                'client_event_uuid' => $eventId,
+                'activity_state' => (string) $raw['activity_state'],
+                'connectivity_state' => $connectivityState,
+                ... (array_key_exists('end_reason', $raw) ? ['end_reason' => $raw['end_reason']] : []),
+                'started_at_utc' => $start->format('Y-m-d H:i:s.u'),
+                'ended_at_utc' => $end->format('Y-m-d H:i:s.u'),
+            ];
+            $legacyCanonical = $canonical;
+            unset($legacyCanonical['connectivity_state']);
+            $legacyNoEndReasonCanonical = $canonical;
+            unset($legacyNoEndReasonCanonical['end_reason']);
+            $normalized[] = [
+                'client_event_uuid' => $eventId,
+                'activity_state' => (string) $raw['activity_state'],
+                'connectivity_state' => $connectivityState,
+                'client_end_reason' => isset($raw['end_reason']) ? (string) $raw['end_reason'] : null,
+                'started_at_utc' => $start,
+                'ended_at_utc' => $end,
+                'payload_hash' => hash('sha256', json_encode($canonical, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)),
+                'legacy_payload_hash' => array_key_exists('connection_state', $raw)
+                    ? null
+                    : hash('sha256', json_encode($legacyCanonical, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)),
+                'legacy_no_end_reason_payload_hash' => hash('sha256', json_encode($legacyNoEndReasonCanonical, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)),
+                'reclassify' => $reclassify,
+            ];
+        }
+
+        usort($normalized, static fn (array $left, array $right): int => $left['started_at_utc']->getTimestamp() <=> $right['started_at_utc']->getTimestamp());
+
+        return $normalized;
+    }
+
+    /** @param list<array{started_at_utc: CarbonImmutable, ended_at_utc: CarbonImmutable}> $intervals */
+    private function assertNoBatchOverlap(array $intervals): void
+    {
+        $previousEnd = null;
+        foreach ($intervals as $interval) {
+            if ($previousEnd !== null && $interval['started_at_utc']->lessThan($previousEnd)) {
+                throw ValidationException::withMessages(['intervals' => 'Activity intervals in a batch cannot overlap.']);
+            }
+            $previousEnd = $interval['ended_at_utc'];
+        }
+    }
+
+    private function parseUtc(mixed $value, string $field): CarbonImmutable
+    {
+        if (! is_string($value)) {
+            throw ValidationException::withMessages([$field => 'A valid UTC timestamp is required.']);
+        }
+        try {
+            return CarbonImmutable::parse($value, 'UTC')->utc();
+        } catch (\Throwable) {
+            throw ValidationException::withMessages([$field => 'A valid UTC timestamp is required.']);
+        }
+    }
+}

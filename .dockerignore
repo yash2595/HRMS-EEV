@@ -1,0 +1,40 @@
+# Keep local credentials and TLS material out of the build context/image.
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+auth.json
+**/auth.json
+*.pem
+*.key
+database/certs/
+
+# Exclude Git metadata, local dependencies, and generated artifacts.
+.git/
+.github/
+vendor/
+node_modules/
+frontend/node_modules/
+frontend/dist/
+desktop/
+tests/
+coverage/
+.phpunit.cache/
+.phpunit.result.cache
+public/hot
+public/build/
+
+# Never package local employee files or runtime state.
+storage/logs/
+storage/framework/cache/
+storage/framework/sessions/
+storage/framework/testing/
+storage/framework/views/
+storage/app/employee-documents/
+storage/app/private/
+storage/app/public/
+bootstrap/cache/*.php
+database/*.sqlite
+*.log

@@ -1,0 +1,529 @@
+<?php
+
+namespace App\Services\Attendance;
+
+use App\Models\DailyTcrReport;
+use App\Models\Employee;
+use App\Models\User;
+use App\Services\Employees\EmployeeScopedAuthorization;
+use App\Services\Employees\OrganizationAudit;
+use App\Services\Shifts\WorkScheduleResolver;
+use Carbon\CarbonImmutable;
+use DateTimeImmutable;
+use DateTimeZone;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
+
+class TcrDraftService
+{
+    public function __construct(
+        private readonly EmployeeScopedAuthorization $scope,
+        private readonly WorkScheduleResolver $schedules,
+        private readonly OrganizationAudit $audit,
+        private readonly WorkModeService $workModes,
+        private readonly DailyTcrEvidenceReader $dailyEvidence,
+    ) {}
+
+    /** @return array<string, mixed> */
+    public function show(User $actor, string $workDate): array
+    {
+        $employeeId = $this->requireEmployee($actor, 'tcr.view.own');
+        $timezone = $this->timezoneFor($employeeId, $workDate);
+        $report = DailyTcrReport::query()->where('employee_id', $employeeId)
+            ->where('work_date', $workDate)->orderByDesc('version')->orderByDesc('id')->first();
+
+        $response = $this->present($report, $timezone);
+        $response['work_evidence'] = $this->workEvidence($actor, $employeeId, $workDate, $response['total_minutes'], $report);
+
+        return $response;
+    }
+
+    /** @param list<array<string, mixed>> $entries
+     * @return array<string, mixed>
+     */
+    public function save(User $actor, string $workDate, array $entries): array
+    {
+        $employeeId = $this->requireEmployee($actor, 'tcr.manage.own');
+        $timezone = $this->timezoneFor($employeeId, $workDate);
+        $this->assertWorkDateIsNotFuture($workDate, $timezone);
+        $normalized = $this->normalizeEntries($employeeId, $workDate, $timezone, $entries);
+
+        $response = DB::transaction(function () use ($actor, $employeeId, $workDate, $timezone, $normalized): array {
+            $employee = Employee::query()->whereKey($employeeId)->active()
+                ->whereNull('employment_ended_at')->lockForUpdate()->first();
+            if ($employee === null) {
+                abort(403);
+            }
+
+            $report = DailyTcrReport::query()->where('employee_id', $employeeId)
+                ->where('work_date', $workDate)->orderByDesc('version')->orderByDesc('id')
+                ->lockForUpdate()->first();
+            if ($report !== null && $report->status !== 'draft') {
+                throw new ConflictHttpException('This day is already submitted. A controlled revision is required.');
+            }
+
+            $now = CarbonImmutable::now('UTC');
+            if ($report === null) {
+                $report = DailyTcrReport::query()->forceCreate([
+                    'employee_id' => $employeeId,
+                    'work_date' => $workDate,
+                    'work_timezone' => $timezone,
+                    'version' => 1,
+                    'status' => 'draft',
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+            } else {
+                $report->forceFill(['work_timezone' => $timezone, 'updated_at' => $now])->save();
+            }
+
+            $beforeCount = DB::table('tcr_entries')->where('daily_tcr_report_id', $report->getKey())->count();
+            DB::table('tcr_entries')->where('daily_tcr_report_id', $report->getKey())->delete();
+            foreach ($normalized as $index => $entry) {
+                DB::table('tcr_entries')->insert([
+                    'daily_tcr_report_id' => $report->getKey(),
+                    'employee_id' => $employeeId,
+                    'project_id' => $entry['project_id'],
+                    'project_task_id' => $entry['project_task_id'],
+                    'allocated_by_user_id' => $entry['allocated_by_user_id'],
+                    'entry_number' => $index + 1,
+                    'work_description' => $entry['work_description'],
+                    'work_completed' => $entry['work_completed'],
+                    'started_at_utc' => $entry['started_at_utc'],
+                    'duration_minutes' => $entry['duration_minutes'],
+                    'additional_allocation' => $entry['additional_allocation'],
+                    'remarks' => $entry['remarks'],
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+            }
+
+            $total = array_sum(array_column($normalized, 'duration_minutes'));
+            $this->audit->record($actor, 'tcr.draft.saved', 'daily_tcr_report', (int) $report->getKey(),
+                ['entry_count' => $beforeCount], ['entry_count' => count($normalized), 'total_minutes' => $total]);
+            DB::afterCommit(fn () => app(AttendanceReconciliationService::class)->refreshFromSource(
+                $actor, $employeeId, $workDate));
+
+            return $this->present($report->fresh(), $timezone);
+        }, 3);
+
+        $response['work_evidence'] = $this->workEvidence($actor, $employeeId, $workDate, $response['total_minutes'],
+            isset($response['report']['id']) ? DailyTcrReport::query()->find((int) $response['report']['id']) : null);
+
+        return $response;
+    }
+
+    /** Create an employee-editable draft only from submitted work summaries. */
+    public function prepareFromEvidence(User $actor, string $workDate): array
+    {
+        $employeeId = $this->requireEmployee($actor, 'tcr.manage.own');
+        $timezone = $this->timezoneFor($employeeId, $workDate);
+        $this->assertWorkDateIsNotFuture($workDate, $timezone);
+
+        $prepared = DB::transaction(function () use ($actor, $employeeId, $workDate, $timezone): bool {
+            $employee = Employee::query()->whereKey($employeeId)->active()
+                ->whereNull('employment_ended_at')->lockForUpdate()->first();
+            abort_if($employee === null, 403);
+
+            $existing = DailyTcrReport::query()->where('employee_id', $employeeId)
+                ->where('work_date', $workDate)->lockForUpdate()->first();
+            if ($existing !== null) {
+                return false;
+            }
+
+            $summaries = DB::table('attendance_session_work_summaries as summaries')
+                ->join('attendance_days as days', 'days.id', '=', 'summaries.attendance_day_id')
+                ->where('summaries.employee_id', $employeeId)->where('days.work_date', $workDate)
+                ->where('summaries.status', 'submitted')->orderBy('summaries.id')
+                ->get(['summaries.id', 'summaries.completed_work', 'summaries.regular_minutes',
+                    'summaries.after_hours_minutes']);
+            $entries = [];
+            foreach ($summaries as $summary) {
+                $description = trim((string) $summary->completed_work);
+                if ($description === '') {
+                    continue;
+                }
+                foreach ([
+                    ['minutes' => (int) $summary->regular_minutes, 'period' => 'regular'],
+                    ['minutes' => (int) $summary->after_hours_minutes, 'period' => 'after_hours'],
+                ] as $allocation) {
+                    if ($allocation['minutes'] < 1) {
+                        continue;
+                    }
+                    $entries[] = [
+                        'daily_tcr_report_id' => null, 'employee_id' => $employeeId,
+                        'project_id' => null, 'project_task_id' => null, 'allocated_by_user_id' => null,
+                        'entry_number' => count($entries) + 1,
+                        'work_description' => mb_substr($description, 0, 1000),
+                        'work_completed' => $description, 'started_at_utc' => null,
+                        'duration_minutes' => $allocation['minutes'], 'additional_allocation' => null,
+                        'remarks' => 'Draft prepared from submitted session summary #'.$summary->id
+                            .' ('.$allocation['period'].'). Review and edit before submission.',
+                    ];
+                }
+            }
+            if ($entries === []) {
+                return false;
+            }
+
+            $now = CarbonImmutable::now('UTC');
+            $report = DailyTcrReport::query()->forceCreate([
+                'employee_id' => $employeeId, 'work_date' => $workDate, 'work_timezone' => $timezone,
+                'version' => 1, 'status' => 'draft', 'created_at' => $now, 'updated_at' => $now,
+            ]);
+            $summaryIds = $summaries->pluck('id')->map(static fn ($id): int => (int) $id)->all();
+            foreach ($entries as $entry) {
+                $entry['daily_tcr_report_id'] = $report->getKey();
+                $entry['created_at'] = $now;
+                $entry['updated_at'] = $now;
+                DB::table('tcr_entries')->insert($entry);
+            }
+            $this->audit->record($actor, 'tcr.draft.prepared_from_evidence', 'daily_tcr_report',
+                (int) $report->getKey(), null, ['session_summary_ids' => $summaryIds,
+                    'entry_count' => count($entries),
+                    'duration_minutes' => array_sum(array_column($entries, 'duration_minutes'))]);
+            DB::afterCommit(fn () => app(AttendanceReconciliationService::class)->refreshFromSource(
+                $actor, $employeeId, $workDate));
+
+            return true;
+        }, 3);
+
+        $report = DailyTcrReport::query()->where('employee_id', $employeeId)->where('work_date', $workDate)
+            ->orderByDesc('version')->first();
+        $response = $this->present($report, $timezone);
+        $response['preparation'] = ['created' => $prepared,
+            'reason' => $prepared ? null : ($report !== null ? 'existing_report_preserved' : 'no_submitted_work_summary_with_completed_description')];
+        $response['work_evidence'] = $this->workEvidence($actor, $employeeId, $workDate,
+            $response['total_minutes'], $report);
+
+        return $response;
+    }
+
+    /** @return array{data: list<array<string, mixed>>, meta: array<string, int>} */
+    public function history(User $actor, string $from, string $to, int $perPage): array
+    {
+        $employeeId = $this->requireEmployee($actor, 'tcr.view.own');
+        $page = DailyTcrReport::query()->where('employee_id', $employeeId)
+            ->whereBetween('work_date', [$from, $to])->orderByDesc('work_date')->orderByDesc('version')
+            ->withSum('entries as total_minutes', 'duration_minutes')
+            ->withCount('entries')->paginate($perPage);
+
+        return [
+            'data' => $page->getCollection()->map(fn (DailyTcrReport $report): array => [
+                'id' => (int) $report->getKey(),
+                'work_date' => $report->work_date->toDateString(),
+                'work_timezone' => $report->work_timezone,
+                'version' => (int) $report->version,
+                'status' => $report->status,
+                'supersedes_report_id' => $report->supersedes_report_id === null ? null : (int) $report->supersedes_report_id,
+                'revision_reason' => $report->revision_reason,
+                'entry_count' => (int) $report->entries_count,
+                'total_minutes' => (int) ($report->total_minutes ?? 0),
+                'submitted_at_utc' => $report->submitted_at_utc?->toIso8601String(),
+            ])->all(),
+            'meta' => ['current_page' => $page->currentPage(), 'per_page' => $page->perPage(), 'total' => $page->total()],
+        ];
+    }
+
+    private function requireEmployee(User $actor, string $permission): int
+    {
+        abort_unless($this->scope->hasPermission($actor, $permission), 403);
+        $employeeId = $this->scope->activeEmployeeId($actor);
+        abort_if($employeeId === null, 403);
+
+        return $employeeId;
+    }
+
+    private function timezoneFor(int $employeeId, string $workDate): string
+    {
+        $employee = Employee::query()->findOrFail($employeeId);
+        $schedule = $this->schedules->resolve($employee, $workDate);
+        $timezone = $schedule['schedule']['timezone'] ?? (string) config('app.business_timezone', 'Asia/Kolkata');
+        if (! in_array($timezone, DateTimeZone::listIdentifiers(DateTimeZone::ALL_WITH_BC), true)) {
+            throw ValidationException::withMessages(['work_date' => 'A valid work timezone is unavailable.']);
+        }
+
+        return $timezone;
+    }
+
+    private function assertWorkDateIsNotFuture(string $workDate, string $timezone): void
+    {
+        $localDate = CarbonImmutable::createFromFormat('!Y-m-d', $workDate, $timezone);
+        if ($localDate === false || $localDate->toDateString() !== $workDate) {
+            throw ValidationException::withMessages(['work_date' => 'Enter a valid local work date.']);
+        }
+        if ($localDate->greaterThan(CarbonImmutable::now($timezone)->startOfDay())) {
+            throw ValidationException::withMessages(['work_date' => 'A TCR draft cannot be created for a future day.']);
+        }
+    }
+
+    /** @param list<array<string, mixed>> $entries
+     * @return list<array<string, mixed>>
+     */
+    private function normalizeEntries(int $employeeId, string $workDate, string $timezone, array $entries): array
+    {
+        $memberRows = [];
+        $normalized = [];
+        $ranges = [];
+        $totalMinutes = 0;
+        $dayStart = CarbonImmutable::parse($workDate, $timezone)->startOfDay()->utc();
+        $dayEnd = CarbonImmutable::parse($workDate, $timezone)->addDay()->startOfDay()->utc();
+        $breakIntervals = DB::table('attendance_break_sessions as breaks')
+            ->join('attendance_sessions as sessions', 'sessions.id', '=', 'breaks.attendance_session_id')
+            ->join('attendance_days as days', 'days.id', '=', 'sessions.attendance_day_id')
+            ->where('days.employee_id', $employeeId)->whereDate('days.work_date', $workDate)
+            ->where('breaks.status', 'ended')->whereNotNull('breaks.ended_at_utc')
+            ->get(['breaks.started_at_utc', 'breaks.ended_at_utc'])
+            ->map(fn (object $break): array => [
+                CarbonImmutable::parse($break->started_at_utc, 'UTC'), CarbonImmutable::parse($break->ended_at_utc, 'UTC'),
+            ])->all();
+
+        foreach ($entries as $index => $entry) {
+            $minutes = ((int) $entry['hours'] * 60) + (int) $entry['minutes'];
+            $totalMinutes += $minutes;
+            if ($minutes < 1 || $minutes > 1440) {
+                throw ValidationException::withMessages(["entries.$index.minutes" => 'Entry duration must be between 1 minute and 24 hours.']);
+            }
+
+            $projectId = isset($entry['project_id']) ? (int) $entry['project_id'] : null;
+            $taskId = isset($entry['project_task_id']) ? (int) $entry['project_task_id'] : null;
+            $allocatorId = null;
+            $member = null;
+            if ($projectId !== null) {
+                $member ??= $this->membershipForDate($employeeId, $projectId, $dayStart, $dayEnd);
+                if ($member === null) {
+                    throw ValidationException::withMessages(["entries.$index.project_id" => 'You were not allocated to this project on that work date.']);
+                }
+                $project = DB::table('projects')->where('id', $projectId)->first(['id', 'project_manager_employee_id']);
+                if ($project === null) {
+                    throw ValidationException::withMessages(["entries.$index.project_id" => 'Choose an existing project.']);
+                }
+                if ($taskId !== null) {
+                    $assignment = DB::table('project_task_assignments as assignments')
+                        ->join('project_tasks as tasks', 'tasks.id', '=', 'assignments.project_task_id')
+                        ->where('assignments.project_task_id', $taskId)->where('tasks.project_id', $projectId)
+                        ->where(fn ($query) => $query->where('assignments.employee_id', $employeeId)
+                            ->orWhere('assignments.team_id', $member->team_id))
+                        ->where('assignments.effective_from_utc', '<', $dayEnd)
+                        ->where(fn ($query) => $query->whereNull('assignments.effective_to_utc')
+                            ->orWhere('assignments.effective_to_utc', '>', $dayStart))
+                        ->orderByDesc('assignments.effective_from_utc')
+                        ->first(['assignments.assigned_by_user_id']);
+                    if ($assignment === null) {
+                        throw ValidationException::withMessages(["entries.$index.project_task_id" => 'Choose a task allocated to you or your project team on that date.']);
+                    }
+                    $allocatorId = (int) $assignment->assigned_by_user_id;
+                } elseif ($project->project_manager_employee_id !== null) {
+                    $allocatorId = DB::table('employees')->where('id', $project->project_manager_employee_id)->value('user_id');
+                }
+            } elseif ($taskId !== null) {
+                throw ValidationException::withMessages(["entries.$index.project_task_id" => 'A task requires its project.']);
+            }
+
+            $startedAt = null;
+            if (isset($entry['start_time'])) {
+                $startedAt = $this->localStartToUtc($workDate, $entry['start_time'], $timezone, $index);
+                $endsAt = $startedAt->addMinutes($minutes);
+                $ranges[] = ['index' => $index, 'start' => $startedAt, 'end' => $endsAt];
+            }
+
+            $normalized[] = [
+                'project_id' => $projectId,
+                'project_task_id' => $taskId,
+                'allocated_by_user_id' => $allocatorId,
+                'work_description' => trim($entry['work_description']),
+                'work_completed' => isset($entry['work_completed']) ? trim($entry['work_completed']) : null,
+                'started_at_utc' => $startedAt,
+                'duration_minutes' => $minutes,
+                'additional_allocation' => isset($entry['additional_allocation']) ? trim($entry['additional_allocation']) : null,
+                'remarks' => isset($entry['remarks']) ? trim($entry['remarks']) : null,
+            ];
+        }
+
+        if ($totalMinutes > 1440) {
+            throw ValidationException::withMessages(['entries' => 'Daily TCR total cannot exceed 24 hours.']);
+        }
+        usort($ranges, fn (array $left, array $right): int => $left['start']->getTimestamp() <=> $right['start']->getTimestamp());
+        for ($index = 1, $count = count($ranges); $index < $count; $index++) {
+            if ($ranges[$index]['start']->lessThan($ranges[$index - 1]['end'])) {
+                throw ValidationException::withMessages(["entries.{$ranges[$index]['index']}.start_time" => 'This time overlaps another TCR entry.']);
+            }
+        }
+        foreach ($ranges as $range) {
+            foreach ($breakIntervals as [$breakStart, $breakEnd]) {
+                if ($range['start']->lessThan($breakEnd) && $breakStart->lessThan($range['end'])) {
+                    throw ValidationException::withMessages(["entries.{$range['index']}.start_time" => 'A TCR work interval cannot overlap a recorded break.']);
+                }
+            }
+        }
+
+        return $normalized;
+    }
+
+    private function membershipForDate(int $employeeId, int $projectId, CarbonImmutable $dayStart, CarbonImmutable $dayEnd): ?object
+    {
+        return DB::table('project_members')->where('project_id', $projectId)->where('employee_id', $employeeId)
+            ->whereIn('status', ['active', 'ended'])
+            ->where('effective_from_utc', '<', $dayEnd)
+            ->where(fn ($query) => $query->whereNull('effective_to_utc')->orWhere('effective_to_utc', '>', $dayStart))
+            ->orderByDesc('effective_from_utc')->first(['id', 'team_id']);
+    }
+
+    private function localStartToUtc(string $workDate, string $time, string $timezoneName, int $index): CarbonImmutable
+    {
+        $wallTime = $workDate.' '.$time.':00';
+        $naive = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $wallTime, new DateTimeZone('UTC'));
+        if ($naive === false) {
+            throw ValidationException::withMessages(["entries.$index.start_time" => 'Enter a valid start time.']);
+        }
+        $timestamp = $naive->getTimestamp();
+        $timezone = new DateTimeZone($timezoneName);
+        $transitions = $timezone->getTransitions($timestamp - 172800, $timestamp + 172800);
+        $offsets = $transitions === false ? [$timezone->getOffset($naive)] : array_unique(array_column($transitions, 'offset'));
+        $candidates = [];
+        foreach ($offsets as $offset) {
+            $candidate = (new DateTimeImmutable('@'.($timestamp - $offset)))->setTimezone($timezone);
+            if ($candidate->format('Y-m-d H:i:s') === $wallTime) {
+                $candidates[$candidate->getTimestamp()] = CarbonImmutable::instance($candidate)->utc();
+            }
+        }
+        if (count($candidates) !== 1) {
+            throw ValidationException::withMessages(["entries.$index.start_time" => 'Start time is ambiguous or does not exist in the employee timezone.']);
+        }
+
+        return array_values($candidates)[0];
+    }
+
+    /** @return array<string, mixed> */
+    private function workEvidence(User $actor, int $employeeId, string $workDate, int $claimedMinutes, ?DailyTcrReport $report): array
+    {
+        $summary = $this->workModes->dailySummary($actor, $employeeId, $workDate);
+        $dayId = $summary['attendance_day_id'];
+        $sessions = $dayId === null ? collect() : DB::table('attendance_sessions')
+            ->where('attendance_day_id', $dayId)->where('status', 'active')
+            ->get(['id', 'check_in_at_utc', 'check_out_at_utc']);
+        $sessionIds = $sessions->pluck('id')->all();
+        $nonSystemIntervals = $sessionIds === [] ? collect() : DB::table('attendance_work_mode_intervals')
+            ->whereIn('attendance_session_id', $sessionIds)->where('mode', 'NON_SYSTEM_WORK')
+            ->orderBy('started_at_utc')->orderBy('id')
+            ->get(['non_system_category', 'description', 'started_at_utc', 'ended_at_utc']);
+        $nonSystemDetails = $nonSystemIntervals->map(function (object $interval): array {
+            $duration = $interval->ended_at_utc === null ? null
+                : CarbonImmutable::parse($interval->ended_at_utc, 'UTC')->getTimestamp()
+                    - CarbonImmutable::parse($interval->started_at_utc, 'UTC')->getTimestamp();
+
+            return [
+                'category' => $interval->non_system_category,
+                'description' => $interval->description,
+                'started_at_utc' => CarbonImmutable::parse($interval->started_at_utc, 'UTC')->toIso8601String(),
+                'ended_at_utc' => $interval->ended_at_utc === null
+                    ? null : CarbonImmutable::parse($interval->ended_at_utc, 'UTC')->toIso8601String(),
+                'recorded_seconds' => $duration,
+            ];
+        })->all();
+
+        $classification = $summary['classification'];
+        $activity = $summary['activity'];
+        $recordedNetSeconds = (int) $classification['recorded_work_seconds'];
+        $difference = ($claimedMinutes * 60) - $recordedNetSeconds;
+        $submittedBy = $report === null ? null : DB::table('daily_tcr_reports')->where('id', $report->getKey())->value('submitted_by_user_id');
+        $submitted = $report !== null && $report->submitted_at_utc !== null
+            && (int) $submittedBy === (int) $actor->getKey()
+            && in_array($report->status, ['submitted', 'pending_review', 'clarification_requested', 'approved', 'locked'], true);
+        $dailyReconciliation = $this->dailyEvidence->forEmployeeOnWorkDate(
+            $actor, $employeeId, $workDate, CarbonImmutable::now('UTC'),
+        );
+        $entryCount = $report === null ? 0 : DB::table('tcr_entries')->where('daily_tcr_report_id', $report->getKey())->count();
+        $rangedEntryCount = $report === null ? 0 : DB::table('tcr_entries')->where('daily_tcr_report_id', $report->getKey())
+            ->whereNotNull('started_at_utc')->count();
+        $overtimeRequests = DB::table('overtime_requests')->where('employee_id', $employeeId)->where('work_date', $workDate)
+            ->orderBy('id')->get(['id', 'status', 'requested_minutes', 'eligible_minutes', 'approved_minutes',
+                'planned_start_at_utc', 'planned_end_at_utc']);
+        $requestIds = $overtimeRequests->pluck('id')->all();
+        $latestOvertimeVersions = $requestIds === [] ? null : DB::table('overtime_work_reports')
+            ->whereIn('overtime_request_id', $requestIds)->select('overtime_request_id')
+            ->selectRaw('MAX(version) AS version')->groupBy('overtime_request_id');
+        $overtimeReports = $latestOvertimeVersions === null ? collect() : DB::table('overtime_work_reports as reports')
+            ->joinSub($latestOvertimeVersions, 'latest', function ($join): void {
+                $join->on('latest.overtime_request_id', '=', 'reports.overtime_request_id')
+                    ->on('latest.version', '=', 'reports.version');
+            })->get(['reports.overtime_request_id', 'reports.version', 'reports.status', 'reports.reported_minutes',
+                'reports.actual_start_at_utc', 'reports.actual_end_at_utc'])->keyBy('overtime_request_id');
+        $overtime = $overtimeRequests->map(function (object $request) use ($overtimeReports): array {
+            $report = $overtimeReports->get($request->id);
+
+            return [
+                'request_id' => (int) $request->id, 'status' => $request->status,
+                'requested_minutes' => (int) $request->requested_minutes,
+                'approved_minutes' => $request->approved_minutes === null ? null : (int) $request->approved_minutes,
+                'latest_work_report' => $report === null ? null : [
+                    'version' => (int) $report->version, 'status' => $report->status,
+                    'reported_minutes' => (int) $report->reported_minutes,
+                    'recorded_minutes' => $report->status === 'accepted' ? (int) $report->reported_minutes : null,
+                    'actual_start_at_utc' => CarbonImmutable::parse($report->actual_start_at_utc, 'UTC')->toIso8601String(),
+                    'actual_end_at_utc' => CarbonImmutable::parse($report->actual_end_at_utc, 'UTC')->toIso8601String(),
+                ],
+            ];
+        })->all();
+
+        return [
+            'attendance_available' => $dayId !== null,
+            'attendance_day_id' => $dayId === null ? null : (int) $dayId,
+            'session_count' => $sessions->count(),
+            'complete_session_count' => $sessions->filter(fn (object $session): bool => $session->check_in_at_utc !== null
+                && $session->check_out_at_utc !== null)->count(),
+            'time_classification' => $classification,
+            'computer_activity' => $activity,
+            'daily_reconciliation' => $dailyReconciliation,
+            'non_system_work' => $nonSystemDetails,
+            'overtime' => [
+                'requests' => $overtime,
+                'requested_minutes' => array_sum(array_column($overtime, 'requested_minutes')),
+                'approved_minutes' => array_sum(array_map(fn (array $row): int => $row['approved_minutes'] ?? 0, $overtime)),
+                'recorded_minutes' => array_sum(array_map(fn (array $row): int => $row['latest_work_report']['recorded_minutes'] ?? 0, $overtime)),
+                'counted_again_in_tcr_total' => false,
+            ],
+            'time_range_coverage' => ['entries_with_start_time' => $rangedEntryCount,
+                'entries_without_start_time' => max(0, $entryCount - $rangedEntryCount)],
+            'tcr_claimed_seconds' => $claimedMinutes * 60,
+            'claimed_minus_net_attendance_seconds' => $difference,
+            'manual_review_flag' => $dayId === null || $difference !== 0,
+            'employee_confirmed_allocations' => $submitted,
+            'productivity_certified' => false,
+            'interpretation' => 'Attendance and computer activity are evidence only. A difference may reflect valid offline work and never marks an employee absent or reduces pay.',
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private function present(?DailyTcrReport $report, string $timezone): array
+    {
+        if ($report === null) {
+            return ['report' => null, 'entries' => [], 'total_minutes' => 0, 'work_timezone' => $timezone];
+        }
+        $entries = $report->entries()->orderBy('entry_number')->get()->map(function ($entry) use ($timezone): array {
+            $duration = (int) $entry->duration_minutes;
+
+            return [
+                'id' => (int) $entry->getKey(), 'entry_number' => (int) $entry->entry_number,
+                'project_id' => $entry->project_id === null ? null : (int) $entry->project_id,
+                'project_task_id' => $entry->project_task_id === null ? null : (int) $entry->project_task_id,
+                'allocator_user_id' => $entry->allocated_by_user_id === null ? null : (int) $entry->allocated_by_user_id,
+                'work_description' => $entry->work_description, 'work_completed' => $entry->work_completed,
+                'start_time' => $entry->started_at_utc === null
+                    ? null : CarbonImmutable::parse($entry->started_at_utc, 'UTC')->setTimezone($timezone)->format('H:i'),
+                'hours' => intdiv($duration, 60), 'minutes' => $duration % 60,
+                'additional_allocation' => $entry->additional_allocation, 'remarks' => $entry->remarks,
+            ];
+        })->all();
+
+        return [
+            'report' => ['id' => (int) $report->getKey(), 'work_date' => $report->work_date->toDateString(),
+                'work_timezone' => $report->work_timezone, 'version' => (int) $report->version, 'status' => $report->status,
+                'supersedes_report_id' => $report->supersedes_report_id === null ? null : (int) $report->supersedes_report_id,
+                'revision_reason' => $report->revision_reason],
+            'entries' => $entries,
+            'total_minutes' => array_sum(array_map(fn (array $entry): int => $entry['hours'] * 60 + $entry['minutes'], $entries)),
+        ];
+    }
+}

@@ -1,0 +1,272 @@
+<?php
+
+namespace App\Services\Attendance;
+
+use App\Models\AttendanceDay;
+use App\Models\AttendanceSession;
+use App\Models\DesktopActivityInterval;
+use App\Models\DesktopDevice;
+use App\Models\Employee;
+use App\Models\OvertimeRequest;
+use App\Models\User;
+use App\Services\Desktop\LiveUpdatesService;
+use App\Services\Employees\PolicySettings;
+use App\Services\Shifts\WorkScheduleResolver;
+use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\DB;
+use RuntimeException;
+
+/**
+ * Admin dashboard live panels (Dec 2026, spec-gaps Group 4 — PDF §4/§5).
+ *
+ * Read-only aggregates over data the portal already records; no new tables.
+ * - Presence list: who is active / idle / offline right now. Presence uses
+ *   the SAME definition as the SSE feed (LiveUpdatesService::presenceFor):
+ *   an open session today plus a fresh desktop heartbeat
+ *   (PolicySettings::desktopPresenceOnlineSeconds); the device's
+ *   last_activity_state decides active vs idle. Today active/idle seconds
+ *   come from the countable desktop intervals, same subquery as presenceFor.
+ * - Late logins: today's first check-in vs the resolved shift start, using
+ *   the shift's arrival_grace_minutes — the SAME late_minutes definition as
+ *   AttendanceSummaryCalculator (late only when past start + grace).
+ *   Employees with no resolved shift, a weekly-off day, or no check-in yet
+ *   are not late; a schedule that fails to resolve is skipped, never fatal.
+ * - Overtime panel: today's overtime requests by status, with approved
+ *   minutes/hours for the day. "Pending" means submitted + reported
+ *   (both await a Team Lead decision; the review queue itself only lists
+ *   submitted ones).
+ *
+ * Gated by the same org-snapshot permission as the SSE feed
+ * (desktop.presence.view.all or attendance.history.view.all) — the admin
+ * dashboard page itself additionally requires organization.dashboard.view.
+ */
+class AdminDashboardLiveService
+{
+    public function __construct(
+        private readonly LiveUpdatesService $live,
+        private readonly WorkScheduleResolver $schedules,
+        private readonly AttendanceSummaryCalculator $summary,
+        private readonly PolicySettings $policies,
+    ) {}
+
+    /** @return array<string, mixed> */
+    public function live(User $actor): array
+    {
+        abort_unless($this->live->canSeeOrgSnapshot($actor), 403);
+
+        $timezone = (string) config('app.business_timezone', 'Asia/Kolkata');
+        $today = CarbonImmutable::now($timezone)->toDateString();
+        $now = CarbonImmutable::now('UTC');
+
+        return [
+            'date' => $today,
+            'timezone' => $timezone,
+            'generated_at_utc' => $now->toIso8601String(),
+            'refresh_interval_ms' => 15000,
+            'presence' => $this->presence($today, $now),
+            'late_logins' => $this->lateLogins($today, $now),
+            'overtime' => $this->overtime($today),
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private function presence(string $today, CarbonImmutable $now): array
+    {
+        $onlineSeconds = $this->policies->desktopPresenceOnlineSeconds();
+
+        $employees = Employee::query()
+            ->with(['user', 'designation.department'])
+            ->where('status', 'active')->whereNull('archived_at')->whereNull('employment_ended_at')
+            ->orderBy('id')->get();
+
+        $devices = DesktopDevice::query()->where('status', 'active')
+            ->whereNotNull('last_heartbeat_at_utc')
+            ->orderByDesc('last_heartbeat_at_utc')
+            ->get(['employee_id', 'device_name', 'last_heartbeat_at_utc', 'last_activity_state'])
+            ->unique('employee_id');
+
+        $openSessions = AttendanceSession::query()
+            ->join('attendance_days as days', 'days.id', '=', 'attendance_sessions.attendance_day_id')
+            ->where('days.work_date', $today)
+            ->where('attendance_sessions.status', 'active')
+            ->whereNotNull('attendance_sessions.check_in_at_utc')
+            ->whereNull('attendance_sessions.check_out_at_utc')
+            ->get(['attendance_sessions.employee_id', 'attendance_sessions.check_in_at_utc'])
+            ->keyBy('employee_id');
+
+        $intervals = DesktopActivityInterval::query()
+            ->join('attendance_days as days', 'days.id', '=', 'desktop_activity_intervals.attendance_day_id')
+            ->where('days.work_date', $today)
+            ->whereRaw('(SELECT policy_decisions.countable FROM attendance_policy_decisions AS policy_decisions WHERE policy_decisions.desktop_activity_interval_id = desktop_activity_intervals.id ORDER BY policy_decisions.evaluated_at_utc DESC, policy_decisions.id DESC LIMIT 1) = ?', [1])
+            ->get(['desktop_activity_intervals.employee_id', 'desktop_activity_intervals.activity_state', 'desktop_activity_intervals.started_at_utc', 'desktop_activity_intervals.ended_at_utc']);
+
+        $todaySeconds = [];
+        $idleSince = [];
+        foreach ($intervals as $row) {
+            $id = (int) $row->employee_id;
+            $seconds = CarbonImmutable::parse($row->ended_at_utc)->getTimestamp()
+                - CarbonImmutable::parse($row->started_at_utc)->getTimestamp();
+            $todaySeconds[$id] ??= ['active_seconds' => 0, 'idle_seconds' => 0];
+            if ($row->activity_state === 'system_active') {
+                $todaySeconds[$id]['active_seconds'] += $seconds;
+            } elseif ($row->activity_state === 'system_idle') {
+                $todaySeconds[$id]['idle_seconds'] += $seconds;
+                $started = CarbonImmutable::parse($row->started_at_utc);
+                if (! isset($idleSince[$id]) || $started->lessThan($idleSince[$id])) {
+                    $idleSince[$id] = $started;
+                }
+            }
+        }
+
+        $rows = [];
+        $counts = ['active' => 0, 'idle' => 0, 'offline' => 0];
+        foreach ($employees as $employee) {
+            $id = (int) $employee->getKey();
+            $device = $devices->firstWhere('employee_id', $id);
+            $session = $openSessions->get($id);
+            $fresh = $device !== null && $device->last_heartbeat_at_utc !== null
+                && CarbonImmutable::parse($device->last_heartbeat_at_utc)->addSeconds($onlineSeconds)->greaterThanOrEqualTo($now);
+            $presence = 'offline';
+            if ($session !== null && $fresh) {
+                $presence = $device->last_activity_state === 'system_idle' ? 'idle' : 'active';
+            }
+            $counts[$presence]++;
+
+            $rows[] = [
+                'employee_id' => $id,
+                'employee_number' => $employee->employee_number,
+                'full_name' => $this->employeeName($employee),
+                'department_id' => $employee->designation?->department_id,
+                'department_name' => $employee->designation?->department?->name,
+                'presence' => $presence,
+                'clocked_in' => $session !== null,
+                'clock_in_at_utc' => $session === null ? null : CarbonImmutable::parse($session->check_in_at_utc)->utc()->toIso8601String(),
+                'device_name' => $device?->device_name,
+                'last_heartbeat_at_utc' => $device?->last_heartbeat_at_utc === null ? null : CarbonImmutable::parse($device->last_heartbeat_at_utc)->utc()->toIso8601String(),
+                'idle_since_utc' => $presence === 'idle' && isset($idleSince[$id])
+                    ? $idleSince[$id]->utc()->toIso8601String() : null,
+                'today_active_seconds' => (int) ($todaySeconds[$id]['active_seconds'] ?? 0),
+                'today_idle_seconds' => (int) ($todaySeconds[$id]['idle_seconds'] ?? 0),
+            ];
+        }
+
+        // Active first, then idle, then offline; alphabetical inside each band.
+        $order = ['active' => 0, 'idle' => 1, 'offline' => 2];
+        usort($rows, static fn (array $a, array $b): int => ($order[$a['presence']] <=> $order[$b['presence']])
+            ?: strcasecmp((string) $a['full_name'], (string) $b['full_name']));
+
+        return ['counts' => $counts, 'employees' => $rows];
+    }
+
+    /** @return array<string, mixed> */
+    private function lateLogins(string $today, CarbonImmutable $now): array
+    {
+        $days = AttendanceDay::query()
+            ->with(['employee.user', 'employee.designation.department'])
+            ->where('work_date', $today)
+            ->orderBy('employee_id')->get();
+
+        $rows = [];
+        foreach ($days as $day) {
+            $employee = $day->employee;
+            if (! $employee instanceof Employee || $employee->status !== 'active') {
+                continue;
+            }
+            $sessions = AttendanceSession::query()
+                ->where('attendance_day_id', $day->getKey())
+                ->where('status', 'active')
+                ->whereNotNull('check_in_at_utc')
+                ->orderBy('check_in_at_utc')
+                ->get(['check_in_at_utc', 'check_out_at_utc']);
+            if ($sessions->isEmpty()) {
+                continue;
+            }
+            try {
+                $schedule = $this->schedules->resolve($employee, $today);
+            } catch (RuntimeException) {
+                continue;
+            }
+            if ($schedule === null || (bool) ($schedule['is_weekly_off'] ?? false) || ! isset($schedule['start_at_utc'])) {
+                continue;
+            }
+            $breaks = DB::table('attendance_break_sessions')
+                ->where('attendance_day_id', $day->getKey())->where('status', 'ended')
+                ->get(['started_at_utc', 'ended_at_utc'])
+                ->map(fn ($row): array => ['started_at_utc' => $row->started_at_utc, 'ended_at_utc' => $row->ended_at_utc])
+                ->all();
+            $calc = $this->summary->calculate(
+                $schedule,
+                $sessions->map(fn ($s): array => ['check_in_at_utc' => $s->check_in_at_utc, 'check_out_at_utc' => $s->check_out_at_utc])->all(),
+                $breaks,
+                $now,
+            );
+            $lateMinutes = (int) ($calc['late_minutes'] ?? 0);
+            if ($lateMinutes <= 0) {
+                continue;
+            }
+            $rows[] = [
+                'employee_id' => (int) $employee->getKey(),
+                'employee_number' => $employee->employee_number,
+                'full_name' => $this->employeeName($employee),
+                'department_name' => $employee->designation?->department?->name,
+                'shift_start_at_utc' => CarbonImmutable::parse($schedule['start_at_utc'])->utc()->toIso8601String(),
+                'shift_start_local' => CarbonImmutable::parse($schedule['start_at_utc'])
+                    ->setTimezone($schedule['schedule']['timezone'] ?? 'Asia/Kolkata')->format('H:i'),
+                'first_check_in_at_utc' => CarbonImmutable::parse($sessions->first()->check_in_at_utc)->utc()->toIso8601String(),
+                'arrival_grace_minutes' => (int) ($schedule['shift']['arrival_grace_minutes'] ?? 0),
+                'late_by_minutes' => $lateMinutes,
+            ];
+        }
+
+        usort($rows, static fn (array $a, array $b): int => $b['late_by_minutes'] <=> $a['late_by_minutes']);
+
+        return ['count' => count($rows), 'rows' => $rows];
+    }
+
+    /** @return array<string, mixed> */
+    private function overtime(string $today): array
+    {
+        $requests = OvertimeRequest::query()
+            ->with('employee.user')
+            ->where('work_date', $today)
+            ->orderByDesc('id')->get();
+
+        $byStatus = [];
+        $approvedMinutes = 0;
+        $rows = [];
+        foreach ($requests as $request) {
+            $status = (string) $request->status;
+            $byStatus[$status] = ($byStatus[$status] ?? 0) + 1;
+            if ($status === 'approved') {
+                $approvedMinutes += (int) ($request->approved_minutes ?? 0);
+            }
+            $rows[] = [
+                'id' => (int) $request->getKey(),
+                'employee_id' => (int) $request->employee_id,
+                'employee_number' => $request->employee?->employee_number,
+                'full_name' => $request->employee === null ? null : $this->employeeName($request->employee),
+                'status' => $status,
+                'requested_minutes' => (int) $request->requested_minutes,
+                'approved_minutes' => $request->approved_minutes === null ? null : (int) $request->approved_minutes,
+                'planned_start_at_utc' => $request->planned_start_at_utc === null ? null : CarbonImmutable::parse($request->planned_start_at_utc)->utc()->toIso8601String(),
+                'planned_end_at_utc' => $request->planned_end_at_utc === null ? null : CarbonImmutable::parse($request->planned_end_at_utc)->utc()->toIso8601String(),
+            ];
+        }
+
+        return [
+            'count' => $requests->count(),
+            'pending_count' => ($byStatus['submitted'] ?? 0) + ($byStatus['reported'] ?? 0),
+            'counts_by_status' => $byStatus,
+            'approved_minutes' => $approvedMinutes,
+            'approved_hours' => round($approvedMinutes / 60, 2),
+            'requests' => $rows,
+        ];
+    }
+
+    private function employeeName(Employee $employee): ?string
+    {
+        $name = trim(($employee->first_name ?? '').' '.($employee->last_name ?? ''));
+
+        return $name !== '' ? $name : ($employee->user?->name ?? $employee->full_name ?? null);
+    }
+}
