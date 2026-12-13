@@ -3678,6 +3678,13 @@ class AttendanceFoundationTest extends TestCase
         $credential = $devices->consumeEnrollment($enrollment['pairing_code'], $deviceUuid);
         $deviceId = (int) $credential['device_id'];
 
+        // Fresh heartbeat: the paired desktop is live, so a replacement
+        // pairing must still 409. (A never-heartbeated or stale device is
+        // auto-revoked instead — see DesktopStaleDeviceReplacementTest.)
+        DesktopDevice::query()->whereKey($deviceId)->update([
+            'last_heartbeat_at_utc' => CarbonImmutable::now('UTC')->format('Y-m-d H:i:s.u'),
+        ]);
+
         $this->assertThrowsConflict(fn () => $devices->createEnrollment($context['user'], [
             'client_device_uuid' => (string) Str::uuid(),
             'device_name' => 'Second EEV desktop',

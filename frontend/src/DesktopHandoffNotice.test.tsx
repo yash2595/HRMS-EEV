@@ -1,0 +1,146 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DesktopHandoffNotice } from './App';
+import { useDesktopConnect } from './desktopConnect';
+import type { DesktopHandoff } from './api';
+
+const PAIRING_CODE = 'a'.repeat(64);
+const DEVICE_UUID = '123e4567-e89b-42d3-a456-426614174000';
+const LAUNCH_URL = `eevworkforce://device/pair?pairing_code=${PAIRING_CODE}&client_device_uuid=${DEVICE_UUID}`;
+
+function jsonResponse(payload: unknown, status = 200): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+function installFetchMock(handlers: {
+  autoPair?: () => Response;
+  statusSequence?: boolean[];
+}) {
+  let statusCalls = 0;
+  const statusSequence = handlers.statusSequence ?? [true];
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    if (url.includes('/api/v1/desktop/enrollments/auto-pair')) {
+      return handlers.autoPair ? handlers.autoPair() : jsonResponse({ data: { launch_url: LAUNCH_URL } }, 201);
+    }
+    if (url.includes('/api/v1/desktop/status')) {
+      const connected = statusSequence[Math.min(statusCalls, statusSequence.length - 1)];
+      statusCalls += 1;
+      return jsonResponse({ data: { connected, state: connected ? 'connected' : 'not_connected' } });
+    }
+    return jsonResponse({ data: [] });
+  });
+}
+
+function Harness({ navigate, handoff, canPair = true, readinessState }: {
+  navigate: (url: string) => void;
+  handoff?: DesktopHandoff | null;
+  canPair?: boolean;
+  readinessState?: string;
+}) {
+  const connect = useDesktopConnect({ pollIntervalMs: 10, navigate });
+  return (
+    <DesktopHandoffNotice
+      handoff={handoff ?? { status: 'not_paired' }}
+      availableDevices={[]}
+      canPair={canPair}
+      desktopHeartbeatFresh={connect.status === 'connected'}
+      readinessState={readinessState ?? 'not_paired'}
+      connectStatus={connect.status}
+      connectError={connect.error}
+      connectLaunchUrl={connect.launchUrl}
+      onConnect={() => void connect.connect()}
+    />
+  );
+}
+
+describe('DesktopHandoffNotice one-click connect', () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it('connects with one click: auto-pair, navigation, polling until Desktop connected', async () => {
+    installFetchMock({ statusSequence: [false, true] });
+    const navigate = vi.fn();
+    render(<Harness navigate={navigate} />);
+
+    const button = screen.getByRole('button', { name: 'Connect EEV Desktop' });
+    expect(button.className).toContain('primary-button');
+    // Copy is only a secondary fallback: nothing to copy before connecting.
+    expect(screen.queryByRole('button', { name: /Link not opening\? Copy it/i })).toBeNull();
+    // No competing copy-session / copy-pairing actions.
+    expect(screen.queryByRole('button', { name: /Copy (session|pairing) link/i })).toBeNull();
+
+    fireEvent.click(button);
+
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith(LAUNCH_URL));
+    expect(screen.getByRole('button', { name: 'Connecting…' })).toBeTruthy();
+    expect(screen.getByText(/Connecting EEV Desktop/i)).toBeTruthy();
+    // The copy fallback appears only once a link exists, as a small secondary action.
+    const copyButton = screen.getByRole('button', { name: /Link not opening\? Copy it/i });
+    expect(copyButton.className).not.toContain('primary-button');
+
+    await waitFor(() => expect(screen.getByText('Desktop connected')).toBeTruthy());
+    expect(screen.queryByRole('button', { name: 'Connect EEV Desktop' })).toBeNull();
+  });
+
+  it('copy fallback hands the link over when the deep link does not open', async () => {
+    installFetchMock({ statusSequence: [false] });
+    const navigate = vi.fn();
+    render(<Harness navigate={navigate} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Connect EEV Desktop' }));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith(LAUNCH_URL));
+
+    fireEvent.click(screen.getByRole('button', { name: /Link not opening\? Copy it/i }));
+    await waitFor(() => expect(screen.getByText(/Copy this link into EEV Desktop Companion/i)).toBeTruthy());
+  });
+
+  it('shows the revoke hint and does not navigate when auto-pair 409s', async () => {
+    installFetchMock({
+      autoPair: () => jsonResponse({ message: 'This account or computer already has an active or pending EEV pairing.' }, 409),
+    });
+    const navigate = vi.fn();
+    render(<Harness navigate={navigate} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Connect EEV Desktop' }));
+
+    await waitFor(() => expect(screen.getByText(/Revoke it under Sessions & devices/i)).toBeTruthy());
+    expect(navigate).not.toHaveBeenCalled();
+    // The button stays available for a retry after the failure.
+    expect(screen.getByRole('button', { name: 'Connect EEV Desktop' })).toBeTruthy();
+  });
+
+  it('shows the connected state with no connect action when the heartbeat is fresh', () => {
+    render(
+      <DesktopHandoffNotice
+        handoff={{ status: 'connected' }}
+        availableDevices={[]}
+        canPair
+        desktopHeartbeatFresh
+        readinessState="connected"
+        connectStatus="connected"
+        connectError=""
+        connectLaunchUrl={null}
+        onConnect={() => undefined}
+      />,
+    );
+
+    expect(screen.getByText('Desktop connected')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Connect EEV Desktop' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Copy/i })).toBeNull();
+  });
+
+  it('hides the connect action when the workspace cannot manage its own devices', () => {
+    installFetchMock({});
+    render(<Harness navigate={vi.fn()} canPair={false} />);
+
+    expect(screen.queryByRole('button', { name: 'Connect EEV Desktop' })).toBeNull();
+    expect(screen.getByText(/needs the manage-own-devices permission/i)).toBeTruthy();
+  });
+});

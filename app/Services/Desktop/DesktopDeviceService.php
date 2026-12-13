@@ -89,6 +89,35 @@ class DesktopDeviceService
                 ->lockForUpdate()
                 ->first();
             if ($otherEmployeeDevice?->status === 'active') {
+                // Stale-device auto-replace: an 'active' device whose last
+                // heartbeat is older than 10 minutes (or that never
+                // heartbeated at all) is treated as abandoned — e.g. the
+                // companion was quit before a reinstall — and is revoked in
+                // place so the replacement pairing can proceed. A device
+                // with a fresh heartbeat keeps the 409 below.
+                $lastHeartbeat = $otherEmployeeDevice->last_heartbeat_at_utc;
+                if ($lastHeartbeat === null || $lastHeartbeat->lessThanOrEqualTo($now->subMinutes(10))) {
+                    $staleDeviceId = (int) $otherEmployeeDevice->getKey();
+                    $staleLastHeartbeat = $lastHeartbeat?->format('Y-m-d\TH:i:s.u\Z');
+                    $otherEmployeeDevice->forceFill([
+                        'status' => 'revoked',
+                        'enrollment_token_hash' => null,
+                        'enrollment_expires_at_utc' => null,
+                        'revoked_at_utc' => $now->format('Y-m-d H:i:s.u'),
+                        'revoked_by_user_id' => $user->getKey(),
+                        'revocation_reason' => 'stale_device_replaced',
+                    ])->save();
+                    $this->audit->record($user, 'desktop.device.stale_revoked', 'desktop_device', $staleDeviceId, ['status' => 'active'], [
+                        'status' => 'revoked',
+                        'revocation_reason' => 'stale_device_replaced',
+                        'employee_id' => (int) $employee->getKey(),
+                        'last_heartbeat_at_utc' => $staleLastHeartbeat,
+                        'revoked_by_user_id' => (int) $user->getKey(),
+                    ]);
+                    $otherEmployeeDevice = null;
+                }
+            }
+            if ($otherEmployeeDevice?->status === 'active') {
                 throw new ConflictHttpException('This account is already paired to another EEV desktop. Revoke that device before pairing a replacement.');
             }
             if ($otherEmployeeDevice?->enrollment_expires_at_utc?->greaterThan($now)) {

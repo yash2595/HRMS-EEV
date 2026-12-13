@@ -2,8 +2,8 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import {
-  activateInvitation, ApiError, api, createDesktopEnrollment, currentUser, issueDesktopHandoff, logout, onboardingStatus, pauseCurrentTaskTimerOnTabExit,
-  ownDesktopDevices, prepareSignInCsrf, requestFirstLoginOtp, requestPasswordReset, resetPassword, safeDesktopDownloadUrl, safeDesktopLaunchUrl, safeDesktopPairUrl, safeDesktopShutdownUrl, signIn,
+  activateInvitation, ApiError, api, currentUser, issueDesktopHandoff, logout, onboardingStatus, pauseCurrentTaskTimerOnTabExit,
+  ownDesktopDevices, prepareSignInCsrf, requestFirstLoginOtp, requestPasswordReset, resetPassword, safeDesktopDownloadUrl, safeDesktopLaunchUrl, safeDesktopShutdownUrl, signIn,
   checkLoginRequirements, switchWorkspace, verifyMfa, type AuthenticationResponse, type CurrentUser, type DesktopHandoff,
 } from './api';
 import { captureLoginLocation, LocationCaptureError, LOGIN_LOCATION_CAPTURE_TIMEOUT_MS, signInWithLocationFallback, formatLocationCaptureError } from './auth';
@@ -22,6 +22,8 @@ const AdminPolicyManagementPage = lazy(() => import('./AdminPolicyManagementPage
 const IdleExceptionsPage = lazy(() => import('./IdleExceptionsPage').then((module) => ({ default: module.IdleExceptionsPage })));
 const InitialOrganizationSetup = lazy(() => import('./RoleWorkspacePages').then((module) => ({ default: module.InitialOrganizationSetup })));
 import { onboardingDashboardAllowed } from './onboarding';
+import { DesktopOnboardingWizard, isDesktopOnboardingSkipped } from './DesktopOnboardingWizard';
+import { useDesktopConnect, type DesktopConnectStatus } from './desktopConnect';
 import { backgrounds, effectiveTheme, glass, isFlatDarkTheme, loadColorMode, loadTheme, saveColorMode, saveTheme, themeCssVariables, type ColorMode, type ThemeChoice } from './theme';
 import { ColorModeToggle } from './ColorModeToggle';
 import { canSwitchWorkspace, roleFromWorkspace, type Role } from './workspace';
@@ -456,26 +458,15 @@ function WorkspaceSelection({ user, onSelect, busy }: { user: CurrentUser; onSel
   </AuthPanel>;
 }
 
-function DesktopHandoffNotice({ handoff, availableDevices, onRefresh, refreshing, canPair, desktopHeartbeatFresh, readinessState, handoffError, retryAt = 0 }: { handoff: DesktopHandoff | null; availableDevices: { id: number; name: string }[]; onRefresh: (deviceId?: number) => void; refreshing: boolean; canPair: boolean; desktopHeartbeatFresh: boolean; readinessState?: string; handoffError?: string; retryAt?: number }) {
+export function DesktopHandoffNotice({ handoff, availableDevices, canPair, desktopHeartbeatFresh, readinessState, handoffError, retryAt = 0, connectStatus, connectError, connectLaunchUrl, onConnect }: { handoff: DesktopHandoff | null; availableDevices: { id: number; name: string }[]; canPair: boolean; desktopHeartbeatFresh: boolean; readinessState?: string; handoffError?: string; retryAt?: number; connectStatus: DesktopConnectStatus; connectError: string; connectLaunchUrl: string | null; onConnect: (deviceId?: number) => void }) {
   const [deviceId, setDeviceId] = useState('');
-  const [enrollment, setEnrollment] = useState<{ clientDeviceUuid: string; expiresAt: number; launchUrl: string } | null>(null);
-  const [pairingMessage, setPairingMessage] = useState('');
-  const [pairingError, setPairingError] = useState('');
-  const [creatingEnrollment, setCreatingEnrollment] = useState(false);
-  const [pairingRetryAt, setPairingRetryAt] = useState(0);
   const [copiedUrl, setCopiedUrl] = useState('');
   const [handoffClock, setHandoffClock] = useState(Date.now);
   useEffect(() => {
-    if (!pairingRetryAt && !retryAt) return;
+    if (!retryAt) return;
     const timer = window.setInterval(() => setHandoffClock(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [pairingRetryAt, retryAt]);
-  const [desktopPairedHere, setDesktopPairedHere] = useState(isDesktopPairedOnThisBrowser);
-  useEffect(() => {
-    if (handoff?.status !== 'launch_ready') return;
-    const timer = window.setInterval(() => setHandoffClock(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [handoff]);
+  }, [retryAt]);
   const copyLink = async (value: string, label: string): Promise<boolean> => {
     try {
       await navigator.clipboard.writeText(value);
@@ -487,130 +478,43 @@ function DesktopHandoffNotice({ handoff, availableDevices, onRefresh, refreshing
     }
   };
 
-  useEffect(() => {
-    if (!enrollment) return;
-    let active = true;
-    let timer = 0;
-    const checkEnrollment = async () => {
-      if (!active) return;
-      if (Date.now() >= enrollment.expiresAt) {
-        setEnrollment(null);
-        setPairingMessage('Pairing expired. Start again to create a fresh one-time enrollment.');
-        return;
-      }
-      try {
-        const devices = await ownDesktopDevices();
-        const pairedDevice = devices.find((device) => device.client_device_uuid === enrollment.clientDeviceUuid && device.status === 'active');
-        if (pairedDevice) {
-          rememberDesktopPairedOnThisBrowser();
-          rememberLastDesktopDeviceId(pairedDevice.id);
-          setDesktopPairedHere(true);
-          setEnrollment(null);
-          onRefresh(pairedDevice.id);
-          setPairingMessage('Desktop paired. Linking this signed-in portal session automatically…');
-          setCopiedUrl('');
-          return;
-        }
-      } catch (failure) {
-        if (failure instanceof ApiError && [401, 403].includes(failure.status)) {
-          setEnrollment(null);
-          setPairingMessage('Pairing stopped because this authenticated workspace can no longer manage this device.');
-          return;
-        }
-      }
-      if (active) timer = window.setTimeout(() => { void checkEnrollment(); }, 2500);
-    };
-    timer = window.setTimeout(() => { void checkEnrollment(); }, 1500);
-    return () => { active = false; window.clearTimeout(timer); };
-  }, [enrollment, onRefresh]);
+  // Connected: one short line, no actions. The topbar already shows the
+  // live Desktop Sync state; this is the banner's "connected" state.
+  if (desktopHeartbeatFresh) return <section className="desktop-handoff" aria-label="Desktop companion status">
+    <div><strong>Desktop companion</strong><p role="status">Desktop connected</p></div>
+  </section>;
+  if (!handoff) return null;
 
-  if (!handoff || desktopHeartbeatFresh) return null;
-  const handoffExpiry = Date.parse(handoff.expires_at_utc ?? '');
-  const handoffExpired = handoff.status === 'launch_ready' && (!Number.isFinite(handoffExpiry) || handoffExpiry <= handoffClock);
-  const launchUrl = handoffExpired ? null : safeDesktopLaunchUrl(handoff.launch_url);
+  const connecting = connectStatus === 'connecting' || connectStatus === 'launched';
+  const needsDeviceSelection = handoff.status === 'device_selection_required';
+  const cooldownSeconds = retryAt > handoffClock ? Math.ceil((retryAt - handoffClock) / 1000) : 0;
   let message = 'Desktop status could not be confirmed. Portal sign-in remains available; attendance stays locked until the companion is ready.';
-  if (handoff.status === 'checking') message = 'The paired desktop is linking to your signed-in portal automatically…';
-  else if (handoff.status === 'connected') message = 'The desktop is linked to this portal session. Waiting for its next heartbeat…';
-  else if (handoff.status === 'launch_ready' && !handoffExpired) message = 'Your signed-in portal is linking to the paired desktop automatically. Keep EEV Workforce open; Clock in enables as soon as the server confirms the secure connection.';
-  else if (readinessState === 'not_registered' || readinessState === 'not_paired') message = 'No active EEV desktop is paired to this account. Pair this desktop once to enable attendance.';
-  else if (readinessState === 'stale') message = launchUrl
-    ? 'This desktop is paired and reconnecting to this browser session. Keep the companion open; it will connect automatically.'
-    : 'The paired EEV desktop heartbeat is stale. Reconnecting automatically…';
-  else if (readinessState === 'not_connected' || readinessState === 'expired_link') message = 'The paired EEV desktop is linking to this signed-in portal automatically. Keep the companion open.';
-  else if (readinessState === 'device_mismatch') message = 'A different paired desktop is connected. Linking this browser session to your selected companion…';
-  else if (readinessState === 'checking') message = 'Checking the server for a paired desktop and fresh heartbeat…';
-  else if (readinessState === undefined) {
-    if (handoff.status === 'checking') message = 'Checking the server for a paired desktop and fresh heartbeat…';
-    if (handoff.status === 'not_paired') message = 'No active EEV desktop is paired to this account. Pair this desktop once to enable attendance.';
-    if (handoff.status === 'device_selection_required') message = 'Choose one of your paired devices to prepare a one-time desktop handoff.';
-    if (handoff.status === 'launch_ready') message = handoffExpired ? 'The session link expired. Requesting a fresh secure link…' : launchUrl ? 'Your paired desktop is connecting automatically. Keep EEV Workforce open.' : 'The server returned an invalid desktop handoff. Retry the secure connection.';
-    if (handoff.status === 'unavailable') message = 'Desktop handoff is unavailable. Portal sign-in remains available; attendance stays locked until the companion is ready.';
-  }
-  if (retryAt > handoffClock) message = `The server is cooling down desktop reconnect requests. It will retry automatically in ${Math.ceil((retryAt - handoffClock) / 1000)}s. Keep the portal and companion open.`;
+  if (connecting) message = 'Connecting EEV Desktop… Keep the companion app open; this check repeats automatically.';
+  else if (handoff.status === 'checking') message = 'Checking the server for a paired desktop and fresh heartbeat…';
+  else if (readinessState === 'not_registered' || readinessState === 'not_paired' || handoff.status === 'not_paired') message = 'No EEV desktop is paired to this account yet. Connect it once to enable attendance.';
+  else if (readinessState === 'stale') message = 'Your paired EEV desktop heartbeat is stale. Connect it again to resume attendance.';
+  else if (readinessState === 'not_connected' || readinessState === 'expired_link') message = 'Your paired EEV desktop is not connected. Connect it to enable attendance.';
+  else if (readinessState === 'device_mismatch') message = 'A different paired desktop is connected. Connect this device to link it to your session.';
+  else if (handoff.status === 'launch_ready') message = 'Your paired desktop is ready to connect. Keep EEV Workforce open.';
+  else if (needsDeviceSelection) message = 'Choose one of your paired devices, then connect it.';
+  else if (handoff.status === 'unavailable') message = 'Desktop connection is unavailable. Portal sign-in remains available; attendance stays locked until the companion is ready.';
+  if (cooldownSeconds > 0) message = `The server is cooling down desktop reconnect requests. It will retry automatically in ${cooldownSeconds}s. Keep the portal and companion open.`;
   return <section className="desktop-handoff" aria-label="Desktop companion status">
     <div><strong>Desktop companion</strong><p role="status">{message}</p></div>
-    {handoff.status === 'not_paired' && canPair && !enrollment && <button type="button" disabled={creatingEnrollment || pairingRetryAt > handoffClock} onClick={async () => {
-      setPairingError(''); setPairingMessage(''); setCreatingEnrollment(true);
-      try {
-        const clientDeviceUuid = window.crypto.randomUUID();
-        const result = await createDesktopEnrollment(clientDeviceUuid);
-        const pairUrl = safeDesktopPairUrl(`eevworkforce://device/pair?pairing_code=${encodeURIComponent(result.pairing_code)}&client_device_uuid=${encodeURIComponent(clientDeviceUuid)}`);
-        const expiresAt = Date.parse(result.expires_at_utc);
-        if (!pairUrl || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw new Error('Invalid enrollment response.');
-        setEnrollment({ clientDeviceUuid, expiresAt, launchUrl: pairUrl });
-        const copied = await copyLink(pairUrl, 'Pairing link');
-        setPairingMessage(copied ? 'Pairing link copied. Paste it into EEV Desktop Companion and choose Connect.' : 'Pairing link is ready. Choose Copy pairing link below, then paste it into EEV Desktop Companion.');
-      } catch (failure) {
-        if (failure instanceof ApiError && failure.status === 429) {
-          const seconds = failure.retryAfterSeconds ?? 60;
-          setPairingRetryAt(Date.now() + seconds * 1000);
-          setPairingError(`Too many pairing requests. Try again in ${seconds} seconds. Your existing desktop pairing is unchanged.`);
-          return;
-        }
-        if (failure instanceof ApiError && failure.status === 409) {
-          try {
-            const devices = await ownDesktopDevices();
-            const active = devices.filter((device) => device.status === 'active');
-            if (active.length > 0) {
-              const preferred = active.find((device) => device.id === getLastDesktopDeviceId()) ?? active[0];
-              rememberLastDesktopDeviceId(preferred.id);
-              rememberDesktopPairedOnThisBrowser();
-              setDesktopPairedHere(true);
-              onRefresh(preferred.id);
-              setPairingMessage('Existing paired desktop found. Linking this signed-in portal session automatically…');
-              return;
-            }
-          } catch (recoveryError) {
-            setPairingError(recoveryError instanceof ApiError ? recoveryError.message : 'Could not reconnect the paired desktop. Check desktop availability and try again.');
-            return;
-          }
-        }
-          if (failure instanceof ApiError && failure.status === 426) {
-            const isLoopback = ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
-            setPairingError(isLoopback
-              ? 'Local pairing is blocked by the API TLS setting. Set APP_ENV=local and EEV_DESKTOP_ALLOW_LOOPBACK_HTTP=true in the API .env, then run php artisan config:clear and restart Laravel.'
-              : 'Desktop pairing requires a secure HTTPS portal connection. Open the portal using its https:// address.');
-          } else {
-            setPairingError(failure instanceof ApiError ? failure.message
-              : 'A secure pairing request could not be created. Check your connection and try again.');
-          }
-      } finally { setCreatingEnrollment(false); }
-    }}>{creatingEnrollment ? 'Preparing pairing…' : pairingRetryAt > handoffClock ? `Try again in ${Math.ceil((pairingRetryAt - handoffClock) / 1000)}s` : 'Pair this desktop'}</button>}
-    {enrollment && <div className="desktop-actions"><button type="button" onClick={() => void copyLink(enrollment.launchUrl, 'Pairing link')}>Copy pairing link again</button><small>The one-time pairing link expires shortly. No code is saved in browser storage.</small></div>}
-    {pairingMessage && <p role="status">{pairingMessage}</p>}
-    {pairingError && <p className="inline-error" role="alert">{pairingError}</p>}
-    {handoffError && <p className="inline-error" role="alert">{handoffError}</p>}
-    {(!desktopHeartbeatFresh || (handoff.status === 'not_paired' && !desktopPairedHere)) && desktopDownloadUrl && <a className="desktop-launch" href={desktopDownloadUrl} onClick={rememberDesktopInstallerRequested}>Download EEV Workforce desktop installer</a>}
-    {handoff.status === 'not_paired' && !desktopDownloadUrl && <small>The desktop installer has not been published to this portal yet.</small>}
-    {(availableDevices.length > 1 || handoff.status === 'device_selection_required') && <div className="desktop-actions">
+    {canPair && !connecting && <button type="button" className="primary-button" disabled={cooldownSeconds > 0 || (needsDeviceSelection && !deviceId) || handoff.status === 'checking'} onClick={() => onConnect(deviceId ? Number(deviceId) : undefined)}>{cooldownSeconds > 0 ? `Retry in ${cooldownSeconds}s` : handoff.status === 'checking' ? 'Checking…' : 'Connect EEV Desktop'}</button>}
+    {canPair && connecting && <button type="button" className="primary-button" disabled>Connecting…</button>}
+    {!canPair && <p className="status">Desktop pairing needs the manage-own-devices permission for this workspace.</p>}
+    {connectError && !connecting && <p className="inline-error" role="alert">{connectError}</p>}
+    {connectLaunchUrl && (connecting || connectStatus === 'failed') && <div className="desktop-actions"><button type="button" className="text-button" onClick={() => void copyLink(connectLaunchUrl, 'Desktop link')}>Link not opening? Copy it</button></div>}
+    {(availableDevices.length > 1 || needsDeviceSelection) && <div className="desktop-actions">
       <select aria-label="Paired desktop device" value={deviceId} onChange={(event) => setDeviceId(event.target.value)}>
         <option value="">Select device</option>{(availableDevices.length > 0 ? availableDevices : handoff.devices ?? []).map((device) => <option value={device.id} key={device.id}>{device.name}</option>)}
-      </select><button type="button" disabled={refreshing || !deviceId} onClick={() => onRefresh(Number(deviceId))}>Prepare handoff</button>
+      </select>
     </div>}
-    {launchUrl && <div className="desktop-actions"><a className="desktop-launch" href={launchUrl}>Open desktop companion</a><button type="button" onClick={() => void copyLink(launchUrl, 'Session link')}>Copy session link</button></div>}
+    {desktopDownloadUrl && <a className="desktop-launch" href={desktopDownloadUrl} onClick={rememberDesktopInstallerRequested}>Download EEV Workforce desktop installer</a>}
+    {handoff.status === 'not_paired' && !desktopDownloadUrl && <small>The desktop installer has not been published to this portal yet.</small>}
+    {handoffError && <p className="inline-error" role="alert">{handoffError}</p>}
     {copiedUrl && <p role="status">{copiedUrl}</p>}
-    {(handoff.status === 'unavailable' || handoffExpired || (!launchUrl && ['stale', 'not_connected', 'expired_link'].includes(readinessState ?? ''))) && <button type="button" className="text-button" disabled={refreshing || retryAt > handoffClock} onClick={() => onRefresh()}>{refreshing ? 'Reconnecting…' : retryAt > handoffClock ? `Retry in ${Math.ceil((retryAt - handoffClock) / 1000)}s` : 'Retry desktop connection'}</button>}
-    {handoff.status === 'launch_ready' && <small>If this device has no registered companion, nothing is claimed as connected; continue in the browser or contact IT.</small>}
   </section>;
 }
 
@@ -625,9 +529,9 @@ export function App() {
   const [logoutPending, setLogoutPending] = useState(false);
   const logoutLock = useRef(false);
   const [desktopHandoff, setDesktopHandoff] = useState<DesktopHandoff | null>(null);
+  const [desktopOnboardingDismissed, setDesktopOnboardingDismissed] = useState(false);
   const [desktopHandoffError, setDesktopHandoffError] = useState('');
   // Desktop auto-pair on login (Dec 2026): once per signed-in user.
-  const [autoPair, setAutoPair] = useState<{ status: 'idle' | 'pairing' | 'launched' | 'already-paired' | 'failed'; launchUrl?: string; message?: string }>({ status: 'idle' });
   const autoPairAttemptedForUserRef = useRef<number | null>(null);
   const [desktopHandoffRetryAt, setDesktopHandoffRetryAt] = useState(0);
   const desktopHandoffRetryAtRef = useRef(0);
@@ -721,12 +625,21 @@ export function App() {
     && readinessData.device_id !== preferredDesktopDeviceId;
   const desktopOnline = readinessData?.connected === true && !connectedToDifferentDevice;
   const desktopHeartbeatFresh = desktopOnline;
-  const restoredDesktopHandoff: DesktopHandoff = desktopDevicesQuery.isSuccess
+  // First-login desktop onboarding: Employee workspace only, after the
+  // sign-in / initial-setup / onboarding gates above have passed, and only
+  // while no desktop device is paired and the desktop is not connected.
+  // Skipping sets a per-browser flag; dismissing hides it for this session.
+  const showDesktopOnboarding = role === 'Employee' && onboardingAllowed
+    && desktopDevicesQuery.isSuccess && activeDesktopDevices.length === 0
+    && readinessData?.connected === false
+    && !desktopOnboardingDismissed && !isDesktopOnboardingSkipped();
+  const restoredDesktopHandoff: DesktopHandoff = useMemo(() => desktopDevicesQuery.isSuccess
     ? activeDesktopDevices.length === 0 ? { status: 'not_paired' } : {
       status: 'device_selection_required',
       devices: activeDesktopDevices.map((device) => ({ id: device.id, name: `${device.device_name} (Device ${device.id})` })),
     }
-    : { status: desktopDevicesQuery.isFetching ? 'checking' : 'unavailable' };
+    : { status: desktopDevicesQuery.isFetching ? 'checking' : 'unavailable' },
+  [desktopDevicesQuery.isSuccess, desktopDevicesQuery.isFetching, activeDesktopDevices]);
   useEffect(() => { saveTheme(theme); }, [theme]);
   useEffect(() => { saveColorMode(colorMode); }, [colorMode]);
   useEffect(() => {
@@ -764,12 +677,19 @@ export function App() {
     timer = window.setTimeout(() => { void sendPulse(); }, 30_000);
     return () => { active = false; window.clearTimeout(timer); };
   }, [user, role, onboardingAllowed]);
+  // One-click desktop connect (Dec 2026): the single shared flow for the
+  // dashboard "Connect EEV Desktop" button, the first-login wizard and the
+  // automatic auto-pair on login — auto-pair, open the deep link via
+  // window.location, poll desktop status until connected.
+  const desktopConnect = useDesktopConnect({
+    onConnected: () => { rememberDesktopPairedOnThisBrowser(); },
+  });
+  const desktopConnectConnect = desktopConnect.connect;
+  const desktopConnectOpenLaunchUrl = desktopConnect.openLaunchUrl;
   // Desktop auto-pair on login (Dec 2026): when the signed-in Employee has
-  // no paired desktop, create an enrollment server-side
-  // (POST /api/v1/desktop/enrollments/auto-pair, backed by
-  // DesktopDeviceService::createEnrollment) and auto-launch the
-  // eevworkforce:// deep link once per login. The manual “Pair this
-  // desktop” button in DesktopHandoffNotice stays as the fallback.
+  // no paired desktop, run the same one-click connect once per login.
+  // The dashboard “Connect EEV Desktop” button and the first-login wizard
+  // call the same desktopConnect flow.
   useEffect(() => {
     if (!user || user.initial_setup_required || role !== 'Employee') return;
     if (!workspace?.permissions.includes('desktop.devices.manage-own')) return;
@@ -777,36 +697,8 @@ export function App() {
     if (readinessData && readinessData.state !== 'not_registered') return;
     if (autoPairAttemptedForUserRef.current === user.id) return;
     autoPairAttemptedForUserRef.current = user.id;
-    let cancelled = false;
-    setAutoPair({ status: 'pairing' });
-    void api<{ data?: { launch_url?: string; expires_at_utc?: string } }>('/api/v1/desktop/enrollments/auto-pair', {
-      method: 'POST',
-      body: JSON.stringify({ platform: 'windows' }),
-    }).then((result) => {
-      if (cancelled) return;
-      const launchUrl = result.data?.launch_url;
-      if (typeof launchUrl !== 'string' || !launchUrl.startsWith('eevworkforce://device/pair?')) {
-        setAutoPair({ status: 'failed', message: 'Auto-pair did not return a desktop link. Use “Pair this desktop” below.' });
-        return;
-      }
-      const anchor = document.createElement('a');
-      anchor.href = launchUrl;
-      anchor.style.display = 'none';
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      setAutoPair({ status: 'launched', launchUrl });
-      void queryClient.invalidateQueries({ queryKey: ['desktop-devices'] });
-    }).catch((failure) => {
-      if (cancelled) return;
-      if (failure instanceof ApiError && failure.status === 409) {
-        setAutoPair({ status: 'already-paired', message: 'A desktop pairing already exists for this account.' });
-        return;
-      }
-      setAutoPair({ status: 'failed', message: failure instanceof ApiError ? failure.message : 'Auto-pair could not reach the server. Use “Pair this desktop” below.' });
-    });
-    return () => { cancelled = true; };
-  }, [user, role, workspace, desktopDevicesQuery.isSuccess, activeDesktopDevices.length, readinessData, queryClient]);
+    void desktopConnectConnect();
+  }, [user, role, workspace, desktopDevicesQuery.isSuccess, activeDesktopDevices.length, readinessData, desktopConnectConnect]);
   useEffect(() => {
     const expired = () => {
       const hadVerifiedSession = Boolean(queryClient.getQueryData(['me']));
@@ -893,6 +785,42 @@ export function App() {
     desktopHandoffRequestInFlightRef.current = true;
     refreshDesktopMutate(resolvedDeviceId);
   }, [activeDesktopDevices, refreshDesktopMutate, user, workspace?.id]);
+  // A connect clicked while the paired device had no fresh session link
+  // yet: open the link as soon as the handoff request returns it.
+  const connectPendingRef = useRef(false);
+  const handleDesktopConnect = useCallback((deviceId?: number) => {
+    if (desktopConnect.status === 'connecting' || desktopConnect.status === 'launched') return;
+    const handoff = desktopHandoff ?? restoredDesktopHandoff;
+    const url = safeDesktopLaunchUrl(handoff?.launch_url);
+    const expiry = Date.parse(handoff?.expires_at_utc ?? '');
+    const expired = handoff?.status === 'launch_ready' && (!Number.isFinite(expiry) || expiry <= Date.now());
+    if (url && !expired) {
+      desktopConnectOpenLaunchUrl(url);
+      return;
+    }
+    if (activeDesktopDevices.length > 0) {
+      // Paired device, no fresh session link yet: request one and open it
+      // when it arrives (see the pending effect below). Auto-pair would
+      // 409 here while a fresh device is paired.
+      connectPendingRef.current = true;
+      requestDesktopHandoff(deviceId);
+      return;
+    }
+    void desktopConnectConnect();
+    void queryClient.invalidateQueries({ queryKey: ['desktop-devices'] });
+  }, [desktopHandoff, restoredDesktopHandoff, activeDesktopDevices.length, desktopConnect.status, desktopConnectConnect, desktopConnectOpenLaunchUrl, requestDesktopHandoff, queryClient]);
+  useEffect(() => {
+    if (!connectPendingRef.current) return;
+    if (desktopHandoff?.status === 'unavailable') {
+      connectPendingRef.current = false;
+      return;
+    }
+    const url = safeDesktopLaunchUrl(desktopHandoff?.launch_url);
+    const expiry = Date.parse(desktopHandoff?.expires_at_utc ?? '');
+    if (!url || (desktopHandoff?.status === 'launch_ready' && (!Number.isFinite(expiry) || expiry <= Date.now()))) return;
+    connectPendingRef.current = false;
+    desktopConnectOpenLaunchUrl(url);
+  }, [desktopHandoff, desktopConnectOpenLaunchUrl]);
   useEffect(() => {
     if (!desktopHandoffRetryAt) return;
     const delay = desktopHandoffRetryAt - Date.now();
@@ -961,6 +889,7 @@ export function App() {
 
   async function completeAuthentication(response: AuthenticationResponse): Promise<void> {
     queryClient.clear(); setAuthNotice(''); setDesktopShutdownUrl(null); setSwitchError(''); setLogoutError(''); setDesktopHandoffError('');
+    setDesktopOnboardingDismissed(false);
     desktopHandoffRetryAtRef.current = 0;
     setDesktopHandoffRetryAt(0);
     autoHandoffKeyRef.current = null;
@@ -1088,6 +1017,7 @@ export function App() {
             : 'Unavailable';
 
   return <div className={`app-shell shell role-${role.toLowerCase().replace(' ', '-')} ${flatDark ? 'flat' : ''}`} style={style}>
+    {showDesktopOnboarding && <DesktopOnboardingWizard downloadUrl={desktopDownloadUrl} hasPairedDevice={activeDesktopDevices.length > 0} connected={desktopOnline} onRequestDownload={requestFirstDesktopInstallerDownload} onClose={() => setDesktopOnboardingDismissed(true)} onConnect={() => void desktopConnect.connect()} connectStatus={desktopConnect.status} connectError={desktopConnect.error} connectLaunchUrl={desktopConnect.launchUrl} />}
     <button className="mobile-menu" aria-label="Open navigation" aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>☰</button>
     <aside className={`sidebar g ${menuOpen ? 'open' : ''}`}>
       <div className="brand bn">
@@ -1256,14 +1186,7 @@ export function App() {
       </header>
       {(switchError || logoutError) && <p className="inline-error" role="alert">{switchError || logoutError}</p>}
       <main className="content-panel">
-        {autoPair.status !== 'idle' && autoPair.status !== 'already-paired' && (
-          <section className="desktop-handoff" aria-label="Desktop auto-pair status">
-            {autoPair.status === 'pairing' && <p role="status">Pairing EEV Workforce Desktop automatically…</p>}
-            {autoPair.status === 'launched' && autoPair.launchUrl && <><p role="status">Desktop pairing started automatically — EEV Workforce Desktop should open on its own. If it does not, use the link below.</p><div className="desktop-actions"><a className="desktop-launch" href={autoPair.launchUrl}>Open desktop companion</a></div></>}
-            {autoPair.status === 'failed' && <p className="inline-error" role="alert">{autoPair.message ?? 'Automatic desktop pairing failed. Use “Pair this desktop” below.'}</p>}
-          </section>
-        )}
-        <DesktopHandoffNotice handoff={desktopHandoff ?? restoredDesktopHandoff} availableDevices={activeDesktopDevices.map((device) => ({ id: device.id, name: `${device.device_name} (Device ${device.id})` }))} refreshing={refreshDesktop.isPending || desktopDevicesQuery.isFetching} onRefresh={requestDesktopHandoff} canPair={workspace!.permissions.includes('desktop.devices.manage-own')} desktopHeartbeatFresh={desktopHeartbeatFresh} readinessState={connectedToDifferentDevice ? 'device_mismatch' : readinessData?.state ?? (desktopReadinessQuery.isPending ? 'checking' : undefined)} handoffError={desktopHandoffError} retryAt={desktopHandoffRetryAt} />
+        <DesktopHandoffNotice handoff={desktopHandoff ?? restoredDesktopHandoff} availableDevices={activeDesktopDevices.map((device) => ({ id: device.id, name: `${device.device_name} (Device ${device.id})` }))} canPair={workspace!.permissions.includes('desktop.devices.manage-own')} desktopHeartbeatFresh={desktopHeartbeatFresh} readinessState={connectedToDifferentDevice ? 'device_mismatch' : readinessData?.state ?? (desktopReadinessQuery.isPending ? 'checking' : undefined)} handoffError={desktopHandoffError} retryAt={desktopHandoffRetryAt} connectStatus={desktopConnect.status} connectError={desktopConnect.error} connectLaunchUrl={desktopConnect.launchUrl} onConnect={handleDesktopConnect} />
         <Suspense fallback={<p role="status" className="status">Loading workspace page…</p>}>
           <div key={location.pathname} className="anim-page">
           <Routes><Route path="/onboarding" element={role === 'HR' || role === 'Admin'

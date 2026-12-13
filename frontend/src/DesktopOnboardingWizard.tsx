@@ -1,0 +1,218 @@
+// First-login desktop onboarding wizard.
+//
+// Shown to a signed-in Employee with no paired desktop device, before the
+// dashboard. Step 1 triggers the download through the same once-only helper
+// the sign-in flow uses (App.tsx `requestFirstDesktopInstallerDownload`),
+// passed in as `onRequestDownload`, so the installer can never be requested
+// twice from this browser. A browser page cannot silently install software:
+// the copy below says the download starts automatically and the user runs
+// the installer themselves.
+import { useEffect, useRef, useState } from 'react';
+import type { DesktopConnectStatus } from './desktopConnect';
+
+export const DESKTOP_ONBOARDING_SKIPPED_KEY = 'eev.desktop.onboarding.skipped.v1';
+export const DESKTOP_ONBOARDING_RELEASES_URL = 'https://github.com/yash2595/HRMS-EEV/releases/latest';
+
+export function isDesktopOnboardingSkipped(): boolean {
+  try {
+    return window.localStorage.getItem(DESKTOP_ONBOARDING_SKIPPED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function rememberDesktopOnboardingSkipped(): void {
+  try {
+    window.localStorage.setItem(DESKTOP_ONBOARDING_SKIPPED_KEY, '1');
+  } catch {
+    /* Skipping still closes the wizard when browser storage is unavailable. */
+  }
+}
+
+type DesktopOnboardingWizardProps = {
+  downloadUrl: string | null;
+  hasPairedDevice: boolean;
+  connected: boolean;
+  onRequestDownload: () => void;
+  onClose: () => void;
+  /**
+   * One-click connect (shared useDesktopConnect flow from App): auto-pair,
+   * open the deep link, poll until connected. When omitted the wizard only
+   * advances to the waiting step.
+   */
+  onConnect?: () => void;
+  /** Status of the shared connect flow; drives the waiting/connected steps. */
+  connectStatus?: DesktopConnectStatus;
+  /** Failure message from the shared connect flow, if any. */
+  connectError?: string;
+  /** Launch URL issued by the shared connect flow, for the copy fallback. */
+  connectLaunchUrl?: string | null;
+};
+
+type WizardStep = 1 | 2 | 3;
+
+const STEP_TITLES: Record<WizardStep, string> = {
+  1: 'Download EEV Tracker',
+  2: 'Install & sign in',
+  3: 'Waiting for connection',
+};
+
+export function DesktopOnboardingWizard({
+  downloadUrl,
+  hasPairedDevice,
+  connected,
+  onRequestDownload,
+  onClose,
+  onConnect,
+  connectStatus = 'idle',
+  connectError = '',
+  connectLaunchUrl = null,
+}: DesktopOnboardingWizardProps) {
+  const [step, setStep] = useState<WizardStep>(1);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const downloadRequestedRef = useRef(false);
+  // Step 3 follows the shared connect flow owned by App (useDesktopConnect
+  // polls GET /api/v1/desktop/status); this wizard never polls on its own,
+  // so there is exactly one connect flow, not two.
+  const desktopConnected = connectStatus === 'connected';
+
+  // Fire the existing once-only download exactly once for this mount. The
+  // helper itself is guarded by the `eev.desktop.installer.requested.v1`
+  // localStorage flag, so even a double effect invocation cannot double-fire.
+  // Never fire when a device is already paired or the desktop is connected.
+  useEffect(() => {
+    if (downloadRequestedRef.current || hasPairedDevice || connected) return;
+    downloadRequestedRef.current = true;
+    onRequestDownload();
+  }, [onRequestDownload, hasPairedDevice, connected]);
+
+  // Never render once a device is paired or the desktop is already connected.
+  if (hasPairedDevice || connected) return null;
+
+  const handleSkip = () => {
+    rememberDesktopOnboardingSkipped();
+    onClose();
+  };
+
+  const handleCopyLaunchUrl = async () => {
+    if (!connectLaunchUrl) return;
+    try {
+      await navigator.clipboard.writeText(connectLaunchUrl);
+      setCopiedLink(true);
+    } catch {
+      setCopiedLink(false);
+    }
+  };
+
+  return (
+    <div className="modal-backdrop" role="presentation">
+      <div className="desktop-onboarding-dialog" role="dialog" aria-modal="true" aria-labelledby="desktop-onboarding-heading">
+        <p className="desktop-onboarding-eyebrow">Set up EEV Tracker</p>
+        <h2 id="desktop-onboarding-heading">{desktopConnected ? 'Desktop connected' : STEP_TITLES[step]}</h2>
+        <p className="desktop-onboarding-step-count" aria-label={`Step ${desktopConnected ? 3 : step} of 3`}>
+          Step {desktopConnected ? 3 : step} of 3
+        </p>
+
+        {step === 1 && !desktopConnected && (
+          <div>
+            <p>
+              The EEV Tracker installer download has started automatically. Once it finishes,
+              run the installer yourself — a web page cannot install software on its own.
+            </p>
+            {downloadUrl ? (
+              <a className="primary-button desktop-onboarding-download" href={downloadUrl} download="EEV-Workforce-Setup.exe">
+                Download installer
+              </a>
+            ) : (
+              <p className="desktop-onboarding-fallback" role="note">
+                The installer download is not configured in this portal yet. Download{' '}
+                <strong>EEV-Workforce-Setup.exe</strong> from the latest release on the{' '}
+                <a href={DESKTOP_ONBOARDING_RELEASES_URL} target="_blank" rel="noopener noreferrer">
+                  HRMS-EEV GitHub releases page
+                </a>
+                , then continue below.
+              </p>
+            )}
+            {downloadUrl && <p><small>If the download did not start, use the button above — it downloads the same installer.</small></p>}
+            <div className="desktop-onboarding-actions">
+              <button className="primary-button" type="button" onClick={() => setStep(2)}>
+                I&apos;ve downloaded it — Next
+              </button>
+              <button className="text-button" type="button" onClick={handleSkip}>Skip for now</button>
+            </div>
+          </div>
+        )}
+
+        {step === 2 && !desktopConnected && (
+          <div>
+            <ol className="desktop-onboarding-steps">
+              <li>Run <strong>EEV-Workforce-Setup.exe</strong> from your Downloads folder.</li>
+              <li>Keep the default options and finish the installation.</li>
+              <li>Sign in to the EEV Workforce app with the same portal credentials you used here.</li>
+              <li>Keep the companion app open — it must stay running while you work.</li>
+            </ol>
+            <p className="desktop-onboarding-note" role="note">
+              Windows may show a SmartScreen warning because this build is not signed yet.
+              Click <strong>“More info”</strong>, then <strong>“Run anyway”</strong> to continue.
+            </p>
+            <div className="desktop-onboarding-actions">
+              <button className="text-button" type="button" onClick={() => setStep(1)}>Back</button>
+              <button className="primary-button" type="button" onClick={() => { onConnect?.(); setStep(3); }}>
+                Connect EEV Desktop
+              </button>
+              <button className="text-button" type="button" onClick={handleSkip}>Skip for now</button>
+            </div>
+          </div>
+        )}
+
+        {step === 3 && !desktopConnected && (
+          <div>
+            {connectStatus === 'failed' ? (
+              <>
+                <p className="inline-error" role="alert">
+                  {connectError || 'Desktop connection failed. Check your connection and try again.'}
+                </p>
+                <div className="desktop-onboarding-actions">
+                  <button className="primary-button" type="button" onClick={() => setStep(2)}>Try again</button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p role="status">
+                  {connectStatus === 'connecting' || connectStatus === 'launched'
+                    ? 'Connecting EEV Desktop… The companion should open on its own. Keep it open — this check repeats automatically.'
+                    : 'Waiting for EEV Tracker to connect… Sign in to the companion app if you have not already, then keep it open. This check repeats automatically.'}
+                </p>
+                {connectLaunchUrl && (
+                  <div className="desktop-onboarding-actions">
+                    <button className="text-button" type="button" onClick={() => void handleCopyLaunchUrl()}>
+                      Link not opening? Copy it
+                    </button>
+                    {copiedLink && <p role="status">Desktop link copied — paste it into the EEV Desktop Companion window and choose Connect.</p>}
+                  </div>
+                )}
+                <div className="desktop-onboarding-actions">
+                  <button className="text-button" type="button" onClick={() => setStep(2)}>Back</button>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {desktopConnected && (
+          <div>
+            <p role="status">
+              EEV Tracker is connected. Attendance, idle tracking and clock-in are now available
+              from this device.
+            </p>
+            <div className="desktop-onboarding-actions">
+              <button className="primary-button" type="button" onClick={onClose}>
+                Continue to dashboard
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
