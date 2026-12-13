@@ -10,11 +10,27 @@ export type PolicyItem = {
   media_type: 'pdf' | 'mp4'; original_filename?: string | null; size_bytes?: number;
   mandatory: boolean; accepted: boolean; read_completed: boolean; content_url: string;
 };
+export type OrientationGreeting = {
+  candidate_name: string;
+  audio_url: string | null;
+  audio_missing: boolean;
+  voice_configured: boolean;
+};
+
+export type OrientationVoiceConfig = {
+  configured: boolean;
+  provider: string | null;
+  voice_id: string | null;
+  model: string | null;
+};
+
 export type Orientation = {
   configured: boolean; content_version: string | null; duration_seconds: number | null; max_playback_rate: number;
   position_seconds: number; verified_position_seconds: number; completed_at_utc: string | null;
   content_url: string | null; player_provider?: 'private_file' | 'youtube'; playback_session_id?: string | null;
   next_event_sequence?: number;
+  greeting?: OrientationGreeting | null;
+  acknowledged_at_utc?: string | null;
 };
 export type CandidateSnapshot = {
   status: { stage: string; review_notes: string | null };
@@ -836,6 +852,7 @@ export async function loadCandidate(employeeId: number): Promise<CandidateSnapsh
     position_seconds: 0,
     verified_position_seconds: 0,
     completed_at_utc: null,
+    acknowledged_at_utc: null,
     content_url: null,
   };
   const [status, personal, addresses, classification, employment, educationRaw, documentsRaw, policiesRaw, orientation, contactsRaw] = await Promise.all([
@@ -893,6 +910,66 @@ export async function reviewOnboarding(employeeId: number, decision: string, not
   await api(`/api/v1/employees/${employeeId}/onboarding/review`, {
     method: 'POST', body: JSON.stringify({ decision, ...(notes.trim() ? { notes: notes.trim() } : {}) }),
   });
+}
+
+// Orientation greeting / acknowledgement / AI voice endpoints. The server
+// wraps payloads in `{ data: ... }`; accept a bare payload too so the UI
+// keeps working whichever shape the endpoint returns.
+function unwrapData<T>(payload: { data?: T } | T): T {
+  if (payload && typeof payload === 'object' && 'data' in payload && (payload as { data?: T }).data !== undefined) {
+    return (payload as { data: T }).data;
+  }
+  return payload as T;
+}
+
+export type OrientationAcknowledgeResult = {
+  acknowledged_at_utc: string;
+  notified: boolean;
+};
+
+export async function acknowledgeOrientation(): Promise<OrientationAcknowledgeResult> {
+  const payload = await api<{ data?: OrientationAcknowledgeResult } | OrientationAcknowledgeResult>(
+    '/api/v1/onboarding/orientation/acknowledge', { method: 'POST' },
+  );
+  return unwrapData<OrientationAcknowledgeResult>(payload);
+}
+
+export type GreetingAudioUploadResult = {
+  employee_id: number;
+  audio_url: string;
+  uploaded_at_utc: string;
+};
+
+export async function uploadGreetingAudio(employeeId: number, file: File): Promise<GreetingAudioUploadResult> {
+  const body = new FormData();
+  body.set('audio', file);
+  const payload = await api<{ data?: GreetingAudioUploadResult } | GreetingAudioUploadResult>(
+    `/api/v1/onboarding/orientation/employees/${employeeId}/greeting-audio`, { method: 'POST', body },
+  );
+  return unwrapData<GreetingAudioUploadResult>(payload);
+}
+
+export type OrientationVoiceConfigInput = {
+  provider: 'elevenlabs' | 'azure' | 'manual';
+  voice_id: string;
+  model?: string;
+  api_key?: string;
+};
+
+export async function saveOrientationVoiceConfig(input: OrientationVoiceConfigInput): Promise<OrientationVoiceConfig> {
+  const payload = await api<{ data?: OrientationVoiceConfig } | OrientationVoiceConfig>(
+    '/api/v1/onboarding/orientation/voice-config',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        provider: input.provider,
+        voice_id: input.voice_id,
+        ...(input.model?.trim() ? { model: input.model.trim() } : {}),
+        ...(input.api_key?.trim() ? { api_key: input.api_key.trim() } : {}),
+      }),
+    },
+  );
+  return unwrapData<OrientationVoiceConfig>(payload);
 }
 
 export function policyContentPath(contentUrl: string): string | null {

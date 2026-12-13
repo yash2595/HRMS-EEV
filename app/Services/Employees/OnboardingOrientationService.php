@@ -2,13 +2,16 @@
 
 namespace App\Services\Employees;
 
+use App\Jobs\PublishWorkflowNotification;
 use App\Models\Employee;
 use App\Models\User;
+use App\Services\Employees\NotificationPublisher;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator;
@@ -27,6 +30,7 @@ class OnboardingOrientationService
         private readonly WorkspaceContext $workspace,
         private readonly OrganizationAudit $audit,
         private readonly OrientationSegmentValidator $validator = new OrientationSegmentValidator(),
+        private readonly OrientationVoiceProviderFactory $voiceFactory = new OrientationVoiceProviderFactory(),
     ) {}
 
     public function show(User $actor): array
@@ -39,7 +43,8 @@ class OnboardingOrientationService
                 'configured' => false, 'content_version' => null, 'duration_seconds' => null,
                 'max_playback_rate' => (float) config('onboarding.orientation_max_playback_rate', 2.0),
                 'position_seconds' => 0, 'verified_position_seconds' => 0,
-                'completed_at_utc' => null, 'content_url' => null,
+                'completed_at_utc' => null, 'acknowledged_at_utc' => null, 'content_url' => null,
+                'greeting' => $this->greetingPayload($actor, $employee),
             ];
         }
         $config = $this->configuration();
@@ -73,6 +78,8 @@ class OnboardingOrientationService
             'coverage_pct' => $completionRow ? (float) $completionRow->coverage_pct : $eval['coverage_pct'],
             'remaining_ranges' => $eval['remaining_ranges'],
             'completed_at_utc' => $completionRow?->completed_at_utc ?? ($progress?->tracking_state === 'server_tracked' ? $progress->completed_at_utc : null),
+            'acknowledged_at_utc' => $completionRow?->acknowledged_at_utc ?? null,
+            'greeting' => $this->greetingPayload($actor, $employee),
             'captions' => [
                 ['lang' => 'en', 'label' => 'English', 'url' => route('api.v1.onboarding.orientation.captions', ['lang' => 'en'])],
                 ['lang' => 'hi', 'label' => 'Hindi', 'url' => route('api.v1.onboarding.orientation.captions', ['lang' => 'hi'])],
@@ -104,6 +111,650 @@ class OnboardingOrientationService
         }
 
         return $path;
+    }
+
+    // ------------------------------------------------------------------
+    // Orientation greeting (name audio) + acknowledgement.
+    //
+    // The greeting is spoken in the SAME AI voice/dubbing tool that produced
+    // the orientation video — never generic TTS. The name is fetched
+    // automatically from the signed-in candidate's own employee/user profile;
+    // nobody types names anywhere.
+    //
+    // Resolver order in greetingAudioUrl() (the ONE seam — a future voice
+    // provider plugs in via OrientationVoiceProviderFactory):
+    //   (1) cached clip for this employee (an uploaded override wins over a
+    //       generated clip), (2) normalized-name match across
+    //       candidate_name / candidate_names_json, (3) generate on demand
+    //       through the configured AI voice provider and cache the clip
+    //       server-side (private disk + orientation_greeting_audios row),
+    //       (4) null — the page shows the name card only (audio_missing).
+    // Generation runs synchronously inside show() ONLY when the candidate
+    // opens the page and no clip exists; the first play per name costs one
+    // provider round-trip, every later play is instant from cache.
+    // Generation failure never breaks the orientation page: it is logged and
+    // the resolver returns null.
+    // ------------------------------------------------------------------
+
+    /**
+     * The greeting text is fixed in exactly one place: only the candidate's
+     * name is dynamic, spoken in the same voice as the video.
+     */
+    private const GREETING_TEXT_TEMPLATE = 'Hi %s, welcome to the Employment Express onboarding.';
+
+    private function greetingText(string $candidateName): string
+    {
+        return sprintf(self::GREETING_TEXT_TEMPLATE, $candidateName);
+    }
+
+    /** @return array{candidate_name: string, audio_url: string|null, audio_missing: bool, voice_configured: bool} */
+    private function greetingPayload(User $actor, Employee $employee): array
+    {
+        $candidateName = $employee->user?->name ?? $actor->name;
+        $audioUrl = $this->greetingAudioUrl($actor);
+
+        return [
+            'candidate_name' => $candidateName,
+            'audio_url' => $audioUrl,
+            'audio_missing' => $audioUrl === null,
+            'voice_configured' => (bool) $this->voiceSettings()['configured'],
+        ];
+    }
+
+    public function greetingAudioUrl(User $actor): ?string
+    {
+        $employee = Employee::query()->where('user_id', $actor->id)->first();
+        if ($employee === null) {
+            return null;
+        }
+        $candidateName = $employee->user?->name ?? $actor->name;
+        if (! is_string($candidateName) || trim($candidateName) === '') {
+            return null;
+        }
+
+        if ($this->resolveCachedGreetingRow($employee, $candidateName) !== null) {
+            return route('api.v1.onboarding.orientation.greeting-audio');
+        }
+
+        $settings = $this->voiceSettings();
+        if (! $settings['configured']) {
+            return null;
+        }
+
+        try {
+            $generated = $this->generateAndCacheGreeting($employee, $candidateName, $settings);
+        } catch (\Throwable $exception) {
+            // Never break the orientation page for a voice failure.
+            Log::warning('Orientation greeting generation failed; showing the name card only.', [
+                'employee_id' => $employee->id,
+                'provider' => $settings['provider'],
+                'error' => $exception->getMessage(),
+            ]);
+
+            return null;
+        }
+
+        return $generated !== null ? route('api.v1.onboarding.orientation.greeting-audio') : null;
+    }
+
+    /**
+     * Cached-clip lookup: (1) exact employee_id match, (2) normalized-name
+     * match against candidate_name / candidate_names_json. An uploaded
+     * override always wins over a generated clip at the same step.
+     */
+    private function resolveCachedGreetingRow(Employee $employee, string $candidateName): ?object
+    {
+        if (! Schema::hasTable('orientation_greeting_audios')) {
+            return null;
+        }
+        $normalized = $this->normalizeCandidateName($candidateName);
+        if ($normalized === '') {
+            return null;
+        }
+        $rows = DB::table('orientation_greeting_audios')->orderByDesc('id')->get();
+
+        $best = null;
+        $bestScore = -1;
+        foreach ($rows as $row) {
+            $score = 0;
+            if ($row->employee_id !== null && (int) $row->employee_id === (int) $employee->id) {
+                $score = 100;
+            } elseif ($this->normalizeCandidateName((string) $row->candidate_name) === $normalized) {
+                $score = 50;
+            } else {
+                $names = json_decode((string) ($row->candidate_names_json ?? ''), true);
+                if (is_array($names)) {
+                    foreach ($names as $name) {
+                        if (is_string($name) && $this->normalizeCandidateName($name) === $normalized) {
+                            $score = 40;
+                            break;
+                        }
+                    }
+                }
+            }
+            if ($score === 0) {
+                continue;
+            }
+            if ($row->source === 'upload') {
+                $score += 10;
+            }
+            if ($score > $bestScore) {
+                $best = $row;
+                $bestScore = $score;
+            }
+        }
+
+        return $best;
+    }
+
+    /**
+     * @param  array{provider?: string|null, voice_id?: string|null, model?: string|null, api_key?: string|null, configured?: bool}  $settings
+     */
+    private function generateAndCacheGreeting(Employee $employee, string $candidateName, array $settings): ?object
+    {
+        $provider = $this->voiceFactory->make($settings);
+        $audio = $provider->generateSpeech($this->greetingText($candidateName), $settings);
+        if (! is_string($audio) || strlen($audio) < 16 || ! $this->looksLikeMp3($audio)) {
+            Log::warning('Orientation voice provider returned invalid audio; not caching.', [
+                'employee_id' => $employee->id,
+                'provider' => $settings['provider'],
+            ]);
+
+            return null;
+        }
+
+        $disk = Storage::disk('private');
+        $key = 'orientation/greetings/'.str_replace('-', '', (string) Str::uuid()).'.mp3';
+        if ($disk->put($key, $audio, ['visibility' => 'private']) === false) {
+            throw new ServiceUnavailableHttpException(null, 'Greeting audio storage is unavailable.');
+        }
+        $sha256 = hash('sha256', $audio);
+
+        try {
+            $row = DB::transaction(function () use ($employee, $candidateName, $key, $sha256): object {
+                // Re-check: another request may have cached a clip for this
+                // name while generation was in flight.
+                $existing = $this->resolveCachedGreetingRow($employee, $candidateName);
+                if ($existing !== null) {
+                    return (object) ['storage_key' => $existing->storage_key, 'id' => $existing->id];
+                }
+                $now = CarbonImmutable::now('UTC');
+                $id = DB::table('orientation_greeting_audios')->insertGetId([
+                    'employee_id' => $employee->id,
+                    'candidate_name' => $candidateName,
+                    'candidate_names_json' => null,
+                    'source' => 'generated',
+                    'storage_key' => $key,
+                    'sha256' => $sha256,
+                    'mime' => 'audio/mpeg',
+                    'uploaded_by_user_id' => null,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+
+                return (object) ['storage_key' => $key, 'id' => $id];
+            }, 3);
+        } catch (\Throwable $exception) {
+            try {
+                $disk->delete($key);
+            } catch (\Throwable) {
+            }
+            throw $exception;
+        }
+
+        if ($row->storage_key !== $key) {
+            // Lost the race: keep the existing clip, drop the orphan file.
+            try {
+                $disk->delete($key);
+            } catch (\Throwable) {
+            }
+        }
+
+        return $row;
+    }
+
+    private function normalizeCandidateName(string $name): string
+    {
+        $collapsed = preg_replace('/\s+/u', ' ', trim($name));
+
+        return mb_strtolower($collapsed ?? trim($name));
+    }
+
+    private function looksLikeMp3(string $bytes): bool
+    {
+        return strlen($bytes) >= 3
+            && (str_starts_with($bytes, 'ID3')
+                || (strlen($bytes) >= 2 && $bytes[0] === "\xFF" && $bytes[1] === "\xFB"));
+    }
+
+    /**
+     * Stored voice configuration (system_settings `orientation.voice.*`,
+     * PolicySettings pattern: JSON `{"value": <scalar>}`).
+     * The API key resolves from env `ORIENTATION_VOICE_API_KEY` first; the
+     * stored setting is a rehearsal/demo fallback only — production should
+     * move the key to env. The key is never returned in any response and
+     * never written to any log or audit row.
+     *
+     * @return array{provider: string|null, voice_id: string|null, model: string|null, api_key: string|null, configured: bool}
+     */
+    public function voiceSettings(): array
+    {
+        $provider = $this->storedVoiceValue('provider');
+        $voiceId = $this->storedVoiceValue('voice_id');
+        $model = $this->storedVoiceValue('model');
+        $apiKey = $this->voiceApiKey();
+        // Generation is possible only with the implemented ElevenLabs provider.
+        $configured = $provider === 'elevenlabs' && $voiceId !== null && $apiKey !== null;
+
+        return ['provider' => $provider, 'voice_id' => $voiceId, 'model' => $model, 'api_key' => $apiKey, 'configured' => $configured];
+    }
+
+    /** @return array{configured: bool, provider: string|null, voice_id: string|null, model: string|null} */
+    public function voicePublicConfig(): array
+    {
+        $settings = $this->voiceSettings();
+
+        return [
+            'configured' => (bool) $settings['configured'],
+            'provider' => $settings['provider'],
+            'voice_id' => $settings['voice_id'],
+            'model' => $settings['model'],
+        ];
+    }
+
+    private function voiceApiKey(): ?string
+    {
+        $env = env('ORIENTATION_VOICE_API_KEY');
+        if (is_string($env) && trim($env) !== '') {
+            return trim($env);
+        }
+
+        return $this->storedVoiceValue('api_key');
+    }
+
+    private function storedVoiceValue(string $suffix): ?string
+    {
+        if (! Schema::hasTable('system_settings')) {
+            return null;
+        }
+        $raw = DB::table('system_settings')->where('setting_key', 'orientation.voice.'.$suffix)->value('setting_value');
+        $decoded = is_string($raw) ? json_decode($raw, true) : null;
+        if (! is_array($decoded) || ! is_string($decoded['value'] ?? null) || trim((string) $decoded['value']) === '') {
+            return null;
+        }
+
+        return trim((string) $decoded['value']);
+    }
+
+    private function storeVoiceValue(string $suffix, ?string $value, User $actor, CarbonImmutable $now): void
+    {
+        if (! Schema::hasTable('system_settings')) {
+            throw new ServiceUnavailableHttpException(null, 'Voice configuration storage is unavailable.');
+        }
+        $key = 'orientation.voice.'.$suffix;
+        $row = DB::table('system_settings')->where('setting_key', $key)->lockForUpdate()->first();
+        if ($value === null) {
+            if ($row !== null) {
+                DB::table('system_settings')->where('id', $row->id)->delete();
+            }
+
+            return;
+        }
+        $values = ['category' => 'orientation', 'setting_value' => json_encode(['value' => $value], JSON_THROW_ON_ERROR),
+            'external_secret_reference' => null, 'description' => 'Orientation greeting voice: '.$suffix,
+            'updated_by_user_id' => $actor->getKey(), 'updated_at' => $now];
+        if ($row === null) {
+            DB::table('system_settings')->insert($values + ['setting_key' => $key, 'created_at' => $now]);
+        } else {
+            DB::table('system_settings')->where('id', $row->id)->update($values);
+        }
+    }
+
+    /** @param array<string, mixed> $input */
+    public function updateVoiceConfig(User $actor, array $input): array
+    {
+        $this->assertOrientationManager($actor);
+        $data = Validator::make($input, [
+            'provider' => ['required', 'string', Rule::in(['elevenlabs', 'azure', 'manual'])],
+            'voice_id' => ['required_unless:provider,manual', 'nullable', 'string', 'max:190'],
+            'model' => ['sometimes', 'nullable', 'string', 'max:190'],
+            'api_key' => ['sometimes', 'nullable', 'string', 'max:500'],
+        ])->validate();
+
+        // When the key lives in env it always wins and a key sent here is
+        // ignored (never stored) — production should keep the key in env.
+        $envKeySet = is_string(env('ORIENTATION_VOICE_API_KEY')) && trim((string) env('ORIENTATION_VOICE_API_KEY')) !== '';
+
+        return DB::transaction(function () use ($actor, $data, $envKeySet): array {
+            $user = User::query()->whereKey($actor->id)->lockForUpdate()->firstOrFail();
+            $this->assertOrientationManager($user);
+            $now = CarbonImmutable::now('UTC');
+            $this->storeVoiceValue('provider', (string) $data['provider'], $user, $now);
+            if (array_key_exists('voice_id', $data) && $data['voice_id'] !== null) {
+                $this->storeVoiceValue('voice_id', trim((string) $data['voice_id']), $user, $now);
+            }
+            if (array_key_exists('model', $data)) {
+                $this->storeVoiceValue('model', $data['model'] === null ? null : trim((string) $data['model']), $user, $now);
+            }
+            $apiKeyStored = false;
+            if (! $envKeySet && array_key_exists('api_key', $data) && is_string($data['api_key']) && trim($data['api_key']) !== '') {
+                $this->storeVoiceValue('api_key', trim($data['api_key']), $user, $now);
+                $apiKeyStored = true;
+            }
+            // Audit records only that a key was supplied / is env-managed —
+            // never the key value itself.
+            $this->audit->record($user, 'onboarding.orientation_voice_configured', 'system_setting', null, null, [
+                'provider' => (string) $data['provider'],
+                'voice_id' => $data['voice_id'] ?? null,
+                'model' => $data['model'] ?? null,
+                'api_key_source' => $envKeySet ? 'env' : ($apiKeyStored ? 'stored' : 'unchanged'),
+            ]);
+
+            return $this->voicePublicConfig();
+        }, 3);
+    }
+
+    /**
+     * Manual override only: HR/Admin uploads a name clip recorded in the
+     * presenter's own voice for one candidate (optionally covering a batch
+     * of names via `candidate_names`). The normal flow is automatic
+     * generation — this endpoint never is. candidate_name is always taken
+     * from the employee profile, never from the request.
+     *
+     * @param  mixed  $candidateNames  comma-separated string or JSON array of extra names this clip covers
+     */
+    public function uploadGreetingAudio(User $actor, int $employeeId, ?UploadedFile $file, mixed $candidateNames = null): array
+    {
+        $this->assertOrientationManager($actor);
+        $employee = Employee::query()->findOrFail($employeeId);
+        $candidateName = $employee->user?->name ?? '';
+        if (trim($candidateName) === '') {
+            throw ValidationException::withMessages(['employee' => 'The employee has no profile name to greet.']);
+        }
+        if ($file === null || ! $file->isValid()) {
+            throw ValidationException::withMessages(['audio' => 'Upload a valid MP3 or WAV greeting audio file.']);
+        }
+        Validator::make(['audio' => $file], ['audio' => ['required', 'file', 'max:2048']])->validate();
+        $ext = strtolower(pathinfo($file->getClientOriginalName(), PATHINFO_EXTENSION));
+        if (! in_array($ext, ['mp3', 'wav'], true)) {
+            throw ValidationException::withMessages(['audio' => 'Greeting audio must be an MP3 or WAV file.']);
+        }
+        $tmpPath = $file->getRealPath();
+        if ($tmpPath === false || ! $this->hasExpectedAudioHeader($tmpPath, $ext)) {
+            throw ValidationException::withMessages(['audio' => 'Upload a genuine MP3 or WAV audio file.']);
+        }
+        $names = $this->parseCandidateNames($candidateNames);
+        $mime = $ext === 'wav' ? 'audio/wav' : 'audio/mpeg';
+
+        $disk = Storage::disk('private');
+        $key = 'orientation/greetings/'.str_replace('-', '', (string) Str::uuid()).'.'.$ext;
+        $stored = $disk->putFileAs(dirname($key), $file, basename($key), ['visibility' => 'private']) === $key;
+        if (! $stored) {
+            throw new ServiceUnavailableHttpException(null, 'Greeting audio storage is unavailable.');
+        }
+        $path = $disk->path($key);
+        $sha256 = hash_file('sha256', $path);
+        if (! is_string($sha256) || strlen($sha256) !== 64) {
+            $disk->delete($key);
+            throw new ServiceUnavailableHttpException(null, 'Greeting audio checksum failed.');
+        }
+
+        try {
+            return DB::transaction(function () use ($actor, $employee, $candidateName, $names, $mime, $key, $sha256, $disk): array {
+                $user = User::query()->whereKey($actor->id)->lockForUpdate()->firstOrFail();
+                $this->assertOrientationManager($user);
+                $now = CarbonImmutable::now('UTC');
+                // Re-upload replaces the previous row for this employee/name
+                // (including a previously generated clip for the same name).
+                $oldKeys = [];
+                $normalizedName = $this->normalizeCandidateName($candidateName);
+                foreach (DB::table('orientation_greeting_audios')->get() as $row) {
+                    $matchesEmployee = $row->employee_id !== null && (int) $row->employee_id === (int) $employee->id;
+                    $matchesName = $this->normalizeCandidateName((string) $row->candidate_name) === $normalizedName
+                        || $this->namesJsonContains((string) ($row->candidate_names_json ?? ''), $normalizedName);
+                    if ($matchesEmployee || $matchesName) {
+                        $oldKeys[] = $row->storage_key;
+                        DB::table('orientation_greeting_audios')->where('id', $row->id)->delete();
+                    }
+                }
+                DB::table('orientation_greeting_audios')->insert([
+                    'employee_id' => $employee->id,
+                    'candidate_name' => $candidateName,
+                    'candidate_names_json' => $names === [] ? null : json_encode($names),
+                    'source' => 'upload',
+                    'storage_key' => $key,
+                    'sha256' => $sha256,
+                    'mime' => $mime,
+                    'uploaded_by_user_id' => $user->id,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+                $this->audit->record($user, 'onboarding.orientation_greeting_uploaded', 'employee', (int) $employee->id, null, [
+                    'candidate_name' => $candidateName, 'names_count' => count($names), 'mime' => $mime,
+                ]);
+                DB::afterCommit(function () use ($disk, $oldKeys): void {
+                    foreach ($oldKeys as $oldKey) {
+                        try {
+                            $disk->delete($oldKey);
+                        } catch (\Throwable) {
+                        }
+                    }
+                });
+
+                return [
+                    'employee_id' => (int) $employee->id,
+                    'candidate_name' => $candidateName,
+                    'audio_url' => route('api.v1.onboarding.orientation.greeting-audio'),
+                    'uploaded_at_utc' => $now->toIso8601String(),
+                ];
+            }, 3);
+        } catch (\Throwable $exception) {
+            try {
+                $disk->delete($key);
+            } catch (\Throwable) {
+            }
+            throw $exception;
+        }
+    }
+
+    /** @return array<int, string> */
+    private function parseCandidateNames(mixed $input): array
+    {
+        if ($input === null || $input === '') {
+            return [];
+        }
+        if (is_array($input)) {
+            $raw = $input;
+        } elseif (is_string($input)) {
+            $trimmed = trim($input);
+            if (str_starts_with($trimmed, '[')) {
+                $decoded = json_decode($trimmed, true);
+                $raw = is_array($decoded) ? $decoded : [$trimmed];
+            } else {
+                $raw = explode(',', $trimmed);
+            }
+        } else {
+            return [];
+        }
+        $names = [];
+        foreach ($raw as $name) {
+            if (! is_string($name)) {
+                continue;
+            }
+            $name = trim($name);
+            if ($name !== '' && mb_strlen($name) <= 190) {
+                $names[] = $name;
+            }
+        }
+
+        return array_values(array_unique(array_slice($names, 0, 50)));
+    }
+
+    private function namesJsonContains(string $json, string $normalizedName): bool
+    {
+        $names = json_decode($json, true);
+        if (! is_array($names)) {
+            return false;
+        }
+        foreach ($names as $name) {
+            if (is_string($name) && $this->normalizeCandidateName($name) === $normalizedName) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function hasExpectedAudioHeader(string $path, string $ext): bool
+    {
+        $handle = @fopen($path, 'rb');
+        if ($handle === false) {
+            return false;
+        }
+        try {
+            $header = fread($handle, 12);
+        } finally {
+            fclose($handle);
+        }
+        if (! is_string($header)) {
+            return false;
+        }
+        if ($ext === 'wav') {
+            return strlen($header) >= 12 && substr($header, 0, 4) === 'RIFF' && substr($header, 8, 4) === 'WAVE';
+        }
+
+        return strlen($header) >= 3 && (str_starts_with($header, 'ID3')
+            || (strlen($header) >= 2 && $header[0] === "\xFF" && $header[1] === "\xFB"));
+    }
+
+    /**
+     * Greeting audio for streaming. Cached clips only — generation happens
+     * in show() (greetingAudioUrl), never here. Same Gate/sequence checks
+     * as content().
+     *
+     * @return array{path: string, mime: string}
+     */
+    public function greetingAudioContent(User $actor): array
+    {
+        $employee = Employee::query()->where('user_id', $actor->id)->firstOrFail();
+        Gate::forUser($actor)->authorize('viewProfile', $employee);
+        $this->assertSequenceReady($employee);
+        $candidateName = $employee->user?->name ?? $actor->name;
+        $row = $this->resolveCachedGreetingRow($employee, (string) $candidateName);
+        if ($row === null) {
+            throw new NotFoundHttpException('No greeting audio is available for this candidate.');
+        }
+        $disk = Storage::disk('private');
+        if (! $disk->exists($row->storage_key)) {
+            throw new NotFoundHttpException('No greeting audio is available for this candidate.');
+        }
+        $path = $disk->path($row->storage_key);
+        if (! is_string($row->sha256) || ! hash_equals($row->sha256, hash_file('sha256', $path))) {
+            throw new ServiceUnavailableHttpException(null, 'Greeting audio integrity verification failed.');
+        }
+
+        return ['path' => $path, 'mime' => $row->mime];
+    }
+
+    /**
+     * Acknowledgement. The gate is the existing server-determined completion
+     * record for the employee + current content version: completion requires
+     * coverage >= the configured threshold (default 98.0%, config
+     * onboarding.orientation_completion_coverage_pct) AND the end tail
+     * covered (last N seconds, default 30) AND the wall-clock floor met
+     * (total wall seconds >= floor(duration / max_playback_rate * 0.95)).
+     * That is stricter than "95% + ended" and is NOT lowered here.
+     * Idempotent: a second call returns 200 with the same timestamp and
+     * sends no duplicate notification.
+     *
+     * @param array<string, mixed> $input
+     */
+    public function acknowledge(User $actor, array $input): array
+    {
+        if (array_diff(array_keys($input), ['confirmed']) !== []) {
+            throw ValidationException::withMessages(['orientation' => 'Provide only the acknowledgement confirmation.']);
+        }
+        if (array_key_exists('confirmed', $input) && $input['confirmed'] !== true) {
+            throw ValidationException::withMessages(['confirmed' => 'Acknowledgement must be confirmed.']);
+        }
+        $employee = Employee::query()->where('user_id', $actor->id)->firstOrFail();
+        Gate::forUser($actor)->authorize('viewProfile', $employee);
+        $this->assertSequenceReady($employee);
+        $config = $this->configuration();
+
+        return DB::transaction(function () use ($actor, $employee, $config): array {
+            $user = User::query()->whereKey($actor->id)->lockForUpdate()->firstOrFail();
+            $record = DB::table('orientation_completion_records')
+                ->where('employee_id', $employee->id)
+                ->where('content_version', $config['version'])
+                ->lockForUpdate()
+                ->first();
+            if ($record === null) {
+                throw ValidationException::withMessages(['orientation' => 'Complete the orientation video before acknowledging it.']);
+            }
+            if ($record->acknowledged_at_utc !== null) {
+                return [
+                    // Second-precision ISO string: identical to the first
+                    // call's value (the DB stores timestamps at second
+                    // precision, so microseconds would make the two differ).
+                    'acknowledged_at_utc' => CarbonImmutable::parse((string) $record->acknowledged_at_utc, 'UTC')->toIso8601String(),
+                    'notified' => false,
+                    'already_acknowledged' => true,
+                ];
+            }
+
+            // Second precision, so the stored value round-trips exactly.
+            $now = CarbonImmutable::parse(CarbonImmutable::now('UTC')->toDateTimeString(), 'UTC');
+            DB::table('orientation_completion_records')->where('id', $record->id)->update([
+                'acknowledged_at_utc' => $now,
+                'acknowledged_by_user_id' => $user->id,
+            ]);
+            $this->audit->record($user, 'onboarding.orientation_acknowledged', 'employee', (int) $employee->id, null, [
+                'content_version' => $config['version'],
+            ]);
+
+            $candidateName = $employee->user?->name ?? $user->name;
+            // Resolve recipients BEFORE building the return array: the
+            // afterCommit dispatch runs after this closure returns, so a
+            // flag set inside that callback would always read false here.
+            $hrIds = app(NotificationPublisher::class)->hrRecipients('employees.onboarding.review');
+            $notified = $hrIds !== [];
+            if ($hrIds === []) {
+                Log::warning('Orientation acknowledgement had no HR recipient to notify.', [
+                    'event_key' => 'onboarding.orientation_acknowledged',
+                    'employee_id' => $employee->id,
+                ]);
+            }
+            DB::afterCommit(function () use ($employee, $record, $config, $candidateName, $hrIds): void {
+                try {
+                    foreach ($hrIds as $hrId) {
+                        PublishWorkflowNotification::dispatch(
+                            $hrId,
+                            'onboarding.orientation_acknowledged',
+                            'orientation',
+                            'orientation_completion_record',
+                            (int) $record->id,
+                            'Orientation acknowledged',
+                            $candidateName.' acknowledged the orientation video ('.$config['version'].').',
+                            'orientation-ack-'.$employee->id.'-'.$config['version'],
+                            'employees.onboarding.review',
+                        );
+                    }
+                } catch (\Throwable $exception) {
+                    Log::warning('Orientation acknowledgement notification could not be queued after commit.', [
+                        'event_key' => 'onboarding.orientation_acknowledged',
+                        'reference_id' => (int) $record->id,
+                        'error' => $exception->getMessage(),
+                    ]);
+                }
+            });
+
+            return [
+                'acknowledged_at_utc' => $now->toIso8601String(),
+                'notified' => $notified,
+                'already_acknowledged' => false,
+            ];
+        }, 3);
     }
 
     /** @param array<string, mixed> $input */
@@ -303,6 +954,7 @@ class OnboardingOrientationService
                     : route('api.v1.onboarding.orientation.manage.content', ['config' => $item->id]),
             ])->all(),
             'fallback' => $activeFallback,
+            'voice' => $this->voicePublicConfig(),
         ];
     }
 

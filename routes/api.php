@@ -343,6 +343,14 @@ Route::prefix('v1')
         Route::get('/onboarding/orientation/manage/{config}/content', [OnboardingOrientationController::class, 'manageContent'])
             ->whereNumber('config')->middleware('throttle:20,1,api.v1.onboarding.orientation.manage.content')->name('api.v1.onboarding.orientation.manage.content');
         Route::get('/onboarding/orientation', [OnboardingOrientationController::class, 'show'])->name('api.v1.onboarding.orientation.show');
+        Route::post('/onboarding/orientation/voice-config', [OnboardingOrientationController::class, 'updateVoiceConfig'])
+            ->middleware('throttle:10,1,api.v1.onboarding.orientation.voice-config')->name('api.v1.onboarding.orientation.voice-config');
+        Route::post('/onboarding/orientation/employees/{employee}/greeting-audio', [OnboardingOrientationController::class, 'uploadGreetingAudio'])
+            ->whereNumber('employee')->middleware('throttle:10,1,api.v1.onboarding.orientation.greeting-audio.upload')->name('api.v1.onboarding.orientation.greeting-audio.upload');
+        Route::get('/onboarding/orientation/greeting-audio', [OnboardingOrientationController::class, 'greetingAudio'])
+            ->middleware('throttle:20,1,api.v1.onboarding.orientation.greeting-audio')->name('api.v1.onboarding.orientation.greeting-audio');
+        Route::post('/onboarding/orientation/acknowledge', [OnboardingOrientationController::class, 'acknowledge'])
+            ->middleware('throttle:10,1,api.v1.onboarding.orientation.acknowledge')->name('api.v1.onboarding.orientation.acknowledge');
         Route::get('/onboarding/orientation/content', [OnboardingOrientationController::class, 'content'])
             ->middleware('throttle:10,1,api.v1.onboarding.orientation.content')->name('api.v1.onboarding.orientation.content');
         Route::post('/onboarding/orientation/progress', [OnboardingOrientationController::class, 'progress'])

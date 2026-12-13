@@ -72,6 +72,33 @@ class NotificationPublisher
         return $inAppInserted === 1 || $emailInserted === 1;
     }
 
+    /**
+     * Active HR users holding the given permission, ordered deterministically.
+     * Same eligibility shape as the leave-review HR fallback: an active,
+     * verified account with an active, unarchived employee record that can
+     * complete authentication.
+     *
+     * @return array<int, int> user ids
+     */
+    public function hrRecipients(string $permission): array
+    {
+        $users = User::query()->where('account_status', 'active')->whereNotNull('email_verified_at')
+            ->where('must_change_password', false)
+            ->whereHas('employee', fn ($query) => $query->where('status', 'active')->whereNull('archived_at')->whereNull('employment_ended_at'))
+            ->whereHas('roles', fn ($roles) => $roles->where('name', 'HR')->whereHas('permissions',
+                fn ($permissions) => $permissions->where('name', $permission)))
+            ->orderBy('id')->get();
+
+        $ids = [];
+        foreach ($users as $user) {
+            if ($user->canCompleteAuthentication()) {
+                $ids[] = (int) $user->getKey();
+            }
+        }
+
+        return $ids;
+    }
+
     public function assignedReviewer(int $employeeId, string $permission): ?int
     {
         $at = now('UTC');

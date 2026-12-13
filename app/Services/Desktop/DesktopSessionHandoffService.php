@@ -897,30 +897,41 @@ class DesktopSessionHandoffService
             return false;
         }
 
+        // Liveness is read from the app's own system_access_sessions row, whose
+        // updated_at is refreshed by the portal's session-pulse (~every 60s
+        // while the portal is open). Do NOT read the Laravel `sessions` table
+        // here: with SESSION_DRIVER=file (Render, since 2026-12-13 12:26 IST)
+        // that table is never written, so its last_activity froze at
+        // 06:56:16 UTC and every handoff consume failed with
+        // browser_session_inactive even while the portal was open and pulsing.
         $lifetimeSeconds = max(60, (int) config('session.lifetime', 120) * 60);
         $nowSeconds = $now->getTimestamp();
         $minimumActivity = $nowSeconds - $lifetimeSeconds;
         $maximumActivity = $nowSeconds + max(0, (int) config('desktop.maximum_future_skew_seconds', 30));
 
         try {
-            $connectionName = config('session.connection') ?: config('database.default');
-            $rows = DB::connection($connectionName)
-                ->table((string) config('session.table', 'sessions'))
-                ->where('user_id', $userId)
-                ->where('last_activity', '>=', $minimumActivity)
-                ->where('last_activity', '<=', $maximumActivity)
-                ->get(['id']);
+            $row = DB::table('system_access_sessions')
+                ->join('employees', 'employees.id', '=', 'system_access_sessions.employee_id')
+                ->where('employees.user_id', $userId)
+                ->where('system_access_sessions.session_fingerprint', $fingerprint)
+                ->where('system_access_sessions.status', 'active')
+                ->whereNull('system_access_sessions.logged_out_at_utc')
+                ->first(['system_access_sessions.updated_at']);
         } catch (\Throwable) {
             return false;
         }
 
-        foreach ($rows as $row) {
-            if (hash_equals($fingerprint, hash('sha256', (string) $row->id))) {
-                return true;
-            }
+        if ($row === null || $row->updated_at === null) {
+            return false;
         }
 
-        return false;
+        try {
+            $activitySeconds = CarbonImmutable::parse($row->updated_at, 'UTC')->getTimestamp();
+        } catch (\Throwable) {
+            return false;
+        }
+
+        return $activitySeconds >= $minimumActivity && $activitySeconds <= $maximumActivity;
     }
 
     private function withinMaximumSessionDuration(mixed $loggedInAt, CarbonImmutable $now): bool

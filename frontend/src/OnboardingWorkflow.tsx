@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, api } from './api';
 import { InvitationActivationCode } from './InvitationActivationCode';
+import { OrientationAcknowledgement } from './OrientationAcknowledgement';
+import { OrientationGreeting } from './OrientationGreeting';
 import { OrientationVideoPlayer } from './OrientationVideoPlayer';
 import { PolicyPdfReader } from './PolicyPdfReader';
 import { activationCodeSuccessNotice, activeProvisioningRows, buildEmployeeProvisioningPayload, changeProvisioningDepartment, changeProvisioningOffice, employeeEmploymentTypeOptions, provisioningDesignations, provisioningTeams } from './employeeProvisioning';
@@ -190,6 +192,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [videoError, setVideoError] = useState('');
   const [videoFinalizing, setVideoFinalizing] = useState(false);
+  const [greetingDone, setGreetingDone] = useState(false);
   const [videoPlaying, setVideoPlaying] = useState(false);
   const [watchedSeconds, setWatchedSeconds] = useState(snapshot.orientation.verified_position_seconds ?? 0);
   const videoCurrentTime = useRef(snapshot.orientation.position_seconds ?? 0);
@@ -245,6 +248,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
       setYtPlaying(false);
       setVideoPlaying(false);
       setVideoFinalizing(false);
+      setGreetingDone(false);
       return;
     }
     setWatchedSeconds((prev) => Math.max(prev, serverVerified));
@@ -681,6 +685,16 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
       const duration = snapshot.orientation.duration_seconds ?? 0;
       const displayedWatched = duration > 0 ? Math.min(duration, Math.max(watchedSeconds, snapshot.orientation.verified_position_seconds ?? 0)) : Math.max(watchedSeconds, snapshot.orientation.verified_position_seconds ?? 0);
       const watchedPercent = duration > 0 ? Math.min(100, Math.round((displayedWatched / duration) * 100)) : 0;
+      // Personal greeting pre-roll: the name and clip come from the single
+      // orientation response (server-resolved from the signed-in candidate's
+      // profile). While it plays, the video is prepared in parallel — the
+      // private-file blob fetch runs on section entry and the YouTube iframe
+      // below mounts hidden — so the video starts instantly when it ends.
+      const greeting = snapshot.orientation.greeting ?? null;
+      const candidateName = greeting?.candidate_name?.trim()
+        || String(snapshot.personal.full_name ?? '').trim()
+        || 'Candidate';
+      const showGreeting = Boolean(snapshot.orientation.configured && !snapshot.orientation.completed_at_utc && !greetingDone);
       return <Panel title="Step 3 · HR Policy Video">
       <p className="status">Watch the full HR policy walkthrough video from start to finish. Completed playback unlocks the next step.</p>
       {!snapshot.orientation.configured ? <p className="form-error" role="status">Orientation video is not configured yet. HR or Admin must upload a video on Policies before you can proceed.</p> : <>
@@ -711,11 +725,19 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
             </div>
           )}
         </div>
+        {showGreeting && <OrientationGreeting
+          candidateName={candidateName}
+          audioUrl={greeting?.audio_url ?? null}
+          audioMissing={greeting?.audio_missing ?? false}
+          onDone={() => setGreetingDone(true)}
+        />}
         {snapshot.orientation.completed_at_utc ? <>
           <p className="success-notice">Orientation video completed at {formatTimestamp(snapshot.orientation.completed_at_utc)}. All onboarding details are now unlocked.</p>
+          <OrientationAcknowledgement initialAcknowledgedAt={snapshot.orientation.acknowledged_at_utc ?? null} />
           <button type="button" className="primary-button" onClick={() => setSection(3)}>Continue to Profile &amp; Onboarding Details</button>
         </> : snapshot.orientation.player_provider === 'youtube' && youtubeEmbedSrc ? <>
           <p className="status">Playback pauses if you switch tabs or apps. YouTube controls its logo and links; HR must use a private video upload to keep playback entirely in this app.</p>
+          <div aria-hidden={showGreeting} style={showGreeting ? { height: 0, overflow: 'hidden', visibility: 'hidden' } : undefined}>
           <iframe id="onboarding-youtube-player" ref={youtubeRef} title="HR Orientation Video" src={youtubeEmbedSrc} allow="autoplay; encrypted-media" style={{ width: '100%', height: 420, border: 0, borderRadius: 12 }}
             onLoad={() => {
               try {
@@ -725,8 +747,11 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
                 // Ignore cross-origin frame timing errors.
               }
             }} />
+          </div>
         </> : <>
-          {!videoUrl ? <button type="button" className="primary-button" disabled={busy} onClick={() => void loadOrientationVideo(snapshot.orientation)}>Load orientation video</button> : <OrientationVideoPlayer
+          {showGreeting
+            ? <p role="status" className="status">Preparing your orientation video…</p>
+            : !videoUrl ? <button type="button" className="primary-button" disabled={busy} onClick={() => void loadOrientationVideo(snapshot.orientation)}>Load orientation video</button> : <OrientationVideoPlayer
             videoUrl={videoUrl}
             durationSeconds={snapshot.orientation.duration_seconds ?? 0}
             maxPlaybackRate={snapshot.orientation.max_playback_rate || 1.5}

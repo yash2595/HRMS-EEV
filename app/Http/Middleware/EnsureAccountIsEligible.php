@@ -153,6 +153,7 @@ class EnsureAccountIsEligible
             'api.v1.onboarding.policies.index', 'api.v1.onboarding.policies.content', 'api.v1.onboarding.policies.read', 'api.v1.onboarding.policies.accept',
             'api.v1.onboarding.orientation.show', 'api.v1.onboarding.orientation.content', 'api.v1.onboarding.orientation.progress',
             'api.v1.onboarding.orientation.sessions', 'api.v1.onboarding.orientation.heartbeat', 'api.v1.onboarding.orientation.captions',
+            'api.v1.onboarding.orientation.greeting-audio', 'api.v1.onboarding.orientation.acknowledge',
             'api.v1.onboarding.payroll-bank-details.show', 'api.v1.onboarding.payroll-bank-details.save',
             'api.v1.me', 'api.v1.onboarding.show', 'api.v1.onboarding.password.update', 'api.v1.onboarding.profile', 'api.v1.onboarding.submit',
             'api.v1.me.workspaces', 'api.v1.me.workspace.active', 'api.v1.me.workspace.switch',

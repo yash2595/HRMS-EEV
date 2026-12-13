@@ -961,6 +961,10 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             'session_fingerprint' => hash('sha256', $webSessionId),
             'status' => 'active',
             'logged_in_at_utc' => $freshNow->subMinutes(5)->format('Y-m-d H:i:s.u'),
+            // Browser-session liveness is read from updated_at (refreshed by
+            // session-pulse while the portal is open), so seed it fresh.
+            'created_at' => $freshNow->format('Y-m-d H:i:s.u'),
+            'updated_at' => $freshNow->format('Y-m-d H:i:s.u'),
         ]);
         DB::table('sessions')->insertOrIgnore([
             'id' => $webSessionId,

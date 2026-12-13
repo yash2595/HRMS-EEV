@@ -6,6 +6,7 @@ import { AdminAttendancePanel } from './AdminAttendancePanel';
 import { EevLogo } from './BrandLogo';
 import { ApiError, api, apiBlob, mySessions, revokeDesktopDevice, revokeMyApiToken, revokeMyWebSession } from './api';
 import { CandidateReviewSummary } from './OnboardingWorkflow';
+import { OrientationVoiceSetup } from './OrientationVoiceSetup';
 import { loadReviewDetails } from './onboarding';
 import { DesktopPresencePanel } from './DesktopPresencePanel';
 import { useLiveUpdates } from './liveUpdates';
@@ -3238,7 +3239,7 @@ function OnboardingContentManager({ showPolicyDocuments = true }: { showPolicyDo
   });
   const videosQuery = useQuery({
     queryKey: ['onboarding-orientation-manage'],
-    queryFn: () => api<{ data?: { videos?: Row[]; fallback?: Row | null } }>('/api/v1/onboarding/orientation/manage'),
+    queryFn: () => api<{ data?: { videos?: Row[]; fallback?: Row | null; voice?: { configured?: boolean; provider?: string | null; voice_id?: string | null; model?: string | null } } }>('/api/v1/onboarding/orientation/manage'),
   });
 
   const [policyForm, setPolicyForm] = useState({ title: '', policy_type: 'employee_handbook', version: 'v1', mandatory: true, publishNow: true });
@@ -3466,6 +3467,21 @@ function OnboardingContentManager({ showPolicyDocuments = true }: { showPolicyDo
   const activeVideos = videos.filter((video) => video.status !== 'retired');
   const retiredVideos = videos.filter((video) => video.status === 'retired');
   const fallbackVideo = videosQuery.data?.data?.fallback ?? null;
+  const orientationVoice = videosQuery.data?.data?.voice ?? null;
+
+  // Reuses the shared active-employee directory (same query key as the admin
+  // idle controls) for the one manual greeting-override upload. No new
+  // picker was built for it.
+  const greetingEmployeesQuery = useQuery({
+    queryKey: ['shared', 'employees-active'],
+    queryFn: () => api<PagePayload>('/api/v1/employee-directory?status=active&per_page=100'),
+  });
+  const greetingEmployees = rows(greetingEmployeesQuery.data?.data)
+    .map((employee) => ({
+      id: Number(employee.id),
+      name: String(employee.full_name ?? employee.name ?? employee.employee_number ?? employee.id),
+    }))
+    .filter((employee) => Number.isInteger(employee.id) && employee.id > 0);
 
   return <>
     {showPolicyDocuments && <section className="glass-card employee-data-card">
@@ -3557,6 +3573,8 @@ function OnboardingContentManager({ showPolicyDocuments = true }: { showPolicyDo
         <label>Maximum playback speed<select value={videoForm.max_playback_rate} onChange={(e) => setVideoForm({ ...videoForm, max_playback_rate: e.target.value })}><option value="1">1.0x (Standard real-time)</option><option value="1.5">1.5x</option><option value="2">2.0x</option></select></label>
         <button className="primary-button" disabled={uploadVideo.isPending || youtubeDurationPending || !videoForm.duration_seconds || (videoForm.provider === 'private_file' && !videoFile)}>{uploadVideo.isPending ? 'Uploading orientation video…' : 'Upload & publish orientation video'}</button>
       </form>
+      <p className="status">Keep the YouTube video Unlisted — the link must not be public.</p>
+      <p className="status">This lock works inside the portal only — anyone opening the YouTube link directly can skip ahead.</p>
       {videoMessage && <p role={uploadVideo.isError || saveVideoEdit.isError ? 'alert' : 'status'} className={`status ${uploadVideo.isError || saveVideoEdit.isError ? 'error' : ''}`}>{videoMessage}</p>}
       <h3>Active orientation video</h3>
       {videosQuery.isPending && <p role="status">Loading orientation videos…</p>}
@@ -3612,6 +3630,16 @@ function OnboardingContentManager({ showPolicyDocuments = true }: { showPolicyDo
       {previewVideoUrl && <div className="role-preview"><video controls src={previewVideoUrl} style={{ width: '100%', maxWidth: 640, borderRadius: 12 }} /></div>}
       {previewYoutubeUrl && <div className="role-preview"><iframe title="Orientation preview" src={previewYoutubeUrl} style={{ width: '100%', maxWidth: 640, height: 360, border: 0, borderRadius: 12 }} /></div>}
     </section>
+    <OrientationVoiceSetup
+      voice={orientationVoice ? {
+        configured: Boolean(orientationVoice.configured),
+        provider: orientationVoice.provider ?? null,
+        voice_id: orientationVoice.voice_id ?? null,
+        model: orientationVoice.model ?? null,
+      } : null}
+      employees={greetingEmployees}
+      onSaved={() => void client.invalidateQueries({ queryKey: ['onboarding-orientation-manage'] })}
+    />
   </>;
 }
 

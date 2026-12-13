@@ -58,6 +58,51 @@ class OnboardingOrientationController extends Controller
         ])->header('Cache-Control', 'no-store');
     }
 
+    public function updateVoiceConfig(Request $request, OnboardingOrientationService $service): JsonResponse
+    {
+        if (array_diff(array_keys($request->all()), ['provider', 'voice_id', 'model', 'api_key', '_token']) !== []) {
+            throw ValidationException::withMessages(['orientation' => 'Provide only the voice provider, voice id, model and API key.']);
+        }
+
+        return response()->json([
+            'data' => $service->updateVoiceConfig(
+                $request->user(),
+                $request->only(['provider', 'voice_id', 'model', 'api_key']),
+            ),
+        ])->header('Cache-Control', 'no-store');
+    }
+
+    public function uploadGreetingAudio(Request $request, int $employee, OnboardingOrientationService $service): JsonResponse
+    {
+        if (array_diff(array_keys($request->all()), ['audio', 'candidate_names', '_token']) !== []) {
+            throw ValidationException::withMessages(['orientation' => 'Provide only the greeting audio file and optional batch names.']);
+        }
+
+        return response()->json([
+            'data' => $service->uploadGreetingAudio(
+                $request->user(),
+                $employee,
+                $request->file('audio'),
+                $request->input('candidate_names'),
+            ),
+        ], 201)->header('Cache-Control', 'no-store');
+    }
+
+    public function greetingAudio(Request $request, OnboardingOrientationService $service)
+    {
+        $content = $service->greetingAudioContent($request->user());
+
+        return $this->streamVideo($request, $content['path'], $content['mime'], 'orientation-greeting', 'private, no-store');
+    }
+
+    public function acknowledge(Request $request, OnboardingOrientationService $service): JsonResponse
+    {
+        $result = $service->acknowledge($request->user(), $request->all());
+
+        return response()->json(['data' => $result], $result['already_acknowledged'] ? 200 : 201)
+            ->header('Cache-Control', 'no-store');
+    }
+
     public function manageContent(Request $request, int $config, OnboardingOrientationService $service)
     {
         return $this->streamVideo($request, $service->manageContent($request->user(), $config));
@@ -68,7 +113,7 @@ class OnboardingOrientationController extends Controller
         return $this->streamVideo($request, $service->content($request->user()));
     }
 
-    private function streamVideo(Request $request, string $path)
+    private function streamVideo(Request $request, string $path, ?string $mime = null, string $filename = 'employee-orientation', string $cacheControl = 'private, no-store, max-age=0')
     {
         $size = @filesize($path);
         $stream = @fopen($path, 'rb');
@@ -79,7 +124,7 @@ class OnboardingOrientationController extends Controller
             throw new ServiceUnavailableHttpException(null, 'Orientation content storage is unavailable.');
         }
 
-        $mime = mime_content_type($path) ?: (str_ends_with(strtolower($path), '.webm') ? 'video/webm' : 'video/mp4');
+        $mime = $mime ?? (mime_content_type($path) ?: (str_ends_with(strtolower($path), '.webm') ? 'video/webm' : 'video/mp4'));
         $range = $request->header('Range');
         $start = 0;
         $end = $size - 1;
@@ -100,8 +145,8 @@ class OnboardingOrientationController extends Controller
             'Content-Type' => $mime,
             'Content-Length' => (string) $length,
             'Accept-Ranges' => 'bytes',
-            'Content-Disposition' => 'inline; filename="employee-orientation"',
-            'Cache-Control' => 'private, no-store, max-age=0',
+            'Content-Disposition' => 'inline; filename="'.$filename.'"',
+            'Cache-Control' => $cacheControl,
             'X-Content-Type-Options' => 'nosniff',
             'Content-Security-Policy' => "default-src 'none'; sandbox",
         ];
