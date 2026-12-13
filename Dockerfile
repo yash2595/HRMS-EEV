@@ -18,11 +18,11 @@ FROM php:8.3-apache-bookworm AS application
 
 # Render mounts Docker secret files for group 1000; Apache reads them as www-data.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libonig-dev libxml2-dev libpng-dev libjpeg-dev unzip \
+    && apt-get install -y --no-install-recommends libonig-dev libxml2-dev libpng-dev libjpeg-dev libzip-dev unzip \
     && (getent group 1000 >/dev/null || groupadd --gid 1000 render-secrets) \
     && usermod --append --groups 1000 www-data \
     && docker-php-ext-configure gd --with-jpeg \
-    && docker-php-ext-install -j"$(nproc)" bcmath gd mbstring opcache pdo_mysql xml \
+    && docker-php-ext-install -j"$(nproc)" bcmath gd mbstring opcache pdo_mysql xml zip \
     && a2enmod rewrite headers setenvif deflate \
     && mkdir -p /usr/local/share/eev \
     && printf 'Listen __PORT__\n' > /usr/local/share/eev/ports.conf.template \
