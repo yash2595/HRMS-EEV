@@ -38,6 +38,7 @@ class AttendanceLocationVerifier
         string $workTimezone,
         CarbonImmutable $nowUtc,
         bool $enforceSessionStartPolicy = true,
+        bool $isClockOut = false,
     ): array {
         $nowUtc = $nowUtc->utc();
         $attendanceExemptions = (array) config('auth.location.attendance_exemption_sources', []);
@@ -52,6 +53,36 @@ class AttendanceLocationVerifier
         // clock-ins after hours were still geofenced, which blocked a
         // Sunday 21:07 clock-in 546 m from the office. Inside the shift
         // the per-mode rules below stay in force.
+        // Clock-out NEVER requires a location: the user who clocked in must
+        // always be able to clock out (Yash's rule). Location at clock-out
+        // is evidence, not a gate — a session that started after hours and
+        // crosses midnight into the next day's pre-shift window used to
+        // demand a fresh GPS fix and block the logout for 45s+
+        // (2026-12-14 00:21 IST). A location the client does send is still
+        // validated and recorded below.
+        if ($isClockOut && $location === null) {
+            $effectiveOfficeId = null;
+            if ($workMode === 'office') {
+                try {
+                    $effectiveOfficeId = (int) $this->officeGeofences->effectiveOffice($employee, $nowUtc)->getKey();
+                } catch (\Throwable) {
+                    $effectiveOfficeId = $employee->office_id === null ? null : (int) $employee->office_id;
+                }
+            }
+
+            return [
+                'latitude' => null,
+                'longitude' => null,
+                'accuracy_meters' => null,
+                'captured_at_utc' => $nowUtc,
+                'verification_status' => 'not_provided',
+                'approved_work_location_id' => null,
+                'policy_location_status' => 'OUTSIDE',
+                'official_duty_id' => null,
+                'office_id' => $effectiveOfficeId,
+            ];
+        }
+
         if ($workMode !== 'remote' && $this->isOutsideShift($employee, $nowUtc)) {
             // After hours no location is needed, but an office-mode session
             // still belongs to the employee's effective office: the

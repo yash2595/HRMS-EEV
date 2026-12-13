@@ -211,6 +211,27 @@ class AfterHoursLocationTest extends TestCase
         $this->assertSame('not_provided', $result['verification_status']);
     }
 
+    public function test_clock_out_never_requires_location_even_pre_shift_or_inside_hours(): void
+    {
+        // Yash, 2026-12-14 00:21 IST: an after-hours session crossing
+        // midnight hit the next day's pre-shift window at logout, the
+        // server demanded a fresh GPS fix, and clock-out blocked for 45s.
+        // Clock-out must never require location — pre-shift, inside hours,
+        // any mode. (Monday 2026-12-14 00:21 IST = 2026-12-13T18:51:00Z;
+        // Wednesday 2026-12-02 13:30 IST = inside office hours.)
+        foreach (['2026-12-13T18:51:00Z', '2026-12-02T08:00:00Z'] as $instant) {
+            $result = app(AttendanceLocationVerifier::class)->validate(
+                $this->employee, 'office', 1, null, 'Asia/Kolkata',
+                CarbonImmutable::parse($instant),
+                enforceSessionStartPolicy: false,
+                isClockOut: true,
+            );
+
+            $this->assertSame('not_provided', $result['verification_status']);
+            $this->assertNull($result['latitude']);
+        }
+    }
+
     public function test_inside_hours_remote_clock_in_still_requires_location(): void
     {
         // Wednesday 2026-12-02 13:30 IST = inside office hours, no WFH.
