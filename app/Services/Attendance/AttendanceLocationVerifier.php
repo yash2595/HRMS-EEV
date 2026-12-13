@@ -52,7 +52,7 @@ class AttendanceLocationVerifier
         // clock-ins after hours were still geofenced, which blocked a
         // Sunday 21:07 clock-in 546 m from the office. Inside the shift
         // the per-mode rules below stay in force.
-        if ($workMode !== 'remote' && $this->isOutsideOfficeHours($nowUtc, $employee)) {
+        if ($workMode !== 'remote' && $this->isOutsideShift($employee, $nowUtc)) {
             return [
                 'latitude' => null,
                 'longitude' => null,
@@ -84,7 +84,7 @@ class AttendanceLocationVerifier
             // the login gate) decides. Outside it, remote/overtime work from
             // anywhere needs no location, approved WFH or not. Inside office
             // hours the location requirement below stays in force.
-            $offHours = $this->isOutsideOfficeHours($nowUtc, $employee);
+            $offHours = $this->isOutsideShift($employee, $nowUtc);
 
             if ($location === null && ! $wfhExempt && ! $offHours) {
                 throw ValidationException::withMessages(['location' => 'A fresh location is required for this work session.']);
@@ -234,26 +234,66 @@ class AttendanceLocationVerifier
     }
 
     /**
-     * True when the server time is outside the admin-specified office-hours
-     * window (OfficeHoursSetting, the same source of truth as the login
-     * gate). Weekends are always outside office hours, and so is any day
-     * the Admin marked as a holiday. When no office-hours setting is
-     * stored, returns false so the previous location requirement stays in
-     * force instead of silently opening a new exemption.
+     * True when the server time is outside the employee's shift — the
+     * condition under which NO location is required for any work mode.
+     *
+     * This mirrors the login gate (LoginLocationDecisionService) exactly,
+     * because the two gates must never disagree: if login does not need a
+     * location, clock-in must not either.
+     *
+     * 1. An Admin holiday (global, or the employee's effective office)
+     *    means no shift today — whatever window is configured. (Checked
+     *    first: the policy context resolver's own holiday query misses
+     *    global holidays stored with scope_office_id 0.)
+     * 2. When the Admin office-hours window (system_settings `office.hours`)
+     *    is stored, it is the authority — weekends are outside by
+     *    definition. This is the rehearsal server's state.
+     * 3. When NO Admin window is stored — this is the LIVE portal's state;
+     *    `office.hours` was never configured there, so the previous code's
+     *    fail-closed `false` blocked every after-hours office clock-in —
+     *    fall back to the employee's shift schedule, the same context the
+     *    policy engine evaluates: weekends are outside; only POST_SHIFT,
+     *    non-working days, and working days with no shift bounds (the
+     *    policy engine allows those as NO_SHIFT_ASSIGNED, pending review)
+     *    are exempt. PRE_SHIFT / IN_SHIFT still need a location so the
+     *    policy engine can tell inside from outside — an early arrival at
+     *    the office must be allowed, not denied as REQUEST_WFH.
+     *    When the shift context cannot be resolved at all, fail closed.
      */
-    private function isOutsideOfficeHours(CarbonImmutable $nowUtc, ?Employee $employee = null): bool
+    private function isOutsideShift(Employee $employee, CarbonImmutable $nowUtc): bool
     {
         $officeHours = app(OfficeHoursSetting::class)->get();
-        if ($officeHours === null) {
-            return false;
-        }
+        $timezone = $officeHours['timezone'] ?? (string) config('app.business_timezone', 'Asia/Kolkata');
 
-        if (! app(OfficeHoursSetting::class)->isInsideOfficeHours($nowUtc, $officeHours)) {
+        if ($this->isAdminHoliday($nowUtc, $timezone, $employee)) {
             return true;
         }
 
-        // Inside the time window — but an Admin holiday still means no shift.
-        return $employee !== null && $this->isAdminHoliday($nowUtc, $officeHours['timezone'], $employee);
+        if ($officeHours !== null) {
+            return ! app(OfficeHoursSetting::class)->isInsideOfficeHours($nowUtc, $officeHours);
+        }
+
+        if ($nowUtc->setTimezone($timezone)->isWeekend()) {
+            return true;
+        }
+
+        try {
+            $input = app(AttendancePolicyContextResolver::class)->forLogin($employee, $nowUtc, 'OUTSIDE');
+        } catch (\Throwable) {
+            return false;
+        }
+
+        if (($input['working_day_info']['is_working_day'] ?? true) === false) {
+            return true;
+        }
+
+        $start = $input['shift_instance']['start_at_utc'] ?? null;
+        $end = $input['shift_instance']['end_at_utc'] ?? null;
+        if ($start === null && $end === null) {
+            return true;
+        }
+
+        return is_string($end) && $nowUtc->greaterThanOrEqualTo(CarbonImmutable::parse($end)->utc());
     }
 
     private function isAdminHoliday(CarbonImmutable $nowUtc, string $timezone, Employee $employee): bool

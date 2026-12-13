@@ -305,4 +305,42 @@ class AfterHoursLocationTest extends TestCase
             $this->assertArrayHasKey('location', $exception->errors());
         }
     }
+
+    public function test_office_mode_sunday_clock_in_requires_no_location_when_office_hours_unset(): void
+    {
+        // LIVE BUG (2026-12-13): the live portal never had office.hours
+        // configured, so the previous fail-closed check returned false and
+        // the Sunday 21:07 office clock-in was geofenced 546 m from the
+        // office even though the fix was deployed. With no Admin window
+        // stored, the shift-schedule fallback must still exempt weekends.
+        DB::table('system_settings')->where('setting_key', 'office.hours')->delete();
+        $sundayNight = CarbonImmutable::parse('2026-12-13T15:30:00Z');
+
+        $result = app(AttendanceLocationVerifier::class)->validate(
+            $this->employee, 'office', 1, null, 'Asia/Kolkata', $sundayNight,
+            enforceSessionStartPolicy: false,
+        );
+
+        $this->assertSame('not_provided', $result['verification_status']);
+        $this->assertSame('OUTSIDE', $result['policy_location_status']);
+    }
+
+    public function test_inside_hours_clock_in_still_requires_location_when_office_hours_unset(): void
+    {
+        // With no Admin window stored and no resolvable shift context in
+        // this fixture, the fallback must fail CLOSED: a weekday inside
+        // office hours still requires a location.
+        DB::table('system_settings')->where('setting_key', 'office.hours')->delete();
+        $insideHours = CarbonImmutable::parse('2026-12-02T08:00:00Z');
+
+        try {
+            app(AttendanceLocationVerifier::class)->validate(
+                $this->employee, 'office', 1, null, 'Asia/Kolkata', $insideHours,
+                enforceSessionStartPolicy: false,
+            );
+            $this->fail('Inside office hours an office-mode clock-in without location must be rejected even when office.hours is unset.');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('location', $exception->errors());
+        }
+    }
 }
