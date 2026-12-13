@@ -486,6 +486,16 @@ export function DesktopHandoffNotice({ handoff, availableDevices, canPair, deskt
   if (!handoff) return null;
 
   const connecting = connectStatus === 'connecting' || connectStatus === 'launched';
+  // The copy fallback must hand over the CURRENT session link, not the
+  // link from the first connect attempt: every fresh handoff invalidates
+  // the previous one server-side, so a stale copied link always fails
+  // with "invalid, expired or already used" (Dec 2026 incident — the
+  // portal kept issuing fresh handoffs while the copy button kept
+  // serving the first one, and the companion rejected every paste).
+  const handoffLaunchUrl = handoff?.status === 'launch_ready' ? safeDesktopLaunchUrl(handoff.launch_url) : null;
+  const handoffExpiry = Date.parse(handoff?.expires_at_utc ?? '');
+  const handoffLinkFresh = handoffLaunchUrl !== null && (!Number.isFinite(handoffExpiry) || handoffExpiry > Date.now());
+  const copyLaunchUrl = (handoffLinkFresh ? handoffLaunchUrl : null) ?? connectLaunchUrl;
   const needsDeviceSelection = handoff.status === 'device_selection_required';
   const cooldownSeconds = retryAt > handoffClock ? Math.ceil((retryAt - handoffClock) / 1000) : 0;
   let message = 'Desktop status could not be confirmed. Portal sign-in remains available; attendance stays locked until the companion is ready.';
@@ -505,7 +515,7 @@ export function DesktopHandoffNotice({ handoff, availableDevices, canPair, deskt
     {canPair && connecting && <button type="button" className="primary-button" disabled>Connecting…</button>}
     {!canPair && <p className="status">Desktop pairing needs the manage-own-devices permission for this workspace.</p>}
     {connectError && !connecting && <p className="inline-error" role="alert">{connectError}</p>}
-    {connectLaunchUrl && (connecting || connectStatus === 'failed') && <div className="desktop-actions"><button type="button" className="text-button" onClick={() => void copyLink(connectLaunchUrl, 'Desktop link')}>Link not opening? Copy it</button></div>}
+    {copyLaunchUrl && (connecting || connectStatus === 'failed') && <div className="desktop-actions"><button type="button" className="text-button" onClick={() => void copyLink(copyLaunchUrl, 'Desktop link')}>Link not opening? Copy it</button></div>}
     {!allowConnectWithoutDevice && (availableDevices.length > 1 || needsDeviceSelection) && <div className="desktop-actions">
       <select aria-label="Paired desktop device" value={deviceId} onChange={(event) => setDeviceId(event.target.value)}>
         <option value="">Select device</option>{(availableDevices.length > 0 ? availableDevices : handoff.devices ?? []).map((device) => <option value={device.id} key={device.id}>{device.name}</option>)}

@@ -101,6 +101,37 @@ describe('DesktopHandoffNotice one-click connect', () => {
     await waitFor(() => expect(screen.getByText(/Copy this link into EEV Desktop Companion/i)).toBeTruthy());
   });
 
+  it('copy fallback copies the CURRENT session link, not the first attempt (stale links are rejected)', async () => {
+    const freshCode = 'b'.repeat(64);
+    const staleCode = 'c'.repeat(64);
+    const freshUrl = `eevworkforce://session/start?handoff=${freshCode}`;
+    const staleUrl = `eevworkforce://session/start?handoff=${staleCode}`;
+    render(
+      <DesktopHandoffNotice
+        handoff={{
+          status: 'launch_ready',
+          launch_url: freshUrl,
+          expires_at_utc: new Date(Date.now() + 10 * 60_000).toISOString(),
+        }}
+        availableDevices={[{ id: 25, name: 'EEV Workforce Windows Desktop (Device 25)' }]}
+        canPair
+        desktopHeartbeatFresh={false}
+        readinessState="not_connected"
+        connectStatus="launched"
+        connectError=""
+        connectLaunchUrl={staleUrl}
+        onConnect={() => undefined}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Link not opening\? Copy it/i }));
+    await waitFor(() => expect(screen.getByText(/Copy this link into EEV Desktop Companion/i)).toBeTruthy());
+    // The pasted link must be the fresh one: every re-issue invalidates
+    // the previous code server-side, so the stale first link always fails.
+    expect(document.body.textContent).toContain(freshUrl);
+    expect(document.body.textContent).not.toContain(staleUrl);
+  });
+
   it('shows the server message and does not navigate when auto-pair 409s', async () => {
     installFetchMock({
       autoPair: () => jsonResponse({ message: 'This account or computer already has an active or pending EEV pairing.' }, 409),
