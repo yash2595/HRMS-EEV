@@ -402,10 +402,17 @@ class DesktopDeviceService
                     ->where('event_type', 'attendance_checkin')
                     ->where('verification_status', 'verified')
                     ->exists();
+            // Outside the shift (after hours, weekend, Admin holiday) no
+            // location may be demanded at all — the same rule login and
+            // clock-in already apply. Without this, an after-hours
+            // office-mode session clocked in fine but the collection lease
+            // was withheld pending location verification, so Electron
+            // tracked nothing (2026-12-13).
             $locationSampleRequired = $context['work_state'] === 'system_work'
                 && $context['session'] instanceof AttendanceSession
                 && $context['session']->work_mode === 'office'
-                && ! $officeCheckInVerified;
+                && ! $officeCheckInVerified
+                && ! app(\App\Services\Attendance\AttendanceLocationVerifier::class)->isOutsideShiftNow($employee, $now);
             $locationSharingEnabled = $locationSampleRequired && ($data['location_sharing_enabled'] ?? false) === true;
             $locationStatus = $officeCheckInVerified ? 'verified' : 'not_required';
             if ($locationSampleRequired) {

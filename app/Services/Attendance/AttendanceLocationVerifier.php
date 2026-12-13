@@ -279,6 +279,19 @@ class AttendanceLocationVerifier
      *    the office must be allowed, not denied as REQUEST_WFH.
      *    When the shift context cannot be resolved at all, fail closed.
      */
+    /**
+     * Public entry for callers that must apply the same after-hours rule
+     * outside login/clock-in — e.g. the desktop heartbeat must not demand
+     * office location samples for collection authorization when the
+     * employee is outside the shift (2026-12-13: after-hours clock-in
+     * worked, but tracking never started because the lease was withheld
+     * pending location verification).
+     */
+    public function isOutsideShiftNow(Employee $employee, CarbonImmutable $nowUtc): bool
+    {
+        return $this->isOutsideShift($employee, $nowUtc);
+    }
+
     private function isOutsideShift(Employee $employee, CarbonImmutable $nowUtc): bool
     {
         $officeHours = app(OfficeHoursSetting::class)->get();
