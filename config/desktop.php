@@ -56,7 +56,13 @@ return [
     'clock_in_exemption_max_days' => (int) env('DESKTOP_CLOCK_IN_EXEMPTION_MAX_DAYS', 30),
     'invalid_checkins_feature_deployed_at' => env('SYSTEM_WORK_ENFORCEMENT_DEPLOYED_AT'),
     'presence_online_seconds' => 45,
-    'session_handoff_ttl_seconds' => 90,
+    // One-time session handoff links must survive a human copy-paste round
+    // trip (portal -> copy -> switch window -> paste into companion -> Connect).
+    // 90s was too short: on live, handoffs were issued but never consumed
+    // (Dec 2026 incident) because the deep link was blocked and the paste
+    // took longer than 90s. The code is single-use, so a 10-minute window
+    // is safe.
+    'session_handoff_ttl_seconds' => 600,
     'session_pulse_interval_seconds' => 60,
     'maximum_browser_session_hours' => (int) env('DESKTOP_MAXIMUM_BROWSER_SESSION_HOURS', 12),
 ];
