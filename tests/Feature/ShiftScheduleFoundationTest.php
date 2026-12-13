@@ -338,8 +338,20 @@ class ShiftScheduleFoundationTest extends TestCase
         $this->assertTrue($weeklyOff['is_weekly_off']);
         $this->assertNull($weeklyOff['shift']);
         $this->assertNull($weeklyOff['end_at_utc']);
-        $this->assertNull($resolver->resolve($employee, CarbonImmutable::parse($workDate, 'Asia/Kolkata')->subDay()->toDateString()));
-        $this->assertNull($resolver->resolve($employee, CarbonImmutable::parse($workDate, 'Asia/Kolkata')->addDays(7)->toDateString()));
+        $defaultScheduleIds = Schema::hasColumn('weekly_work_schedules', 'is_default')
+            ? DB::table('weekly_work_schedules')->where('is_default', true)->pluck('id')->all()
+            : [];
+        if ($defaultScheduleIds !== []) {
+            DB::table('weekly_work_schedules')->whereIn('id', $defaultScheduleIds)->update(['is_default' => false]);
+        }
+        try {
+            $this->assertNull($resolver->resolve($employee, CarbonImmutable::parse($workDate, 'Asia/Kolkata')->subDay()->toDateString()));
+            $this->assertNull($resolver->resolve($employee, CarbonImmutable::parse($workDate, 'Asia/Kolkata')->addDays(7)->toDateString()));
+        } finally {
+            if ($defaultScheduleIds !== []) {
+                DB::table('weekly_work_schedules')->whereIn('id', $defaultScheduleIds)->update(['is_default' => true]);
+            }
+        }
 
         $employee->status = 'inactive';
         $employee->save();

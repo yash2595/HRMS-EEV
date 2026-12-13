@@ -77,7 +77,7 @@ export function OrientationGreeting({ candidateName, audioUrl, audioMissing = fa
 
   return (
     <div className="onboarding-stage" role="region" aria-label="Personal greeting">
-      <h3>Welcome, {candidateName}</h3>
+      <h3 className="data-card-title">Welcome, {candidateName}</h3>
       <p className="status">A short personal greeting before your orientation video begins.</p>
       {hasAudio && (
         <audio
@@ -89,7 +89,7 @@ export function OrientationGreeting({ candidateName, audioUrl, audioMissing = fa
         />
       )}
       {audioFailed && (
-        <p className="status" role="status">The greeting audio could not be played — continuing to the video.</p>
+        <p className="form-note" role="status">The greeting audio could not be played — continuing to the video.</p>
       )}
       {!hasAudio && !audioFailed && (
         <p className="status">Your orientation video will start shortly.</p>

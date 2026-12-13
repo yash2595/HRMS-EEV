@@ -64,7 +64,7 @@ export function PolicyPdfReader({ blob, title, readCompleted, onReachedEnd, foot
       <strong>{title}</strong>
       <span>{pageCount > 0 ? `${pageCount} ${pageCount === 1 ? 'page' : 'pages'}` : 'Loading…'} · {readCompleted ? 'Ready for acceptance' : reachedEnd ? 'Saving progress…' : 'Scroll to last page'}</span>
     </div>
-    {pageCount === 0 && !error && <p role="status">Loading policy PDF…</p>}
+    {pageCount === 0 && !error && <p role="status" className="dashboard-empty">Loading policy PDF…</p>}
     {error && <p className="form-error" role="alert">{error}</p>}
     <div className="policy-pdf-viewport" tabIndex={0} role="region" aria-label={`${title} PDF pages`}
       onScroll={(event) => {

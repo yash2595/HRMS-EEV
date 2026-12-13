@@ -15,8 +15,12 @@ function connectionPresentation(status = {}) {
       : paired ? 'Browser session linked; collection paused' : 'Not paired';
   const detail = status.suspended ? 'System is suspended; activity is not classified.'
     : status.screenLocked ? 'Screen is locked; activity is not classified.'
-      : tracking ? `Server ${status.networkState}; authorization window expires ${status.authorizedUntilUtc ?? 'soon'}.`
-        : disconnected ? 'EEV could not reach the server. Connection checks will retry automatically; no new tracked time is recorded without server authorization.'
+      : tracking ? (status.offlineContinuation === true || status.networkState === 'offline'
+          ? 'Offline — recording locally; will sync automatically when the connection returns.'
+          : `Server ${status.networkState}; authorization window expires ${status.authorizedUntilUtc ?? 'soon'}.`)
+        : disconnected ? (status.eligible === true
+            ? 'EEV could not reach the server. Recording continues locally and will sync automatically when the connection returns.'
+            : 'EEV could not reach the server. Connection checks will retry automatically; tracking starts once System Work is authorized.')
           : handoffRetrying ? 'The HRMS is reachable, but the secure portal link did not finish. Keep the portal and EEV open; EEV will retry automatically. Work time starts only after the link and System Work authorization are confirmed.'
           : waitingForSignIn ? 'Sign in to the EEV portal with the same employee account that paired this computer. Keep the portal and companion open; they connect automatically. Then clock in and select System Work to start tracking.'
           : paired ? 'Waiting for active System Work check-in or resume from break.'

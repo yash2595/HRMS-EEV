@@ -100,7 +100,7 @@ function ComparisonTable({ title, caption, data, memberLabel }: { title: string;
   if (!data) return null;
   return <section className="c" aria-label={title}>
     <div className="hd"><h3>{title}</h3><small>{caption}</small></div>
-    {data.organizationProductivityPercent !== null && <p>
+    {data.organizationProductivityPercent !== null && <p className="form-note">
       Organisation productivity: <b>{data.organizationProductivityPercent}%</b>
       {data.organizationActiveSeconds !== null ? <> · Active {formatSecondsClock(data.organizationActiveSeconds)}</> : null}
       {data.organizationIdleSeconds !== null ? <> · Idle {formatSecondsClock(data.organizationIdleSeconds)}</> : null}
@@ -118,14 +118,14 @@ function ComparisonTable({ title, caption, data, memberLabel }: { title: string;
         <td>{row.workedDays !== null ? String(row.workedDays) : '—'}</td>
         <td>
           {row.productivityPercent !== null ? <><b>{row.productivityPercent}%</b>
-            <span style={{ display: 'block', height: 6, background: 'var(--tk)', borderRadius: 3, marginTop: 4, overflow: 'hidden' }}>
-              <span style={{ display: 'block', height: '100%', width: `${Math.max(0, Math.min(100, row.productivityPercent))}%`, background: 'var(--a)' }} />
-            </span></> : '—'}
+            <div className="prod-bar-track" aria-hidden="true">
+              <span className="prod-bar-fill" style={{ width: `${Math.max(0, Math.min(100, row.productivityPercent))}%` }} />
+            </div></> : '—'}
           {row.skipped ? <><br /><small>{row.skipped}</small></> : null}
         </td>
       </tr>)}</tbody>
     </table></div>}
-    {data.note && data.rows.length > 0 ? <small>{data.note}</small> : null}
+    {data.note && data.rows.length > 0 ? <p className="status">{data.note}</p> : null}
   </section>;
 }
 
@@ -157,8 +157,8 @@ export function ProductivityComparisonPage() {
     <div className="hero compact"><div><div className="hero-kicker">Reporting · Productivity comparison</div><h1>Team &amp; Department Comparison</h1></div></div>
 
     <section className="c" aria-label="Month selector">
-      <form className="role-form" style={{ display: 'flex', gap: 12, alignItems: 'flex-end', flexWrap: 'wrap' }} onSubmit={(event) => event.preventDefault()}>
-        <label style={{ minWidth: 180 }}>Month
+      <form className="role-inline" onSubmit={(event) => event.preventDefault()}>
+        <label>Month
           <input type="month" value={month} max={currentMonthIst()} onChange={(event) => {
             const value = event.target.value;
             if (isMonthParam(value)) setMonth(value);
@@ -166,11 +166,11 @@ export function ProductivityComparisonPage() {
         </label>
         <button type="button" className="secondary-button" onClick={() => { void teamsQuery.refetch(); void departmentsQuery.refetch(); }}>Refresh</button>
       </form>
-      <small>Showing {monthLabel(month)} · Team-vs-team and department productivity use the same active / (active + idle) formula as the daily work-mode summary.</small>
+      <p className="form-note">Showing {monthLabel(month)} · Team-vs-team and department productivity use the same active / (active + idle) formula as the daily work-mode summary.</p>
     </section>
 
-    {loading && <p role="status" className="status">Loading productivity comparison…</p>}
-    {(teamsQuery.isError || departmentsQuery.isError) && <div role="alert" className="status error" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+    {loading && <p role="status" className="dashboard-empty">Loading productivity comparison…</p>}
+    {(teamsQuery.isError || departmentsQuery.isError) && <div role="alert" className="status error status-action-row">
       <span>{isNotAvailable(teamsQuery) || isNotAvailable(departmentsQuery)
         ? 'Productivity comparison is not available on this server yet — the comparison endpoints are still being rolled out.'
         : 'Productivity comparison could not be loaded. Try again.'}</span>

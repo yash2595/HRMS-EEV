@@ -37,6 +37,10 @@ class TrackingProductivityTest extends TestCase
 
     public function test_monthly_self_returns_days_totals_previous_and_weekly(): void
     {
+        // The weekly score covers the CURRENT week, so freeze "now" inside
+        // the seeded week (2026-12-11 is a Friday) — otherwise this test
+        // breaks every Monday when the seeded day leaves the current week.
+        $this->travelTo(CarbonImmutable::parse('2026-12-12 12:00:00', 'Asia/Kolkata'));
         $emp = $this->makeEmployeeUser('Employee', ['attendance.history.view-own'], 'track-emp@example.test', 'EEV-TRK-01');
         $this->seedLiveDay((int) $emp['employee_id'], '2026-12-11');
         $this->authenticate($emp['user'], 'Employee');

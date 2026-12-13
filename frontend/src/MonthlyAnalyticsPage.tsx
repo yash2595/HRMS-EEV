@@ -284,13 +284,13 @@ export function MonthlyAnalyticsPage({ role, userId }: { role: Role; userId: num
 
     <section className="c" aria-label="Month selector">
       <form className="role-inline" onSubmit={(event) => event.preventDefault()}>
-        <label style={{ minWidth: 180 }}>Month
+        <label>Month
           <input type="month" value={month} max={currentMonthIst()} onChange={(event) => {
             const value = event.target.value;
             if (isMonthParam(value)) setMonth(value);
           }} />
         </label>
-        {canViewTeam && teamRows.length > 0 && <label style={{ minWidth: 220 }}>View employee
+        {canViewTeam && teamRows.length > 0 && <label>View employee
           <select value={employeeFilter ?? ''} onChange={(event) => setEmployeeFilter(event.target.value === '' ? null : Number(event.target.value))}>
             <option value="">My month</option>
             {teamRows.map((row) => <option key={String(row.employee_id ?? row.name)} value={String(row.employee_id ?? '')}>{row.name}</option>)}
@@ -310,11 +310,11 @@ export function MonthlyAnalyticsPage({ role, userId }: { role: Role; userId: num
           </span>;
         })()}
       </form>
-      <small>
+      <p className="form-note">
         {selectedEmployeeName ? `Showing ${selectedEmployeeName} · ${monthLabel(month)}` : `Showing ${monthLabel(month)}`}
         {analytics?.month && analytics.month !== month ? ` · server returned ${analytics.month}` : ''}
         {analytics?.scopeType ? ` · Scope: ${analytics.scopeType}${analytics.scopeEmployeeCount !== null ? ` (${analytics.scopeEmployeeCount} ${analytics.scopeEmployeeCount === 1 ? 'employee' : 'employees'})` : ''}` : ''}
-      </small>
+      </p>
     </section>
 
     {query.isPending && <p role="status" className="dashboard-empty">Loading monthly analytics…</p>}
@@ -335,7 +335,7 @@ export function MonthlyAnalyticsPage({ role, userId }: { role: Role; userId: num
       {analytics.averagesPerCalendarDay && <SecondsCards title="Daily averages — per calendar day" block={analytics.averagesPerCalendarDay} />}
       {(analytics.previousMonthDeltaProductivePct !== null || analytics.previousMonthDeltaPoints !== null) && <section className="c" aria-label="Previous month comparison">
         <div className="hd"><h3>Previous month{analytics.previousMonth ? ` (${monthLabel(analytics.previousMonth)})` : ''}</h3></div>
-        <p>
+        <p className="form-note">
           Productive time vs last month: <b>{formatDeltaPct(analytics.previousMonthDeltaProductivePct)}</b>
           {analytics.previousMonthDeltaPoints !== null ? <> · productivity {analytics.previousMonthDeltaPoints > 0 ? '+' : ''}{analytics.previousMonthDeltaPoints} pts</> : null}
           {analytics.previousMonthTotals?.productive_seconds !== null && analytics.previousMonthTotals?.productive_seconds !== undefined
@@ -344,13 +344,13 @@ export function MonthlyAnalyticsPage({ role, userId }: { role: Role; userId: num
       </section>}
       {analytics.weeklyScore !== null && <section className="c" aria-label="Weekly productivity score">
         <div className="hd"><h3>Weekly productivity score</h3>{analytics.weeklyWeekStart && analytics.weeklyWeekEnd ? <small>{analytics.weeklyWeekStart} – {analytics.weeklyWeekEnd}</small> : null}</div>
-        <div className="gv gv--sm"><b>{analytics.weeklyScore}%</b></div>
-        <small>
+        <div className="r seconds-grid"><div className="gv gv--sm"><b>{analytics.weeklyScore}%</b></div></div>
+        <p className="status">
           {analytics.weeklyProductiveSeconds !== null ? <>Productive {formatSecondsClock(analytics.weeklyProductiveSeconds)}</> : null}
           {analytics.weeklyIdleSeconds !== null ? <> · Idle {formatSecondsClock(analytics.weeklyIdleSeconds)}</> : null}
           {analytics.weeklyActiveSeconds !== null ? <> · Active {formatSecondsClock(analytics.weeklyActiveSeconds)}</> : null}
           {analytics.weeklyWorkedDays !== null ? <> · {analytics.weeklyWorkedDays} worked days</> : null}
-        </small>
+        </p>
       </section>}
 
       {bars.length > 0 && <section className="c" aria-label="Productive hours per day">
@@ -389,12 +389,12 @@ export function MonthlyAnalyticsPage({ role, userId }: { role: Role; userId: num
             <td>{row.worked_days !== null ? String(row.worked_days) : '—'}</td>
           </tr>)}</tbody>
         </table></div>
-        <p style={{ marginTop: 8 }}>
+        <p className="status">
           {analytics.teamAverageProductivity !== null ? <>Team average productivity: <b>{analytics.teamAverageProductivity}%</b></> : null}
           {analytics.teamAverageProductivity !== null && analytics.departmentAverageProductivity !== null ? ' · ' : null}
           {analytics.departmentAverageProductivity !== null ? <>Department average productivity: <b>{analytics.departmentAverageProductivity}%</b></> : null}
         </p>
-        {analytics.employeesNote ? <small>{analytics.employeesNote}</small> : null}
+        {analytics.employeesNote ? <p className="status">{analytics.employeesNote}</p> : null}
       </section>}
     </>}
     {analytics?.notes.map((note) => <p key={note} className="status">{note}</p>)}

@@ -49,7 +49,50 @@ class TcrDraftService
         $this->assertWorkDateIsNotFuture($workDate, $timezone);
         $normalized = $this->normalizeEntries($employeeId, $workDate, $timezone, $entries);
 
-        $response = DB::transaction(function () use ($actor, $employeeId, $workDate, $timezone, $normalized): array {
+        $response = $this->storeEntries($actor, $employeeId, $workDate, $timezone, $normalized, false);
+
+        $response['work_evidence'] = $this->workEvidence($actor, $employeeId, $workDate, $response['total_minutes'],
+            isset($response['report']['id']) ? DailyTcrReport::query()->find((int) $response['report']['id']) : null);
+
+        return $response;
+    }
+
+    /**
+     * Append a mandatory clock-out work summary to the day's TCR draft
+     * (Yash's rule, 2026-12-13). Entries are logout-shaped:
+     * {project_id?, project_task_id?, minutes, work_done}. Existing draft
+     * entries are kept — each clock-out adds its own session's work — and
+     * the draft stays a draft: the employee reviews and submits it from
+     * the TCR page as before. No TCR permission is required here because
+     * clock-out itself already authorized the employee; the caller
+     * (AttendanceService::end) established the active employee.
+     *
+     * @param list<array<string, mixed>> $entries
+     * @return array<string, mixed>
+     */
+    public function appendLogoutSummary(int $employeeId, string $workDate, array $entries, User $actor): array
+    {
+        $timezone = $this->timezoneFor($employeeId, $workDate);
+        $this->assertWorkDateIsNotFuture($workDate, $timezone);
+        $converted = array_map(static fn (array $entry): array => [
+            'project_id' => $entry['project_id'] ?? null,
+            'project_task_id' => $entry['project_task_id'] ?? null,
+            'work_description' => (string) ($entry['work_done'] ?? ''),
+            'work_completed' => (string) ($entry['work_done'] ?? ''),
+            'hours' => intdiv((int) ($entry['minutes'] ?? 0), 60),
+            'minutes' => (int) ($entry['minutes'] ?? 0) % 60,
+        ], $entries);
+        $normalized = $this->normalizeEntries($employeeId, $workDate, $timezone, $converted);
+
+        return $this->storeEntries($actor, $employeeId, $workDate, $timezone, $normalized, true);
+    }
+
+    /** @param list<array<string, mixed>> $normalized
+     * @return array<string, mixed>
+     */
+    private function storeEntries(User $actor, int $employeeId, string $workDate, string $timezone, array $normalized, bool $append): array
+    {
+        return DB::transaction(function () use ($actor, $employeeId, $workDate, $timezone, $normalized, $append): array {
             $employee = Employee::query()->whereKey($employeeId)->active()
                 ->whereNull('employment_ended_at')->lockForUpdate()->first();
             if ($employee === null) {
@@ -78,8 +121,17 @@ class TcrDraftService
                 $report->forceFill(['work_timezone' => $timezone, 'updated_at' => $now])->save();
             }
 
-            $beforeCount = DB::table('tcr_entries')->where('daily_tcr_report_id', $report->getKey())->count();
-            DB::table('tcr_entries')->where('daily_tcr_report_id', $report->getKey())->delete();
+            $previousCount = DB::table('tcr_entries')->where('daily_tcr_report_id', $report->getKey())->count();
+            $baseNumber = $previousCount;
+            if (! $append) {
+                DB::table('tcr_entries')->where('daily_tcr_report_id', $report->getKey())->delete();
+                $baseNumber = 0;
+            } elseif ($previousCount > 0) {
+                $existingTotal = (int) DB::table('tcr_entries')->where('daily_tcr_report_id', $report->getKey())->sum('duration_minutes');
+                if ($existingTotal + array_sum(array_column($normalized, 'duration_minutes')) > 1440) {
+                    throw ValidationException::withMessages(['entries' => 'Daily TCR total cannot exceed 24 hours.']);
+                }
+            }
             foreach ($normalized as $index => $entry) {
                 DB::table('tcr_entries')->insert([
                     'daily_tcr_report_id' => $report->getKey(),
@@ -87,7 +139,7 @@ class TcrDraftService
                     'project_id' => $entry['project_id'],
                     'project_task_id' => $entry['project_task_id'],
                     'allocated_by_user_id' => $entry['allocated_by_user_id'],
-                    'entry_number' => $index + 1,
+                    'entry_number' => $baseNumber + $index + 1,
                     'work_description' => $entry['work_description'],
                     'work_completed' => $entry['work_completed'],
                     'started_at_utc' => $entry['started_at_utc'],
@@ -100,18 +152,13 @@ class TcrDraftService
             }
 
             $total = array_sum(array_column($normalized, 'duration_minutes'));
-            $this->audit->record($actor, 'tcr.draft.saved', 'daily_tcr_report', (int) $report->getKey(),
-                ['entry_count' => $beforeCount], ['entry_count' => count($normalized), 'total_minutes' => $total]);
+            $this->audit->record($actor, $append ? 'tcr.draft.logout_summary_appended' : 'tcr.draft.saved', 'daily_tcr_report', (int) $report->getKey(),
+                ['entry_count' => $previousCount], ['entry_count' => $baseNumber + count($normalized), 'total_minutes' => $total]);
             DB::afterCommit(fn () => app(AttendanceReconciliationService::class)->refreshFromSource(
                 $actor, $employeeId, $workDate));
 
             return $this->present($report->fresh(), $timezone);
         }, 3);
-
-        $response['work_evidence'] = $this->workEvidence($actor, $employeeId, $workDate, $response['total_minutes'],
-            isset($response['report']['id']) ? DailyTcrReport::query()->find((int) $response['report']['id']) : null);
-
-        return $response;
     }
 
     /** Create an employee-editable draft only from submitted work summaries. */

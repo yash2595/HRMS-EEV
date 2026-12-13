@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import { ApiError, api } from './api';
 import { captureLoginLocation, formatLocationCaptureError } from './auth';
 import { attendanceDaysFromResponse } from './EmployeeWorkspacePages';
+import { ClockOutWorkSummaryForm, type LogoutWorkSummaryEntry } from './ClockOutWorkSummary';
 import { useLiveUpdates } from './liveUpdates';
 import {
   DonutChart,
@@ -107,10 +108,13 @@ export function EmployeeWorkspaceDashboard({
   const [summaryVersionOverride, setSummaryVersionOverride] = useState<number | null>(null);
   const [actionNotice, setActionNotice] = useState<{ text: string; error?: boolean } | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
-  // After-hours overtime logout report: filled in when the employee clocks
-  // out of an overtime session and describes the work done.
-  const [overtimePromptOpen, setOvertimePromptOpen] = useState(false);
-  const [overtimeWorkSummary, setOvertimeWorkSummary] = useState('');
+  // Mandatory logout work summary: clock-out always opens the task-wise
+  // summary form first; the server rejects clock-out without it and flows
+  // the entries into the day's TCR draft. For an after-hours (overtime)
+  // session the same form also collects the overtime report text sent to
+  // the Team Lead after the session closes.
+  const [clockOutSummaryOpen, setClockOutSummaryOpen] = useState(false);
+  const [clockOutServerError, setClockOutServerError] = useState<string | null>(null);
   const [pendingOvertimeReport, setPendingOvertimeReport] = useState<{ dayId: number; sessionId: number; workSummary: string } | null>(null);
 
   const dashboardQuery = useQuery({
@@ -369,10 +373,15 @@ export function EmployeeWorkspaceDashboard({
     if (activeSession && !sessions.some((session) => session.id === activeSession.id)) sessions.push(activeSession);
     return sessions;
   }, [todayRecord, activeSession]);
+  // The daily timer is a per-day timer: it starts fresh every business day.
+  // A session that crossed midnight (e.g. after-hours overtime from 23:45)
+  // only counts from 00:00 today, never yesterday's elapsed time.
+  const dayStartMs = Date.parse(`${todayStr}T00:00:00+05:30`);
+  const dayEndMs = dayStartMs + 24 * 60 * 60 * 1000;
   const workdayElapsedSeconds = useMemo(() => workdaySessions.reduce((total, session) => {
-    const startMs = utcMilliseconds(session.check_in_at_utc);
+    const startMs = Math.max(utcMilliseconds(session.check_in_at_utc), dayStartMs);
     const recordedEndMs = utcMilliseconds(session.check_out_at_utc);
-    const endMs = Number.isFinite(recordedEndMs) ? Math.min(recordedEndMs, nowMs) : nowMs;
+    const endMs = Math.min(Number.isFinite(recordedEndMs) ? Math.min(recordedEndMs, nowMs) : nowMs, dayEndMs);
     if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return total;
 
     const breakSeconds = session.breaks.reduce((seconds, item) => {
@@ -386,11 +395,11 @@ export function EmployeeWorkspaceDashboard({
     }, 0);
 
     return total + Math.max(0, Math.floor((endMs - startMs) / 1000) - breakSeconds);
-  }, 0), [workdaySessions, nowMs]);
+  }, 0), [workdaySessions, nowMs, dayStartMs, dayEndMs]);
   const workdayBreakSeconds = useMemo(() => workdaySessions.reduce((total, session) => {
-    const startMs = utcMilliseconds(session.check_in_at_utc);
+    const startMs = Math.max(utcMilliseconds(session.check_in_at_utc), dayStartMs);
     const recordedEndMs = utcMilliseconds(session.check_out_at_utc);
-    const endMs = Number.isFinite(recordedEndMs) ? Math.min(recordedEndMs, nowMs) : nowMs;
+    const endMs = Math.min(Number.isFinite(recordedEndMs) ? Math.min(recordedEndMs, nowMs) : nowMs, dayEndMs);
     if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return total;
 
     return total + session.breaks.reduce((seconds, item) => {
@@ -402,7 +411,7 @@ export function EmployeeWorkspaceDashboard({
       const clippedEnd = Math.min(endMs, breakEndMs);
       return seconds + Math.max(0, Math.floor((clippedEnd - clippedStart) / 1000));
     }, 0);
-  }, 0), [workdaySessions, nowMs]);
+  }, 0), [workdaySessions, nowMs, dayStartMs, dayEndMs]);
   const targetWorkdaySeconds = Math.max(28800, Number(taskTimeDay.eligible_work_seconds ?? 0) || 28800);
   const timerProgressRatio = Math.min(1, workdayElapsedSeconds / targetWorkdaySeconds);
   const workdayTimerStatus = activeSession ? (activeBreak ? 'On break' : 'Working') : (workdayElapsedSeconds > 0 ? 'Clocked out' : 'Not started');
@@ -467,7 +476,10 @@ export function EmployeeWorkspaceDashboard({
     && Array.isArray(error.errors?.location) && error.errors.location.length > 0;
 
   const sessionActionMutation = useMutation({
-    mutationFn: async (kind: 'checkin' | 'checkout' | 'break-start' | 'break-end') => {
+    mutationFn: async ({ kind, workSummary }: {
+      kind: 'checkin' | 'checkout' | 'break-start' | 'break-end';
+      workSummary?: LogoutWorkSummaryEntry[];
+    }) => {
       if (kind === 'checkin') {
         let cachedLocation: Awaited<ReturnType<typeof getGeoLocation>> | undefined;
         const submitClockIn = async () => {
@@ -553,10 +565,13 @@ export function EmployeeWorkspaceDashboard({
       }
       if (!activeSession) throw new Error('No active session is open right now.');
       if (kind === 'checkout') {
+        // The task-wise work summary is mandatory: the server 422s
+        // (WORK_SUMMARY_REQUIRED) without it and adds the entries to the
+        // day's TCR draft on success.
         const postCheckout = (loc?: Awaited<ReturnType<typeof getGeoLocation>>) =>
           api(`/api/v1/attendance/work-sessions/${activeSession.id}/end`, {
             method: 'POST',
-            body: JSON.stringify({ ...(loc ? { location: loc } : {}) }),
+            body: JSON.stringify({ work_summary: workSummary ?? [], ...(loc ? { location: loc } : {}) }),
           });
         try {
           return { payload: await postCheckout(), activityStarted: null, activityError: null };
@@ -577,7 +592,8 @@ export function EmployeeWorkspaceDashboard({
         body: '{}',
       }), activityStarted: null, activityError: null };
     },
-    onSuccess: async (response, kind) => {
+    onSuccess: async (response, variables) => {
+      const kind = variables.kind;
       const payload = asRecord(response.payload);
       const label = kind === 'checkin'
         ? ('recovered' in response && response.recovered === true)
@@ -597,17 +613,25 @@ export function EmployeeWorkspaceDashboard({
         if (resumedMode === 'SYSTEM_WORK' || resumedMode === 'NON_SYSTEM_WORK') setActivityModeOverride(resumedMode);
       }
       if (kind === 'checkin') setActivityModeOverride(activityMode);
-      if (kind === 'checkout') setActivityModeOverride(null);
+      if (kind === 'checkout') {
+        setActivityModeOverride(null);
+        setClockOutSummaryOpen(false);
+        setClockOutServerError(null);
+      }
       if (kind === 'checkin' && response.activityStarted !== true && typeof response.activityError === 'string') {
         setActionNotice({ text: `${label} ${response.activityError}`, error: true });
       }
       const locationOutcome = asRecord(asRecord(payload.data).location_outcome);
       const policyOutcome = asRecord(asRecord(payload.data).policy_outcome);
+      const summaryOutcome = asRecord(asRecord(payload.data).work_summary_outcome);
+      const summaryNote = kind === 'checkout' && typeof summaryOutcome.note === 'string' && summaryOutcome.note
+        ? ` ${summaryOutcome.note}`
+        : '';
       const notice = kind === 'checkin' && policyOutcome.count_reason === 'NO_SHIFT_ASSIGNED'
         ? `${label} No shift is assigned, so today's attendance is saved pending review and won't count toward approved shift time. Ask your team lead or HR to assign your shift.`
         : locationOutcome.geofence_test_bypassed === true
           ? `${label} Temporary geofence test mode was used; this location is pending review.`
-          : label;
+          : `${label}${summaryNote}`;
       if (!(kind === 'checkin' && response.activityStarted !== true && typeof response.activityError === 'string')) {
         setActionNotice({ text: notice });
       }
@@ -637,7 +661,8 @@ export function EmployeeWorkspaceDashboard({
         }
       }
     },
-    onError: (err, kind) => {
+    onError: (err, variables) => {
+      const kind = variables.kind;
       // A 409 clock-in failure carries the same server error_code as
       // /api/v1/desktop/status; show its human-readable reason, not just the
       // generic message. (ApiError.code only carries `code`, so fall back to
@@ -646,18 +671,40 @@ export function EmployeeWorkspaceDashboard({
         setActionNotice({ text: `Clock-in blocked — ${desktopBlock.title}. ${desktopBlock.next}`, error: true });
         return;
       }
-      setActionNotice({ text: err instanceof ApiError ? err.message : err instanceof Error ? err.message : 'Action could not be completed.', error: true });
+      const message = err instanceof ApiError ? err.message : err instanceof Error ? err.message : 'Action could not be completed.';
+      // A rejected clock-out (e.g. 422 work-summary validation) keeps the
+      // summary form open with the server's message inside it, so the
+      // employee can correct the entries and retry — the session is still
+      // open on the server.
+      if (kind === 'checkout') setClockOutServerError(message);
+      setActionNotice({ text: message, error: true });
     },
   });
 
-  // After-hours overtime: clock-out first asks the employee to describe all
-  // work done, which is then sent as the overtime report (see onSuccess).
+  // Clock-out always opens the mandatory task-wise work summary first —
+  // nobody logs out until the whole day's work is filled in. For an
+  // after-hours (overtime) session the same form collects the overtime
+  // report text (typed, or composed from the entries) which is sent to the
+  // Team Lead after the session closes (see onSuccess).
   const requestClockOut = () => {
-    if (isOvertimeSession && !overtimePromptOpen) {
-      setOvertimePromptOpen(true);
-      return;
+    setClockOutServerError(null);
+    setClockOutSummaryOpen(true);
+  };
+
+  const submitClockOut = (entries: LogoutWorkSummaryEntry[], overtimeNote: string) => {
+    if (!activeSession) return;
+    if (isOvertimeSession && todayRecord) {
+      const composed = entries
+        .map((entry) => `${entry.project_task_id ? `Task #${entry.project_task_id}` : 'General work'} — ${entry.minutes} min: ${entry.work_done}`)
+        .join('\n');
+      setPendingOvertimeReport({
+        dayId: todayRecord.id,
+        sessionId: activeSession.id,
+        workSummary: overtimeNote || composed,
+      });
     }
-    sessionActionMutation.mutate('checkout');
+    setClockOutServerError(null);
+    sessionActionMutation.mutate({ kind: 'checkout', workSummary: entries });
   };
 
   const timerMutation = useMutation({
@@ -948,7 +995,7 @@ export function EmployeeWorkspaceDashboard({
               className="bk"
               disabled={sessionActionMutation.isPending || !desktopReady}
               title={!desktopReady ? desktopReadinessMessage : undefined}
-              onClick={() => sessionActionMutation.mutate('checkin')}
+              onClick={() => sessionActionMutation.mutate({ kind: 'checkin' })}
             >
               Clock in
             </button>
@@ -956,7 +1003,7 @@ export function EmployeeWorkspaceDashboard({
         </div>
       </div>
 
-      {dashboardQuery.isPending && <p role="status" className="status">Loading your workspace metrics…</p>}
+      {dashboardQuery.isPending && <p role="status" className="dashboard-empty">Loading your workspace metrics…</p>}
       {(dashboardQuery.isError || dashboardOverviewUnavailable) && (
         <section className="c" role="status" aria-label="Workspace overview status" style={{ borderColor: '#c0392b' }}>
           <h3>Workspace overview is temporarily unavailable</h3>
@@ -965,7 +1012,7 @@ export function EmployeeWorkspaceDashboard({
               ? 'Your account is not authorized for the Employee dashboard.'
               : 'The overview metrics could not be loaded. Attendance, timer, and other live cards continue to use their own data sources.'}
           </span>
-          <button type="button" className="gh" onClick={() => void dashboardQuery.refetch()}>Retry</button>
+          <div className="employee-actions"><button type="button" className="gh" onClick={() => void dashboardQuery.refetch()}>Retry</button></div>
         </section>
       )}
       {actionNotice && (
@@ -992,31 +1039,25 @@ export function EmployeeWorkspaceDashboard({
           <span className="f1">
             <strong>After-hours session — overtime.</strong>{' '}
             You are working outside office hours ({officeHours?.start}–{officeHours?.end} {officeHours?.timezone}).
-            At clock-out you will be asked to describe the work done; it goes to your Team Lead for approval.
+            At clock-out you will fill the task-wise work summary; it also goes to your Team Lead as the overtime report for approval.
           </span>
         </div>
       )}
 
-      {overtimePromptOpen && activeSession && (
-        <section className="c" aria-label="Overtime work report">
-          <div className="hd"><h3>Overtime logout — what did you work on?</h3></div>
-          <p>This session is after office hours. Describe all work done so your Team Lead can approve it as overtime.</p>
-          <form className="role-form" onSubmit={(event) => {
-            event.preventDefault();
-            if (!todayRecord || overtimeWorkSummary.trim().length < 3) return;
-            setPendingOvertimeReport({ dayId: todayRecord.id, sessionId: activeSession.id, workSummary: overtimeWorkSummary.trim() });
-            setOvertimePromptOpen(false);
-            sessionActionMutation.mutate('checkout');
-          }}>
-            <label>Work done during overtime
-              <textarea required minLength={3} maxLength={4000} value={overtimeWorkSummary} onChange={(event) => setOvertimeWorkSummary(event.target.value)} placeholder="List everything you worked on after office hours" />
-            </label>
-            <div className="role-action-row">
-              <button className="primary-button" type="submit" disabled={overtimeWorkSummary.trim().length < 3 || sessionActionMutation.isPending}>Clock out &amp; send overtime report</button>
-              <button className="secondary-button" type="button" onClick={() => setOvertimePromptOpen(false)}>Cancel</button>
-            </div>
-            <small>To clock out without a report, close this and use the Overtime page later — the session will not be sent for approval automatically.</small>
-          </form>
+      {clockOutSummaryOpen && activeSession && (
+        <section className="c" aria-label="Clock-out work summary">
+          <div className="hd"><h3>{isOvertimeSession ? 'Overtime logout — fill today\u2019s work summary' : 'Clock out — fill today\u2019s work summary'}</h3></div>
+          <ClockOutWorkSummaryForm
+            workDate={todayRecord?.work_date ?? todayStr}
+            sessionStartedAtUtc={activeSession.check_in_at_utc}
+            employeeId={asNumber(profile.employee_id)}
+            overtime={isOvertimeSession}
+            submitLabel={isOvertimeSession ? 'Clock out & send overtime report' : 'Clock out'}
+            submitting={sessionActionMutation.isPending}
+            serverError={clockOutServerError}
+            onSubmit={submitClockOut}
+            onCancel={() => { setClockOutSummaryOpen(false); setClockOutServerError(null); }}
+          />
         </section>
       )}
 
@@ -1154,7 +1195,7 @@ export function EmployeeWorkspaceDashboard({
               className="xb p"
               disabled={!activeSession || !desktopReady || Boolean(activeBreak) || sessionActionMutation.isPending}
               title={!desktopReady ? desktopReadinessMessage : undefined}
-              onClick={() => sessionActionMutation.mutate('break-start')}
+              onClick={() => sessionActionMutation.mutate({ kind: 'break-start' })}
             >
               Start Break
             </button>
@@ -1162,7 +1203,7 @@ export function EmployeeWorkspaceDashboard({
               type="button"
               className="xb"
               disabled={!activeBreak || sessionActionMutation.isPending}
-              onClick={() => sessionActionMutation.mutate('break-end')}
+              onClick={() => sessionActionMutation.mutate({ kind: 'break-end' })}
             >
               End Break
             </button>

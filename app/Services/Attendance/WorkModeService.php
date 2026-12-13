@@ -26,6 +26,17 @@ use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 
 class WorkModeService
 {
+    // Disconnect-gap classification (Yash, 2026-12-13 23:08 IST): when the
+    // desktop disconnects mid-session, the session stays open and the
+    // disconnected time is NON_SYSTEM_WORK with this category — never
+    // idle, never unproductive — so Admin sees the employee worked while
+    // the desktop was disconnected. Buffered activity that later syncs
+    // covering the gap reconciles it back to SYSTEM_WORK (the synced
+    // intervals are the truth for that window).
+    public const DESKTOP_DISCONNECTED_CATEGORY = 'desktop_disconnected';
+
+    public const DESKTOP_DISCONNECTED_DESCRIPTION = 'Desktop disconnected — work session stayed open; reconnect the companion to resume System Work tracking.';
+
     public function __construct(
         private readonly AttendanceAuthorization $attendance,
         private readonly EmployeeScopedAuthorization $authorization,
@@ -122,9 +133,10 @@ class WorkModeService
     }
 
     // Flags every open session whose desktop heartbeat is stale (see
-    // closeStaleSystemWorkOnHeartbeatLoss). Returns how many were newly
-    // flagged. Nothing is closed: sessions stay open until the employee
-    // clocks out.
+    // closeStaleSystemWorkOnHeartbeatLoss). Returns how many sessions were
+    // newly flagged or transitioned into the desktop-disconnected gap.
+    // Attendance sessions are never closed here: they stay open until the
+    // employee clocks out.
     public function closeAllStaleSystemWorkOnHeartbeatLoss(): int
     {
         if (! Schema::hasColumn('attendance_sessions', 'desktop_device_id')) {
@@ -162,10 +174,14 @@ class WorkModeService
     }
 
     // Heartbeat loss NEVER closes a work session (Yash's rule, 2026-12-13:
-    // only the employee clocks out). This method flags a stale-heartbeat
-    // open session once (audit + notification) and returns true when it
-    // flagged one, false otherwise. The name is kept so existing callers
-    // (the scheduler, the work-mode read) keep working.
+    // only the employee clocks out). The open SYSTEM_WORK interval ends at
+    // the last heartbeat (+ the configured grace when policy counts grace
+    // as tracked) and a NON_SYSTEM_WORK desktop-disconnected gap opens in
+    // its place; reconnecting resumes SYSTEM_WORK, and buffered activity
+    // that later syncs over the gap reconciles it. The loss is also
+    // flagged once per session (audit + notification). Returns true when
+    // it newly flagged or transitioned a session. The name is kept so
+    // existing callers (the scheduler, the work-mode read) keep working.
     public function closeStaleSystemWorkOnHeartbeatLoss(int $sessionId, int $employeeId, ?User $actor = null): bool
     {
         if (! Schema::hasColumn('attendance_sessions', 'desktop_device_id')) {
@@ -257,14 +273,17 @@ class WorkModeService
                 return false;
             }
 
-            // Yash's rule (2026-12-13): heartbeat loss NEVER closes a work
-            // session. Only the employee clocks out. A dead desktop only
-            // stops new activity from being recorded; the session, its work
-            // mode interval, break and task intervals all stay open until
-            // the employee clocks out (or switches mode) themself. Flag the
-            // loss once per session (audit + notification) so the employee
-            // and their reviewer know tracking has paused.
+            // Yash's rules (2026-12-13): heartbeat loss NEVER closes the
+            // attendance session — only the employee clocks out — and the
+            // disconnected time is NON_SYSTEM_WORK (desktop_disconnected),
+            // not idle and not unproductive. End SYSTEM_WORK at the last
+            // heartbeat (plus freshness+grace when policy counts the grace
+            // period as tracked) and open the gap interval there. A break
+            // in progress is left alone: break time is already its own
+            // bucket. The flag audit + notification fire once per session
+            // as before; the gap transition itself runs every episode.
             $flaggedAt = $latestHb ?? CarbonImmutable::parse($session->check_in_at_utc, 'UTC');
+            $transitioned = $this->openDesktopDisconnectedGap($session, $latestHb, $maxAge, $grace, $countGrace, $now);
             $alreadyFlagged = Schema::hasTable('audit_logs') && DB::table('audit_logs')
                 ->where('action', 'attendance.session.heartbeat_lost_flagged')
                 ->where('entity_type', 'attendance_session')
@@ -287,9 +306,391 @@ class WorkModeService
                 $this->notifyHeartbeatLoss((int) $session->employee_id, (int) $session->getKey(), $flaggedAt);
             }
 
-            return ! $alreadyFlagged;
+            return $transitioned || ! $alreadyFlagged;
 
         }, 3);
+    }
+
+    /**
+     * Transition an open SYSTEM_WORK interval into the desktop-disconnected
+     * NON_SYSTEM_WORK gap. Caller holds the employee/session locks inside a
+     * transaction. Returns true when a gap was opened (or an immediate
+     * disconnect converted the just-started interval in place).
+     */
+    private function openDesktopDisconnectedGap(
+        AttendanceSession $session,
+        ?CarbonImmutable $latestHeartbeatAt,
+        int $maxAge,
+        int $grace,
+        bool $countGrace,
+        CarbonImmutable $now,
+    ): bool {
+        if (! Schema::hasTable('attendance_work_mode_intervals')) {
+            return false;
+        }
+        $open = AttendanceWorkModeInterval::query()
+            ->where('attendance_session_id', $session->getKey())
+            ->whereNull('ended_at_utc')
+            ->lockForUpdate()
+            ->first();
+        if ($open === null || $open->mode !== 'SYSTEM_WORK') {
+            return false;
+        }
+        if (Schema::hasTable('attendance_break_sessions')
+            && AttendanceBreakSession::query()
+                ->where('attendance_session_id', $session->getKey())
+                ->where('status', 'active')
+                ->exists()) {
+            return false;
+        }
+
+        $employee = Employee::query()->whereKey($session->employee_id)->first(['id', 'user_id']);
+        $gapStart = $latestHeartbeatAt === null
+            ? CarbonImmutable::parse($session->check_in_at_utc, 'UTC')
+            : ($countGrace ? $latestHeartbeatAt->addSeconds($maxAge + $grace) : $latestHeartbeatAt);
+        if ($gapStart->greaterThan($now)) {
+            $gapStart = $now;
+        }
+        $modeStartedAt = CarbonImmutable::parse($open->started_at_utc, 'UTC');
+
+        if ($gapStart->lessThanOrEqualTo($modeStartedAt)) {
+            // Disconnected immediately: the whole interval is gap time.
+            // Convert in place so the timeline has no zero-length segment.
+            $open->forceFill([
+                'mode' => 'NON_SYSTEM_WORK',
+                'non_system_category' => self::DESKTOP_DISCONNECTED_CATEGORY,
+                'description' => self::DESKTOP_DISCONNECTED_DESCRIPTION,
+            ])->save();
+            $gap = $open;
+        } else {
+            $open->forceFill([
+                'ended_at_utc' => $gapStart->format('Y-m-d H:i:s.u'),
+                'ended_by_user_id' => null,
+                'ended_reason' => 'heartbeat_lost',
+            ])->save();
+            $gap = new AttendanceWorkModeInterval;
+            $gap->forceFill([
+                'attendance_day_id' => $session->attendance_day_id,
+                'attendance_session_id' => $session->getKey(),
+                'employee_id' => $session->employee_id,
+                'started_by_user_id' => $employee?->user_id,
+                'mode' => 'NON_SYSTEM_WORK',
+                'non_system_category' => self::DESKTOP_DISCONNECTED_CATEGORY,
+                'description' => self::DESKTOP_DISCONNECTED_DESCRIPTION,
+                'started_at_utc' => $gapStart->format('Y-m-d H:i:s.u'),
+            ])->save();
+        }
+
+        if (Schema::hasTable('audit_logs')) {
+            $this->audit->recordSystem('attendance.work_mode.desktop_disconnected_gap_started', 'attendance_work_mode_interval', (int) $gap->getKey(), [
+                'employee_id' => (int) $session->employee_id,
+                'attendance_session_id' => (int) $session->getKey(),
+                'desktop_device_id' => $session->desktop_device_id === null ? null : (int) $session->desktop_device_id,
+                'gap_started_at_utc' => $gap->started_at_utc->utc()->format('Y-m-d\TH:i:s.u\Z'),
+                'last_heartbeat_at_utc' => $latestHeartbeatAt?->format('Y-m-d\TH:i:s.u\Z'),
+            ]);
+        }
+
+        return true;
+    }
+
+    public static function isDesktopDisconnectedGap(AttendanceWorkModeInterval $interval): bool
+    {
+        return $interval->mode === 'NON_SYSTEM_WORK'
+            && $interval->non_system_category === self::DESKTOP_DISCONNECTED_CATEGORY;
+    }
+
+    /**
+     * Reconnect: a heartbeat with a valid binding closes the open
+     * desktop-disconnected gap and resumes SYSTEM_WORK. The attendance
+     * session itself was never closed. Returns the resumed interval, or
+     * null when there is no open gap (normal heartbeat, user-chosen
+     * Non System Work, or a break in progress).
+     */
+    public function resumeSystemWorkAfterDesktopReconnect(Employee $employee, User $actor, CarbonImmutable $now): ?AttendanceWorkModeInterval
+    {
+        if (! Schema::hasTable('attendance_work_mode_intervals')) {
+            return null;
+        }
+
+        return DB::transaction(function () use ($employee, $actor, $now): ?AttendanceWorkModeInterval {
+            $gap = AttendanceWorkModeInterval::query()
+                ->where('employee_id', $employee->getKey())
+                ->where('mode', 'NON_SYSTEM_WORK')
+                ->where('non_system_category', self::DESKTOP_DISCONNECTED_CATEGORY)
+                ->whereNull('ended_at_utc')
+                ->orderByDesc('started_at_utc')
+                ->lockForUpdate()
+                ->first();
+            if ($gap === null) {
+                return null;
+            }
+            $session = AttendanceSession::query()
+                ->whereKey($gap->attendance_session_id)
+                ->where('employee_id', $employee->getKey())
+                ->where('status', 'active')
+                ->whereNull('check_out_at_utc')
+                ->lockForUpdate()
+                ->first();
+            if ($session === null) {
+                return null;
+            }
+            if (Schema::hasTable('attendance_break_sessions')
+                && AttendanceBreakSession::query()
+                    ->where('attendance_session_id', $session->getKey())
+                    ->where('status', 'active')
+                    ->exists()) {
+                return null;
+            }
+
+            $gapStartedAt = CarbonImmutable::parse($gap->started_at_utc, 'UTC');
+            if ($now->lessThanOrEqualTo($gapStartedAt)) {
+                // Reconnected before the gap boundary (grace accounting):
+                // remove the gap and reopen the SYSTEM_WORK interval it
+                // had closed, restoring the original timeline.
+                $previous = AttendanceWorkModeInterval::query()
+                    ->where('attendance_session_id', $session->getKey())
+                    ->where('mode', 'SYSTEM_WORK')
+                    ->where('ended_reason', 'heartbeat_lost')
+                    ->where('ended_at_utc', $gap->started_at_utc)
+                    ->lockForUpdate()
+                    ->first();
+                $gap->delete();
+                if ($previous !== null) {
+                    $previous->forceFill([
+                        'ended_at_utc' => null,
+                        'ended_by_user_id' => null,
+                        'ended_reason' => null,
+                    ])->save();
+
+                    return $previous;
+                }
+
+                return null;
+            }
+
+            $gap->forceFill([
+                'ended_at_utc' => $now->format('Y-m-d H:i:s.u'),
+                'ended_by_user_id' => $actor->getKey(),
+                'ended_reason' => 'switched',
+            ])->save();
+            $resumed = new AttendanceWorkModeInterval;
+            $resumed->forceFill([
+                'attendance_day_id' => $session->attendance_day_id,
+                'attendance_session_id' => $session->getKey(),
+                'employee_id' => $session->employee_id,
+                'started_by_user_id' => $actor->getKey(),
+                'mode' => 'SYSTEM_WORK',
+                'non_system_category' => null,
+                'description' => null,
+                'started_at_utc' => $now->format('Y-m-d H:i:s.u'),
+            ])->save();
+            $this->audit->record($actor, 'attendance.work_mode.desktop_reconnected', 'attendance_work_mode_interval', (int) $resumed->getKey(), null, [
+                'attendance_session_id' => (int) $session->getKey(),
+                'gap_interval_id' => (int) $gap->getKey(),
+                'gap_started_at_utc' => $gapStartedAt->format('Y-m-d\TH:i:s.u\Z'),
+                'resumed_at_utc' => $now->format('Y-m-d\TH:i:s.u\Z'),
+            ]);
+
+            return $resumed;
+        }, 3);
+    }
+
+    /**
+     * Reconcile desktop-disconnected gaps against activity intervals that
+     * synced late: covered time becomes SYSTEM_WORK again (the synced
+     * intervals are the truth), uncovered time stays NON_SYSTEM_WORK.
+     * The timeline is rewritten segment-by-segment with no overlaps and
+     * no holes, so day classification never double-counts. Caller holds
+     * the sync transaction.
+     *
+     * @param  list<array{started_at_utc: CarbonImmutable, ended_at_utc: CarbonImmutable}>  $acceptedRanges
+     */
+    public function reconcileDesktopDisconnectedGaps(AttendanceSession $session, array $acceptedRanges, User $actor): int
+    {
+        if ($acceptedRanges === [] || ! Schema::hasTable('attendance_work_mode_intervals')) {
+            return 0;
+        }
+        $coverage = $this->mergeRanges($acceptedRanges);
+        $gaps = AttendanceWorkModeInterval::query()
+            ->where('attendance_session_id', $session->getKey())
+            ->where('mode', 'NON_SYSTEM_WORK')
+            ->where('non_system_category', self::DESKTOP_DISCONNECTED_CATEGORY)
+            ->orderBy('started_at_utc')
+            ->lockForUpdate()
+            ->get();
+
+        $reconciled = 0;
+        foreach ($gaps as $gap) {
+            $gapStart = CarbonImmutable::parse($gap->started_at_utc, 'UTC');
+            $gapEnd = $gap->ended_at_utc === null ? null : CarbonImmutable::parse($gap->ended_at_utc, 'UTC');
+            $overlaps = array_values(array_filter($coverage, static fn (array $range): bool => $range[1]->greaterThan($gapStart)
+                && ($gapEnd === null || $range[0]->lessThan($gapEnd))));
+            if ($overlaps === []) {
+                continue;
+            }
+            // For an open gap, reconcile only up to the last covered
+            // second; the uncovered tail stays an open gap.
+            $effectiveEnd = $gapEnd;
+            if ($effectiveEnd === null) {
+                foreach ($overlaps as $range) {
+                    if ($effectiveEnd === null || $range[1]->greaterThan($effectiveEnd)) {
+                        $effectiveEnd = $range[1];
+                    }
+                }
+            }
+            if ($effectiveEnd->lessThanOrEqualTo($gapStart)) {
+                continue;
+            }
+            $segments = $this->gapSegments($gapStart, $effectiveEnd, $overlaps);
+            if ($gapEnd === null) {
+                $segments[] = ['mode' => 'NON_SYSTEM_WORK', 'start' => $effectiveEnd, 'end' => null];
+            }
+            $segments = $this->mergeAdjacentSegments($segments);
+            if (count($segments) === 1 && $segments[0]['mode'] === 'NON_SYSTEM_WORK') {
+                continue;
+            }
+            $this->applyGapSegments($session, $gap, $segments, $actor);
+            $reconciled++;
+        }
+
+        return $reconciled;
+    }
+
+    /**
+     * @param  list<array{started_at_utc: CarbonImmutable, ended_at_utc: CarbonImmutable}>  $ranges
+     * @return list<array{0: CarbonImmutable, 1: CarbonImmutable}>
+     */
+    private function mergeRanges(array $ranges): array
+    {
+        $sorted = array_map(
+            static fn (array $range): array => [$range['started_at_utc'], $range['ended_at_utc']],
+            $ranges,
+        );
+        usort($sorted, static fn (array $a, array $b): int => $a[0]->getPreciseTimestamp(6) <=> $b[0]->getPreciseTimestamp(6));
+        $merged = [];
+        foreach ($sorted as [$start, $end]) {
+            $last = array_key_last($merged);
+            if ($last !== null && $start->lessThanOrEqualTo($merged[$last][1])) {
+                if ($end->greaterThan($merged[$last][1])) {
+                    $merged[$last][1] = $end;
+                }
+                continue;
+            }
+            $merged[] = [$start, $end];
+        }
+
+        return $merged;
+    }
+
+    /**
+     * @param  list<array{0: CarbonImmutable, 1: CarbonImmutable}>  $coverage
+     * @return list<array{mode: string, start: CarbonImmutable, end: CarbonImmutable}>
+     */
+    private function gapSegments(CarbonImmutable $gapStart, CarbonImmutable $gapEnd, array $coverage): array
+    {
+        $segments = [];
+        $cursor = $gapStart;
+        foreach ($coverage as [$coverStart, $coverEnd]) {
+            $start = $coverStart->greaterThan($gapStart) ? $coverStart : $gapStart;
+            $end = $coverEnd->lessThan($gapEnd) ? $coverEnd : $gapEnd;
+            if ($end->lessThanOrEqualTo($start) || $end->lessThanOrEqualTo($cursor)) {
+                continue;
+            }
+            if ($start->greaterThan($cursor)) {
+                $segments[] = ['mode' => 'NON_SYSTEM_WORK', 'start' => $cursor, 'end' => $start];
+            }
+            $segments[] = ['mode' => 'SYSTEM_WORK', 'start' => $start->greaterThan($cursor) ? $start : $cursor, 'end' => $end];
+            $cursor = $end;
+            if ($cursor->greaterThanOrEqualTo($gapEnd)) {
+                break;
+            }
+        }
+        if ($cursor->lessThan($gapEnd)) {
+            $segments[] = ['mode' => 'NON_SYSTEM_WORK', 'start' => $cursor, 'end' => $gapEnd];
+        }
+
+        return $segments;
+    }
+
+    /**
+     * @param  list<array{mode: string, start: CarbonImmutable, end: CarbonImmutable|null}>  $segments
+     * @return list<array{mode: string, start: CarbonImmutable, end: CarbonImmutable|null}>
+     */
+    private function mergeAdjacentSegments(array $segments): array
+    {
+        $merged = [];
+        foreach ($segments as $segment) {
+            if ($segment['end'] !== null && $segment['end']->lessThanOrEqualTo($segment['start'])) {
+                continue;
+            }
+            $last = array_key_last($merged);
+            if ($last !== null && $merged[$last]['mode'] === $segment['mode']
+                && $merged[$last]['end'] !== null && $merged[$last]['end']->equalTo($segment['start'])) {
+                $merged[$last]['end'] = $segment['end'];
+                continue;
+            }
+            $merged[] = $segment;
+        }
+
+        return $merged;
+    }
+
+    /** @param list<array{mode: string, start: CarbonImmutable, end: CarbonImmutable|null}> $segments */
+    private function applyGapSegments(AttendanceSession $session, AttendanceWorkModeInterval $gap, array $segments, User $actor): void
+    {
+        $originalEndedBy = $gap->ended_by_user_id;
+        $originalEndedReason = $gap->ended_reason;
+        $wasOpen = $gap->ended_at_utc === null;
+        $lastIndex = array_key_last($segments);
+
+        foreach ($segments as $index => $segment) {
+            $isLast = $index === $lastIndex;
+            if ($segment['end'] === null) {
+                $endedBy = null;
+                $endedReason = null;
+            } elseif ($isLast && ! $wasOpen) {
+                $endedBy = $originalEndedBy;
+                $endedReason = $originalEndedReason;
+            } elseif ($segment['mode'] === 'SYSTEM_WORK') {
+                $endedBy = null;
+                $endedReason = 'heartbeat_lost';
+            } else {
+                $endedBy = $actor->getKey();
+                $endedReason = 'switched';
+            }
+            $fields = [
+                'attendance_day_id' => $session->attendance_day_id,
+                'attendance_session_id' => $session->getKey(),
+                'employee_id' => $session->employee_id,
+                'started_by_user_id' => $gap->started_by_user_id,
+                'mode' => $segment['mode'],
+                'non_system_category' => $segment['mode'] === 'NON_SYSTEM_WORK' ? self::DESKTOP_DISCONNECTED_CATEGORY : null,
+                'description' => $segment['mode'] === 'NON_SYSTEM_WORK' ? self::DESKTOP_DISCONNECTED_DESCRIPTION : null,
+                'started_at_utc' => $segment['start']->format('Y-m-d H:i:s.u'),
+                'ended_at_utc' => $segment['end']?->format('Y-m-d H:i:s.u'),
+                'ended_by_user_id' => $endedBy,
+                'ended_reason' => $endedReason,
+            ];
+            if ($index === 0) {
+                $gap->forceFill($fields)->save();
+            } else {
+                $interval = new AttendanceWorkModeInterval;
+                $interval->forceFill($fields)->save();
+            }
+        }
+
+        if (Schema::hasTable('audit_logs')) {
+            $this->audit->recordSystem('attendance.work_mode.desktop_disconnected_gap_reconciled', 'attendance_work_mode_interval', (int) $gap->getKey(), [
+                'employee_id' => (int) $session->employee_id,
+                'attendance_session_id' => (int) $session->getKey(),
+                'segments' => array_map(static fn (array $segment): array => [
+                    'mode' => $segment['mode'],
+                    'started_at_utc' => $segment['start']->format('Y-m-d\TH:i:s.u\Z'),
+                    'ended_at_utc' => $segment['end']?->format('Y-m-d\TH:i:s.u\Z'),
+                ], $segments),
+            ]);
+        }
     }
 
     private function pairingEnforcementCutoff(): ?CarbonImmutable

@@ -402,6 +402,25 @@ test('only authorized System Work intervals persist active and idle classificati
   } finally { cleanup(); }
 });
 
+test('an all-day Non System Work session records zero Electron intervals', () => {
+  const { engine, store, cleanup, setNow } = fixture();
+  try {
+    // The employee clocks in and works ONLY in Non System Work all day
+    // (meetings, calls, field work): the companion never becomes eligible,
+    // so no activity interval is ever recorded — Electron tracking does
+    // not happen in Non System Work, by design (2026-12-13).
+    authorize(engine, 'session-nsw-only', 'NON_SYSTEM_WORK');
+    engine.sample('active', time(0), 0);
+    engine.sample('active', time(60), 60000);
+    engine.sample('idle', time(300), 300000);
+    setNow(3600);
+    engine.sample('active', time(3600), 3600000);
+    assert.equal(store.recent().length, 0);
+    assert.equal(engine.status().tracking, false);
+    assert.equal(engine.status().eligible, false);
+  } finally { cleanup(); }
+});
+
 test('connectivity changes split intervals and offline telemetry stays separately labelled', () => {
   const { engine, store, cleanup, setNow, setConnectivity } = fixture();
   try {
@@ -468,7 +487,7 @@ test('screen lock, suspend and resume leave telemetry gaps unclassified', () => 
   } finally { cleanup(); }
 });
 
-test('clock changes close at the last trusted sample and do not include the gap', () => {
+test('clock changes close at the last trusted sample, exclude the gap, and keep tracking', () => {
   const { engine, store, cleanup } = fixture();
   try {
     authorize(engine, 'session-d');
@@ -479,7 +498,12 @@ test('clock changes close at the last trusted sample and do not include the gap'
     assert.equal(beforeChange.end_reason, 'clock_changed');
     assert.equal(beforeChange.duration_seconds, 10);
     assert.equal(store.recent().length, 1);
-    assert.equal(engine.status().eligible, false);
+    // Tracking continuity: eligibility survives the jump; the next sample
+    // starts a fresh interval on the corrected clock.
+    assert.equal(engine.status().eligible, true);
+    engine.sample('active', new Date(time(10).getTime() + 190_000), 30_000);
+    assert.equal(engine.status().tracking, true);
+    assert.equal(store.recent().length, 2);
   } finally { cleanup(); }
 });
 
@@ -533,17 +557,57 @@ test('switching authorized sessions ends the prior interval exactly once', () =>
   } finally { cleanup(); }
 });
 
-test('signed offline authorization expires on wall or monotonic clock and collection stops at last sample', () => {
-  const { engine, store, cleanup } = fixture();
+test('lease lapse never stops local collection: recording continues offline and will sync', () => {
+  const { engine, store, cleanup, setNow, setConnectivity } = fixture();
   try {
     authorize(engine, 'session-expiry');
     engine.sample('active', time(0), 0);
     engine.sample('active', time(4), 4000);
+    // Outage: heartbeat cannot renew the 5-minute lease. Collection must
+    // continue past expiry (tracking continuity, 2026-12-13) — the old
+    // behaviour stopped at the last sample and quit the app.
+    setConnectivity('offline');
+    setNow(301);
     engine.sample('active', time(301), 301000);
-    const [row] = store.recent();
-    assert.equal(row.end_reason, 'authorization_expired');
-    assert.equal(row.ended_at_utc, time(4).toISOString());
+    setNow(900);
+    engine.sample('idle', time(900), 900000);
+    assert.equal(engine.status().eligible, true);
+    assert.equal(engine.status().tracking, true);
+    assert.equal(engine.status().offlineContinuation, true);
+    const rows = store.recent();
+    assert.ok(rows.length >= 2);
+    assert.ok(rows.every((row) => row.end_reason !== 'authorization_expired'));
+    // Buffered intervals stay pending locally for reconnect sync.
+    assert.ok(store.pendingBatches().length >= 1);
+  } finally { cleanup(); }
+});
+
+test('an expired stored lease restores offline collection after restart, a fresh one is required otherwise', () => {
+  const { engine, cleanup, setNow } = fixture();
+  try {
+    setNow(3600);
+    const authorization = {
+      serverSessionId: 'session-restored',
+      workModeIntervalId: 'mode-1',
+      offlineLease: {
+        lease_id: 'lease-restored',
+        issued_at_utc: time(0).toISOString(),
+        expires_at_utc: time(300).toISOString(),
+      },
+    };
+    engine.setEligibility({
+      authorized: true, connected: true, sessionId: 'session-restored',
+      workMode: 'SYSTEM_WORK', authorization,
+    });
     assert.equal(engine.status().eligible, false);
+    engine.setEligibility({
+      authorized: true, connected: true, sessionId: 'session-restored',
+      workMode: 'SYSTEM_WORK', authorization, allowExpiredLease: true,
+    });
+    assert.equal(engine.status().eligible, true);
+    assert.equal(engine.status().offlineContinuation, true);
+    engine.sample('active', time(3600), 3600000);
+    assert.equal(engine.status().tracking, true);
   } finally { cleanup(); }
 });
 

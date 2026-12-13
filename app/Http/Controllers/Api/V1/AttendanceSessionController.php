@@ -53,7 +53,21 @@ class AttendanceSessionController extends Controller
             'location.longitude' => ['required_with:location', 'numeric', 'between:-180,180'],
             'location.accuracy_meters' => ['required_with:location', 'numeric', 'gt:0'],
             'location.captured_at' => ['required_with:location', 'string', 'max:40'],
+            'work_summary' => ['sometimes', 'array'],
         ]);
+
+        // Mandatory logout work summary (Yash's rule, 2026-12-13): clock-out
+        // is blocked until the employee files the day's work task-wise.
+        // The deeper per-entry validation lives in AttendanceService::end.
+        if (! is_array($data['work_summary'] ?? null) || $data['work_summary'] === []) {
+            $message = 'Add a task-wise summary of today\'s work before clocking out. Every entry needs the task, the minutes spent, and what you did.';
+
+            return response()->json([
+                'message' => $message,
+                'code' => 'WORK_SUMMARY_REQUIRED',
+                'errors' => ['work_summary' => [$message]],
+            ], 422);
+        }
 
         return response()->json([
             'data' => $this->sessionPayload($attendance->end($this->actor($request), $request, (int) $session, $data)),
@@ -99,6 +113,7 @@ class AttendanceSessionController extends Controller
             'location_outcome' => $session->getAttribute('location_outcome'),
             'status' => $session->status,
             'policy_outcome' => $session->getAttribute('attendance_policy_outcome'),
+            'work_summary_outcome' => $session->getAttribute('work_summary_outcome'),
         ];
     }
 

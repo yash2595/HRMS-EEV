@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EmployeeWorkspaceDashboard } from './EmployeeWorkspace';
@@ -259,5 +259,98 @@ describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
     expect(JSON.parse(bodies[0] ?? '{}')).not.toHaveProperty('location');
     expect(JSON.parse(bodies[1] ?? '{}')).toHaveProperty('location');
     expect(mockedCaptureLoginLocation).toHaveBeenCalledTimes(1);
+  });
+
+  it('blocks clock-out until the task-wise work summary is filled, then posts it to /end', async () => {
+    // Mandatory logout summary: Clock out opens the form pre-filled from
+    // the day's tracked task time; submit stays disabled until every entry
+    // has minutes + a work-done note within the session length.
+    mockedCaptureLoginLocation.mockClear();
+    const endBodies: string[] = [];
+    let ended = false;
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+    const checkIn = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+    const trackedStart = new Date(Date.now() - 90 * 60 * 1000).toISOString();
+    const trackedEnd = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+    const okJson = (payload: unknown, status = 200) => new Response(JSON.stringify(payload), {
+      status,
+      headers: { 'Content-Type': 'application/json' },
+    });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/v1/desktop/status')) return okJson({ data: { connected: true, state: 'connected' } });
+      if (url.includes('/api/v1/dashboard')) {
+        return okJson({ data: { sections: { profile: { availability: 'ready', data: { employee_id: 9 } } } } });
+      }
+      if (url.includes('/work-mode-summary')) return okJson({ data: { work_date: today, activity: {}, live_activity: {} } });
+      if (url.includes('/api/v1/attendance/me/task-time/days/')) {
+        return okJson({ data: { work_date: today, intervals: [{
+          id: 1, project_id: 3, project_code: 'ALP', project_name: 'Alpha',
+          task_id: 11, task_code: 'ALP-T1', task_title: 'Build logout summary',
+          started_at_utc: trackedStart, ended_at_utc: trackedEnd, end_reason: 'paused', source: 'portal',
+        }] } });
+      }
+      if (url.includes('/api/v1/attendance/work-sessions/55/end') && init?.method === 'POST') {
+        endBodies.push(typeof init?.body === 'string' ? init.body : '');
+        ended = true;
+        return okJson({ data: {
+          id: 55, check_out_at_utc: new Date().toISOString(),
+          work_summary_outcome: {
+            tcr_report_id: 4, tcr_status: 'draft', tcr_total_minutes: 45, entries_added: 1, total_minutes: 45,
+            note: "Added to today's TCR draft. Review and submit it from the TCR page.",
+          },
+        } });
+      }
+      if (url.includes('/api/v1/attendance/me/days')) {
+        return okJson({ data: { data: [{
+          id: 5, work_date: today, status: 'open',
+          sessions: [{ id: 55, check_in_at_utc: checkIn, check_out_at_utc: ended ? new Date().toISOString() : null, breaks: [] }],
+        }] } });
+      }
+      if (url.includes('/api/v1/projects')) {
+        return okJson({ data: [{ id: 3, name: 'Alpha', project_code: 'ALP', status: 'active' }], meta: { per_page: 100, total: 1 } });
+      }
+      if (url.includes('/api/v1/attendance/me/task-time/current')) return okJson({ data: null });
+      return okJson({ data: [] });
+    });
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <EmployeeWorkspaceDashboard name="Bhardwaj" userId={7} officeId={1} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Clock out' }));
+
+    const form = await screen.findByRole('form', { name: /clock-out work summary/i });
+    const minutesInput = await within(form).findByLabelText(/Minutes for ALP-T1/i) as HTMLInputElement;
+    expect(minutesInput.value).toBe('60'); // pre-filled from tracked task time
+    const submit = within(form).getByRole('button', { name: 'Clock out' }) as HTMLButtonElement;
+    expect(submit.disabled).toBe(true); // no work-done note yet — logout blocked
+
+    fireEvent.change(within(form).getByLabelText(/Work done for ALP-T1/i), {
+      target: { value: 'Implemented the logout summary gate.' },
+    });
+    await waitFor(() => expect(submit.disabled).toBe(false));
+
+    // Claiming more minutes than the 2-hour session blocks again.
+    fireEvent.change(minutesInput, { target: { value: '999' } });
+    await waitFor(() => expect(submit.disabled).toBe(true));
+    expect(within(form).getByText(/more minutes than this session lasted/i)).toBeTruthy();
+
+    // Correcting the time unblocks; the corrected minutes are what posts.
+    fireEvent.change(minutesInput, { target: { value: '45' } });
+    await waitFor(() => expect(submit.disabled).toBe(false));
+    fireEvent.click(submit);
+
+    expect(await screen.findByText(/Added to today's TCR draft/i)).toBeTruthy();
+    expect(endBodies).toHaveLength(1);
+    expect(JSON.parse(endBodies[0] ?? '{}')).toEqual({
+      work_summary: [{ project_id: 3, project_task_id: 11, minutes: 45, work_done: 'Implemented the logout summary gate.' }],
+    });
+    expect(mockedCaptureLoginLocation).not.toHaveBeenCalled();
   });
 });

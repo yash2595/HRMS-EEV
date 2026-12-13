@@ -50,17 +50,17 @@ export function DesktopPresencePanel({ enabled = true }: { enabled?: boolean }) 
   return <section className="glass-card employee-data-card role-dashboard-card" aria-live="polite">
     <h2>Desktop connectivity</h2>
     {!enabled ? <p className="dashboard-empty">Desktop status is unavailable for this workspace.</p>
-      : query.isPending ? <p role="status">Loading authorized desktop status…</p>
+      : query.isPending ? <p role="status" className="dashboard-empty">Loading authorized desktop status…</p>
         : query.isError ? <p role="alert" className="status error">{query.error instanceof ApiError && query.error.status === 426 ? 'Live desktop telemetry requires an HTTPS connection.' : 'Desktop status could not be refreshed for this workspace.'}</p>
           : rows.length === 0 ? <p className="dashboard-empty">No active paired desktop devices are in this authorized scope.</p>
             : <div className="employee-table-wrap"><table><thead><tr><th>Employee</th><th>Connection</th><th>Work state</th><th>Last heartbeat</th></tr></thead>
               <tbody>{rows.map((row) => <tr key={`${row.employee_id}:${row.device_name ?? 'device'}`}>
                 <td>{row.employee_name}{row.device_name ? ` · ${row.device_name}` : ''}</td>
-                <td>{row.connection_state}</td>
+                <td><span className={`role-field role-status-badge ${row.connection_state === 'online' ? 'status-active' : row.connection_state === 'offline' ? 'status-rejected' : 'status-draft'}`}>{row.connection_state}</span></td>
                 <td>{workLabels[row.work_state] ?? row.work_state.replaceAll('_', ' ')}</td>
                 <td>{heartbeatAge(row.last_heartbeat_at_utc, query.data?.meta?.server_time_utc)}</td>
               </tr>)}</tbody></table></div>}
     {enabled && query.data && refreshedAt > 0 && <p className="status">{transport === 'websocket' || transport === 'sse' ? <><span className="anim-live-dot" aria-hidden="true">●</span> {realtimeTransportLabel(transport)}</> : 'Refreshed'} {new Date(refreshedAt).toLocaleTimeString()}{transport === 'websocket' || transport === 'sse' ? ' · refreshes as activity arrives.' : ' · updates every 15 seconds.'}</p>}
-    {query.isError && enabled && <button className="secondary-button" onClick={() => void query.refetch()}>Retry</button>}
+    {query.isError && enabled && <div className="role-action-row"><button className="secondary-button" onClick={() => void query.refetch()}>Retry</button></div>}
   </section>;
 }

@@ -116,7 +116,7 @@ export function OrientationVoiceSetup({ voice, employees, onSaved }: Orientation
             Current voice: {String(currentVoice?.provider ?? '')} · Voice ID {String(currentVoice?.voice_id ?? '')}
             {currentVoice?.model ? ` · Model ${currentVoice.model}` : ''}. The API key is stored on the server and never shown here.
           </p>}
-      <form className="role-form" onSubmit={(event) => void saveVoice(event)}>
+      <form className="role-form role-form-grid" onSubmit={(event) => void saveVoice(event)}>
         <label>Provider
           <select value={provider} onChange={(e) => setProvider(e.target.value as VoiceProvider)}>
             <option value="elevenlabs">ElevenLabs</option>
@@ -145,7 +145,7 @@ export function OrientationVoiceSetup({ voice, employees, onSaved }: Orientation
 
       <h3>Manual greeting override</h3>
       <p className="status">Only for a single name that needs a different clip. Normal greetings are generated automatically — do not upload per candidate.</p>
-      <form className="role-form" onSubmit={(event) => void uploadOverride(event)}>
+      <form className="role-form role-form-grid" onSubmit={(event) => void uploadOverride(event)}>
         <label>Employee
           <select required value={overrideEmployeeId} onChange={(e) => setOverrideEmployeeId(e.target.value)}>
             <option value="">Select employee</option>

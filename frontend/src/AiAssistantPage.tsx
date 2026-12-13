@@ -46,10 +46,10 @@ function AssistantResultView({ payload }: { payload: Record<string, unknown> }) 
       {citations.length > 0 && (
         <div className="dashboard-group">
           <h4>Policy citations</h4>
-          <ul>{citations.map((cite, idx) => (
-            <li key={String(cite.policy_id ?? idx)}>
+          <ul className="data-card-list">{citations.map((cite, idx) => (
+            <li className="data-card-item" key={String(cite.policy_id ?? idx)}>
               <strong>{String(cite.title ?? formatFieldLabel(String(cite.policy_type ?? 'Policy')))}</strong>
-              <span>Version {String(cite.version ?? '—')}</span>
+              <span className="role-field role-status-badge">Version {String(cite.version ?? '—')}</span>
             </li>
           ))}</ul>
         </div>
@@ -78,7 +78,7 @@ function AssistantResultView({ payload }: { payload: Record<string, unknown> }) 
       {actionItems.length > 0 && (
         <div className="dashboard-group">
           <h4>Action items</h4>
-          <ul>{actionItems.map((item, idx) => <li key={idx}><span>{item}</span></li>)}</ul>
+          <ul className="data-card-list">{actionItems.map((item, idx) => <li className="data-card-item" key={idx}><span>{item}</span></li>)}</ul>
         </div>
       )}
     </div>;
@@ -90,8 +90,8 @@ function AssistantResultView({ payload }: { payload: Record<string, unknown> }) 
     return <div className="ai-result" aria-live="polite">
       <h3>Project finance insights — review before use</h3>
       {insights.length > 0 && (
-        <ul>{insights.map((ins, idx) => (
-          <li key={idx}>
+        <ul className="data-card-list">{insights.map((ins, idx) => (
+          <li className="data-card-item" key={idx}>
             <strong>{String(ins.message ?? '')}</strong>
             {Array.isArray(ins.metric_keys) && ins.metric_keys.length > 0 && (
               <span> ({ins.metric_keys.map((k) => formatFieldLabel(String(k))).join(', ')})</span>
@@ -143,9 +143,9 @@ export function AiAssistantPage() {
       <p>Suggestions use authorized records and require your review. Nothing is saved by this assistant.</p></div>
       <div className="hero-date">{capabilities.data?.runtime_configured ? capabilities.data.model : 'Local runtime disabled'}</div>
     </div>
-    {capabilities.isPending && <p className="status" role="status">Checking workspace permissions…</p>}
-    {capabilities.isError && <div className="ai-notice error" role="alert">Capabilities could not be verified. Assistant actions remain closed.
-      <button type="button" onClick={() => void capabilities.refetch()}>Retry</button></div>}
+    {capabilities.isPending && <p className="dashboard-empty" role="status">Checking workspace permissions…</p>}
+    {capabilities.isError && <div className="form-error status-action-row" role="alert"><span>Capabilities could not be verified. Assistant actions remain closed.</span>
+      <button className="secondary-button" type="button" onClick={() => void capabilities.refetch()}>Retry</button></div>}
     {capabilities.data && <>
       {!capabilities.data.runtime_configured && <p className="ai-notice" role="status">Local AI is disabled in this environment. No request will be sent until the private local runtime is enabled.</p>}
       <div className="ai-feature-grid" aria-label="Assistant features">
@@ -160,7 +160,7 @@ export function AiAssistantPage() {
       </div>
       {selected?.available && <form className="glass-card ai-form" onSubmit={submit}>
         <h2>{assistantFeatures.find((item) => item.id === feature)?.label}</h2>
-        <p>{assistantFeatures.find((item) => item.id === feature)?.description}</p>
+        <p className="page-lead">{assistantFeatures.find((item) => item.id === feature)?.description}</p>
         {feature === 'tcr_draft' && <label>Work date
           <input type="date" value={values.workDate} max={todayInBusinessTimezone()} onChange={(event) => setValues({ ...values, workDate: event.target.value })} required />
         </label>}

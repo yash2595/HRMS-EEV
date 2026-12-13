@@ -17,6 +17,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
 
@@ -219,7 +220,15 @@ class WorkScheduleService
             'version' => ['required', 'integer', 'min:1', 'max:65535'],
             'name' => ['required', 'string', 'max:120'],
             'timezone' => ['required', 'string', 'max:64'],
+            'is_default' => ['sometimes', 'boolean'],
         ])->validate();
+        $data['is_default'] = (bool) ($data['is_default'] ?? false);
+        if (! Schema::hasColumn('weekly_work_schedules', 'is_default')) {
+            if ($data['is_default']) {
+                throw ValidationException::withMessages(['is_default' => 'The common shift is unavailable until the schedule migration has run.']);
+            }
+            unset($data['is_default']);
+        }
 
         if (! in_array($data['timezone'], DateTimeZone::listIdentifiers(DateTimeZone::ALL_WITH_BC), true)) {
             throw ValidationException::withMessages(['timezone' => 'Timezone must be a recognized IANA timezone.']);
@@ -237,8 +246,16 @@ class WorkScheduleService
                 }
             }
             $this->assertScheduleScope($currentActor, isset($data['department_id']) ? (int) $data['department_id'] : null, isset($data['team_id']) ? (int) $data['team_id'] : null);
+            if (! empty($data['is_default'])) {
+                // The common shift applies to everyone, so only a global
+                // schedule manager may move it.
+                $this->assertGlobalSchedulePermission($currentActor);
+            }
             try {
                 $schedule = WeeklyWorkSchedule::query()->create($data);
+                if ($schedule->is_default) {
+                    $this->makeOnlyDefaultSchedule($currentActor, $schedule);
+                }
                 $this->audit->record($currentActor, 'schedule.week_created', 'weekly_work_schedule', $schedule->id, null, $this->scheduleAuditState($schedule));
 
                 return $schedule;
@@ -259,16 +276,26 @@ class WorkScheduleService
             $schedule = WeeklyWorkSchedule::query()->whereKey($scheduleId)->lockForUpdate()->firstOrFail();
             $this->assertScheduleScope($currentActor, $schedule->department_id, $schedule->team_id);
 
-            if ($schedule->status !== 'draft') {
-                throw ValidationException::withMessages(['schedule' => 'Published schedule versions are immutable; create a new version for changes.']);
-            }
-
             $data = Validator::make($attributes, [
                 'name' => ['sometimes', 'required', 'string', 'max:120'],
                 'timezone' => ['sometimes', 'required', 'string', 'max:64'],
+                'is_default' => ['sometimes', 'boolean'],
             ])->validate();
             if ($data === []) {
                 throw ValidationException::withMessages(['schedule' => 'At least one draft schedule field must be supplied.']);
+            }
+            if (array_key_exists('is_default', $data)) {
+                if (! Schema::hasColumn('weekly_work_schedules', 'is_default')) {
+                    throw ValidationException::withMessages(['is_default' => 'The common shift is unavailable until the schedule migration has run.']);
+                }
+                $data['is_default'] = (bool) $data['is_default'];
+                // The common shift applies to everyone, so only a global
+                // schedule manager may move or clear it.
+                $this->assertGlobalSchedulePermission($currentActor);
+            }
+            $onlyCommonShiftChange = array_keys($data) === ['is_default'];
+            if ($schedule->status !== 'draft' && ! $onlyCommonShiftChange) {
+                throw ValidationException::withMessages(['schedule' => 'Published schedule versions are immutable; create a new version for changes.']);
             }
             if (isset($data['timezone']) && ! in_array($data['timezone'], DateTimeZone::listIdentifiers(DateTimeZone::ALL_WITH_BC), true)) {
                 throw ValidationException::withMessages(['timezone' => 'Timezone must be a recognized IANA timezone.']);
@@ -277,6 +304,9 @@ class WorkScheduleService
             $before = $this->scheduleAuditState($schedule);
             $schedule->fill($data);
             $schedule->save();
+            if (($data['is_default'] ?? false) === true) {
+                $this->makeOnlyDefaultSchedule($currentActor, $schedule);
+            }
             $this->audit->record($currentActor, 'schedule.week_updated', 'weekly_work_schedule', $schedule->id, $before, $this->scheduleAuditState($schedule));
 
             return $schedule->refresh();
@@ -358,6 +388,9 @@ class WorkScheduleService
             $schedule->status = 'published';
             $schedule->published_at = CarbonImmutable::now('UTC');
             $schedule->save();
+            if ($schedule->is_default) {
+                $this->makeOnlyDefaultSchedule($currentActor, $schedule);
+            }
             $this->audit->record($currentActor, 'schedule.week_published', 'weekly_work_schedule', $schedule->id, $before, $this->scheduleAuditState($schedule));
 
             return $schedule->refresh();
@@ -382,6 +415,9 @@ class WorkScheduleService
 
             $before = $this->scheduleAuditState($schedule);
             $schedule->status = 'archived';
+            if (Schema::hasColumn('weekly_work_schedules', 'is_default')) {
+                $schedule->is_default = false;
+            }
             $schedule->archived_at = CarbonImmutable::now('UTC');
             $schedule->save();
             $this->audit->record($currentActor, 'schedule.week_archived', 'weekly_work_schedule', $schedule->id, $before, $this->scheduleAuditState($schedule));
@@ -771,7 +807,31 @@ class WorkScheduleService
     /** @return array<string, mixed> */
     private function scheduleAuditState(WeeklyWorkSchedule $schedule): array
     {
-        return $schedule->only(['department_id', 'team_id', 'code', 'version', 'name', 'timezone', 'status']);
+        $state = $schedule->only(['department_id', 'team_id', 'code', 'version', 'name', 'timezone', 'status']);
+        $state['is_default'] = (bool) ($schedule->is_default ?? false);
+
+        return $state;
+    }
+
+    private function makeOnlyDefaultSchedule(User $actor, WeeklyWorkSchedule $schedule): void
+    {
+        if (! Schema::hasColumn('weekly_work_schedules', 'is_default')) {
+            return;
+        }
+
+        $others = WeeklyWorkSchedule::query()
+            ->where('is_default', true)
+            ->whereKeyNot($schedule->getKey())
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get();
+
+        foreach ($others as $other) {
+            $before = $this->scheduleAuditState($other);
+            $other->is_default = false;
+            $other->save();
+            $this->audit->record($actor, 'schedule.week_updated', 'weekly_work_schedule', $other->id, $before, $this->scheduleAuditState($other));
+        }
     }
 
     /** @return array<string, mixed> */

@@ -22,12 +22,23 @@ class ActivityEngine {
     this.lastState = null;
   }
 
-  setEligibility({ authorized, sessionId, workMode, onBreak = false, connected = true, authorization = null }) {
+  setEligibility({ authorized, sessionId, workMode, onBreak = false, connected = true, authorization = null, allowExpiredLease = false }) {
     const leaseExpiry = Date.parse(authorization?.offlineLease?.expires_at_utc ?? '');
     const leaseIssuedRaw = Date.parse(authorization?.offlineLease?.issued_at_utc ?? '');
     const leaseIssuedMs = Number.isFinite(leaseIssuedRaw) ? leaseIssuedRaw : null;
+    // Tracking continuity (2026-12-13): once the server has authorized
+    // System Work, a lapsed 5-minute lease must not stop local collection.
+    // The signed lease remains the identity evidence for buffered
+    // intervals; the server re-authenticates the device on reconnect and
+    // accepts late intervals only inside the attendance-session bounds.
+    // allowExpiredLease is used when restoring that same authorization
+    // after an app restart during an outage. Explicit server state
+    // (break / Non System Work / logout / pause) still stops collection
+    // through authorized=false.
+    const leaseUsable = Number.isFinite(leaseExpiry)
+      && (leaseExpiry > this.now().getTime() || allowExpiredLease === true);
     const next = authorized === true && connected === true && onBreak === false && workMode === 'SYSTEM_WORK'
-      && typeof sessionId === 'string' && Number.isFinite(leaseExpiry) && leaseExpiry > this.now().getTime()
+      && typeof sessionId === 'string' && leaseUsable
       ? { sessionId, workMode, authorization, leaseIssuedMs, leaseExpiry, monotonicExpiry: this.monotonicNow() + (leaseExpiry - this.now().getTime()) }
       : null;
     if (this.eligibility && (!next || next.sessionId !== this.eligibility.sessionId
@@ -67,11 +78,9 @@ class ActivityEngine {
   }
 
   sample(idleState, wall = this.now(), monotonicMs = Number(process.hrtime.bigint() / 1_000_000n), transitionAt = wall) {
-    if (this.eligibility && (wall.getTime() >= this.eligibility.leaseExpiry || monotonicMs >= this.eligibility.monotonicExpiry)) {
-      this.stop(this.lastSample?.wall ?? wall, 'authorization_expired');
-      this.eligibility = null;
-      this.lastSample = null;
-    }
+    // Lease expiry deliberately does NOT stop sampling: collection
+    // continues locally under the last server authorization and syncs
+    // when the heartbeat reconnects (tracking continuity, 2026-12-13).
     if (idleState === 'locked') this.setScreenLocked(true);
     if (!this.eligibility || this.breakActive || this.suspended || this.screenLocked || !['active', 'idle'].includes(idleState)) {
       this.stop(this.lastSample?.wall ?? wall, this.suspended ? 'system_suspend' : this.screenLocked ? 'screen_locked' : 'telemetry_unavailable');
@@ -81,8 +90,11 @@ class ActivityEngine {
     }
 
     if (this.lastSample && this.hasClockJump(wall, monotonicMs)) {
+      // Close at the last trusted sample so the jump itself is never
+      // counted, but keep eligibility: the next sample starts a fresh
+      // interval on the corrected clock instead of tracking stopping
+      // until the next heartbeat (tracking continuity, 2026-12-13).
       this.stop(this.lastSample.wall, 'clock_changed');
-      this.eligibility = null;
       this.lastSample = null;
       this.lastState = null;
       return this.status();
@@ -176,6 +188,9 @@ class ActivityEngine {
       state: this.activeInterval?.state ?? null,
       sessionRef: this.eligibility?.sessionId ?? null,
       authorizedUntilUtc: this.eligibility ? new Date(this.eligibility.leaseExpiry).toISOString() : null,
+      // True once the signed lease window has lapsed but local collection
+      // is continuing offline under the last authorization (will sync).
+      offlineContinuation: Boolean(this.eligibility) && this.now().getTime() >= this.eligibility.leaseExpiry,
     };
   }
 }

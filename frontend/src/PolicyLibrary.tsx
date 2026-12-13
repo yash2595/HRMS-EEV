@@ -108,14 +108,14 @@ export function PolicyManagement() {
       <button className="primary-button" type="submit" disabled={upload.isPending || !file}>{upload.isPending ? 'Scanning and saving…' : 'Upload private draft'}</button>
     </form>
     {error && <p className="status error" role="alert">{error}</p>}{notice && <p className="status" role="status">{notice}</p>}
-    {query.isPending && <p role="status">Loading policy library…</p>}
+    {query.isPending && <p role="status" className="dashboard-empty">Loading policy library…</p>}
     {query.isError && <p className="status error" role="alert">Private policy library could not be loaded.</p>}
-    {query.data && activePolicies.length === 0 && <p className="status">No active company policies have been uploaded yet.</p>}
+    {query.data && activePolicies.length === 0 && <p className="dashboard-empty">No active company policies have been uploaded yet.</p>}
     {activePolicies.map((policy) => {
       const isEditing = editingId === policy.id;
       return <article className="onboarding-record" key={policy.id}>
         <strong>{policy.title}</strong>
-        <span>{policy.policy_type.replaceAll('_', ' ')} · v{policy.version} · {policy.media_type.toUpperCase()} · {displayBytes(policy.size_bytes)} · {policy.mandatory ? 'Required' : 'Optional'} · {policy.status}</span>
+        <span>{policy.policy_type.replaceAll('_', ' ')} · v{policy.version} · {policy.media_type.toUpperCase()} · {displayBytes(policy.size_bytes)} · {policy.mandatory ? 'Required' : 'Optional'} · <span className={`role-field role-status-badge status-${policy.status}`}>{policy.status}</span></span>
         <span>{policy.original_filename || 'Private policy file'}</span>
         <div className="onboarding-actions">
           <a className="secondary-button" href={`/api/v1/onboarding/policies/manage/${policy.id}/content`} target="_blank" rel="noreferrer">Preview private file</a>
@@ -150,14 +150,14 @@ export function EmployeePolicyLibrary() {
   return <section className="glass-card employee-data-card policy-library">
     <h2>Company policies</h2>
     <p>Published policies are available only to signed-in, authorized employees.</p>
-    {query.isPending && <p role="status">Loading company policies…</p>}
+    {query.isPending && <p role="status" className="dashboard-empty">Loading company policies…</p>}
     {query.isError && <p className="status error" role="alert">Company policies could not be loaded.</p>}
-    {query.data && policies.length === 0 && <p className="status">No published policies are available.</p>}
+    {query.data && policies.length === 0 && <p className="dashboard-empty">No published policies are available.</p>}
     {policies.map((policy) => {
       const path = policyContentPath(policy.content_url);
       return <article className="onboarding-record" key={policy.id}>
         <strong>{policy.title || policy.policy_type.replaceAll('_', ' ')}</strong>
-        <span>Version {policy.version} · {policy.media_type.toUpperCase()} · {policy.mandatory ? 'Required' : 'Optional'} · {policy.accepted ? 'Accepted' : 'Review required'}</span>
+        <span>Version {policy.version} · {policy.media_type.toUpperCase()} · {policy.mandatory ? 'Required' : 'Optional'} · <span className={`role-field role-status-badge ${policy.accepted ? 'status-approved' : 'status-pending'}`}>{policy.accepted ? 'Accepted' : 'Review required'}</span></span>
         {path && policy.media_type === 'mp4'
           ? <video className="orientation-video" src={path} controls playsInline preload="metadata" aria-label={`${policy.title} policy video`} />
           : path && <button type="button" className="secondary-button" onClick={() => {

@@ -7,13 +7,14 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
-#[Fillable(['department_id', 'team_id', 'code', 'version', 'name', 'timezone'])]
+#[Fillable(['department_id', 'team_id', 'code', 'version', 'name', 'timezone', 'is_default'])]
 class WeeklyWorkSchedule extends Model
 {
     protected function casts(): array
     {
         return [
             'version' => 'integer',
+            'is_default' => 'boolean',
             'published_at' => 'immutable_datetime',
             'archived_at' => 'immutable_datetime',
         ];

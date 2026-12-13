@@ -41,9 +41,11 @@ export function OrientationAcknowledgement({ initialAcknowledgedAt }: { initialA
 
   return (
     <div className="onboarding-stage">
+      <div className="onboarding-actions">
       <button type="button" className="primary-button" disabled={busy} onClick={() => void acknowledge()}>
         {busy ? 'Recording acknowledgement…' : 'I have completed the orientation'}
       </button>
+      </div>
       {error && <p role="alert" className="form-error">{error}</p>}
     </div>
   );

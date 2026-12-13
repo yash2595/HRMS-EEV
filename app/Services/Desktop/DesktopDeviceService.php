@@ -393,6 +393,14 @@ class DesktopDeviceService
             }
 
             $systemAccessSessionId = $boundSessionId;
+            // Reconnect (2026-12-13): a heartbeat with a valid binding
+            // closes any open desktop-disconnected NON_SYSTEM_WORK gap and
+            // resumes SYSTEM_WORK before the work context is read, so this
+            // very heartbeat can authorize collection again. The gap time
+            // stays classified Non System Work unless buffered intervals
+            // later sync over it and reconcile it.
+            app(\App\Services\Attendance\WorkModeService::class)
+                ->resumeSystemWorkAfterDesktopReconnect($employee, $user, $now);
             $context = $this->currentWorkContext($employee, $now);
             $officeCheckInVerified = $context['session'] instanceof AttendanceSession
                 && $context['session']->work_mode === 'office'

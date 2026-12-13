@@ -377,7 +377,7 @@ export function OrientationVideoPlayer({
     <div
       ref={containerRef}
       className="orientation-player-shell"
-      style={{ display: 'grid', gap: 10, background: 'rgba(6, 14, 18, 0.92)', padding: 14, borderRadius: 12 }}
+      style={{ display: 'grid', gap: 10, background: 'rgba(6, 14, 18, 0.92)', color: '#eef7f4', padding: 14, border: '1px solid rgba(255,255,255,0.14)', borderRadius: 16 }}
       onKeyDown={(e) => {
         if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
         if (e.key === ' ' || e.key.toLowerCase() === 'k') { e.preventDefault(); togglePlay(); }
@@ -530,7 +530,7 @@ export function OrientationVideoPlayer({
       )}
 
       {attentionPrompt && (
-        <div className="onboarding-stage" role="alertdialog" aria-label="Attention check" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+        <div className="onboarding-stage" role="alertdialog" aria-label="Attention check" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <span>Are you still watching? Confirm to continue playback credit.</span>
           <button type="button" className="primary-button" style={{ minHeight: 44 }} onClick={() => {
             lastInteractionRef.current = Date.now();

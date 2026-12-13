@@ -91,7 +91,9 @@ describe('idle exceptions helpers', () => {
     expect(formatIdleTimestamp('not-a-date')).toBe('not-a-date');
     const formatted = formatIdleTimestamp('2026-12-11T09:02:00+00:00');
     expect(formatted).not.toBe('2026-12-11T09:02:00+00:00');
-    expect(formatted).toMatch(/09:02/);
+    // Rendered in the viewer's local timezone (09:02 UTC is 14:32 IST),
+    // so assert the formatted date, not a hardcoded clock time.
+    expect(formatted).toMatch(/Dec 11/);
   });
 });
 

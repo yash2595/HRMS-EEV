@@ -1629,6 +1629,8 @@ class AttendanceFoundationTest extends TestCase
             $attendance->end($context['user'], $request, $session->id, ['location' => [
                 'latitude' => 12.9716, 'longitude' => 77.5946, 'accuracy_meters' => 10,
                 'captured_at' => '2026-12-02T06:20:00Z',
+            ], 'work_summary' => [
+                ['minutes' => 10, 'work_done' => 'Reviewed the client plan and prepared the day task list.'],
             ]]);
 
             try {
@@ -1784,6 +1786,8 @@ class AttendanceFoundationTest extends TestCase
             $attendance->end($context['user'], $request, $session->id, ['location' => [
                 'latitude' => 12.9716, 'longitude' => 77.5946, 'accuracy_meters' => 10,
                 'captured_at' => '2026-12-02T07:00:00Z',
+            ], 'work_summary' => [
+                ['minutes' => 30, 'work_done' => 'Worked through the planned system tasks and the team meeting.'],
             ]]);
             $this->assertSame('session_ended', $resumed->fresh()->ended_reason);
             $this->assertNull($modes->current($context['user'], $session->id));
@@ -1836,6 +1840,9 @@ class AttendanceFoundationTest extends TestCase
             app(AttendanceService::class)->end($context['user'], Request::create('/end', 'POST'), $session->id, [
                 'location' => ['latitude' => 12.9716, 'longitude' => 77.5946, 'accuracy_meters' => 10,
                     'captured_at' => '2026-12-02T17:30:00Z'],
+                'work_summary' => [
+                    ['minutes' => 30, 'work_done' => 'Completed the scheduled shift work and handover notes.'],
+                ],
             ]);
             $summaries = app(AttendanceWorkSummaryService::class);
             $pending = $summaries->own($context['user'], '2026-12-02');

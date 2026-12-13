@@ -130,8 +130,8 @@ function formatVideoClock(totalSeconds: number): string {
 
 function CandidateOnboarding({ employeeId }: { employeeId: number }) {
   const query = useQuery({ queryKey: ['candidate-onboarding', employeeId], queryFn: () => loadCandidate(employeeId), staleTime: 0 });
-  if (query.isPending) return <Panel title="Candidate onboarding"><p role="status">Loading your securely saved onboarding…</p></Panel>;
-  if (query.isError || !query.data) return <Panel title="Candidate onboarding"><p role="alert">{errorText(query.error)}</p><button className="primary-button" onClick={() => void query.refetch()}>Retry</button></Panel>;
+  if (query.isPending) return <Panel title="Candidate onboarding"><p role="status" className="dashboard-empty">Loading your securely saved onboarding…</p></Panel>;
+  if (query.isError || !query.data) return <Panel title="Candidate onboarding"><p role="alert" className="form-error">{errorText(query.error)}</p><button className="primary-button" onClick={() => void query.refetch()}>Retry</button></Panel>;
   return <CandidateForm employeeId={employeeId} snapshot={query.data} />;
 }
 
@@ -662,11 +662,11 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
       return <Panel title="Step 2 · Company Policy Documents">
       <p className="status">Read each policy in this page. Scroll inside every PDF to its last page, then confirm acceptance right below the last page to unlock the orientation video.</p>
       {snapshot.policies.length === 0 && <p className="form-error" role="status">No current published policies are uploaded yet. HR or Admin must publish at least one policy PDF before you can continue.</p>}
-      {policiesLoading && <p role="status">Loading company policy documents…</p>}
+      {policiesLoading && <p role="status" className="dashboard-empty">Loading company policy documents…</p>}
       <div className="combined-policy-document">
         {snapshot.policies.map((policy, idx) => <div className="onboarding-record" key={policy.id}>
           <strong>{idx + 1}. {policy.title || formatEnumText(policy.policy_type)} · Version {policy.version}</strong>
-          <span>{policy.mandatory ? 'Required' : 'Optional'} · {policy.accepted ? 'Accepted' : 'Pending acceptance'}</span>
+          <span>{policy.mandatory ? 'Required' : 'Optional'} · <span className={`role-field role-status-badge ${policy.accepted ? 'status-approved' : 'status-pending'}`}>{policy.accepted ? 'Accepted' : 'Pending acceptance'}</span></span>
           {policyDocsState.key === policyKey && policyDocsState.blobs[policy.id]
             ? <PolicyPdfReader key={`${policy.id}:${policy.sha256}`} blob={policyDocsState.blobs[policy.id]} title={policy.title || formatEnumText(policy.policy_type)}
                 readCompleted={policy.read_completed || policy.accepted} onReachedEnd={() => markPolicyRead(policy.id)}
@@ -738,7 +738,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
         </> : snapshot.orientation.player_provider === 'youtube' && youtubeEmbedSrc ? <>
           <p className="status">Playback pauses if you switch tabs or apps. YouTube controls its logo and links; HR must use a private video upload to keep playback entirely in this app.</p>
           <div aria-hidden={showGreeting} style={showGreeting ? { height: 0, overflow: 'hidden', visibility: 'hidden' } : undefined}>
-          <iframe id="onboarding-youtube-player" ref={youtubeRef} title="HR Orientation Video" src={youtubeEmbedSrc} allow="autoplay; encrypted-media" style={{ width: '100%', height: 420, border: 0, borderRadius: 12 }}
+          <iframe id="onboarding-youtube-player" ref={youtubeRef} title="HR Orientation Video" src={youtubeEmbedSrc} allow="autoplay; encrypted-media" style={{ display: 'block', width: '100%', height: 420, border: 0, borderRadius: 12, background: '#000' }}
             onLoad={() => {
               try {
                 youtubeRef.current?.contentWindow?.postMessage(JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }), '*');
@@ -784,7 +784,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
       <Field label="Mobile number" type="tel" maxLength={10} pattern="[0-9]{10}" placeholder="10-digit mobile number" value={personal.mobile_number ?? ''} onChange={(value) => updateField('mobile_number', value.replace(/\D/g, '').slice(0, 10))} required />
       <Field label="Alternate number" type="tel" maxLength={10} pattern="[0-9]{10}" placeholder="Optional 10-digit phone" value={personal.alternate_number ?? ''} onChange={(value) => updateField('alternate_number', value.replace(/\D/g, '').slice(0, 10))} />
       <button className="primary-button" disabled={busy || submitted}>{busy ? 'Saving…' : 'Save personal details'}</button>
-    </form><div className="onboarding-divider"><strong>Profile photograph (optional)</strong><p>Upload a JPEG or PNG image up to 5 MB if available. No minimum image dimensions are required.</p>
+    </form><div className="onboarding-divider"><strong>Profile photograph (optional)</strong><p className="status">Upload a JPEG or PNG image up to 5 MB if available. No minimum image dimensions are required.</p>
       <input aria-label="Upload profile photograph" className="onboarding-file-input" type="file" accept="image/jpeg,image/png" disabled={busy || submitted}
         onChange={(event) => { const file = event.target.files?.[0]; event.currentTarget.value = ''; void upload('passport_photo', file); }} />
       {personal.photo_document_id && <div className="document-row" style={{ marginTop: 10 }}>
@@ -1287,7 +1287,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
       };
 
       return <><Panel title="Employment classification">
-        <p>Select Fresher or Experienced. Experienced candidates must enter total experience and the number of previous organisations to generate each organisation form.</p>
+        <p className="status">Select Fresher or Experienced. Experienced candidates must enter total experience and the number of previous organisations to generate each organisation form.</p>
         <form className="onboarding-form" onSubmit={(event) => {
           event.preventDefault();
           const payload = buildEmploymentClassification(classification);
@@ -1612,7 +1612,7 @@ function CandidateForm({ employeeId, snapshot }: { employeeId: number; snapshot:
           <strong>Other &amp; additional documents (optional)</strong>
           <div className="onboarding-record">
             <strong>All uploaded documents</strong>
-            {documentOptions.length === 0 ? <p>No documents uploaded yet.</p> : documentOptions.map((doc: DocumentItem) => (
+            {documentOptions.length === 0 ? <p className="dashboard-empty">No documents uploaded yet.</p> : documentOptions.map((doc: DocumentItem) => (
               <div className="document-row" key={doc.id}>
                 <span>{formatFriendlyDocumentLabel(doc, formatEnumText(doc.document_type))}</span>
                 {openDocButton(doc, formatEnumText(doc.document_type))}
@@ -1760,7 +1760,7 @@ function HrOnboarding({ role }: { role: string }) {
     }
     finally { submissionLock.current = false; setBusy(false); }
   }
-  if (!canProvision) return <Panel title="Onboarding management"><p role="alert">HR onboarding management requires an authorized HR/Admin workspace. Backend permissions remain authoritative.</p></Panel>;
+  if (!canProvision) return <Panel title="Onboarding management"><p role="alert" className="form-error">HR onboarding management requires an authorized HR/Admin workspace. Backend permissions remain authoritative.</p></Panel>;
 
   return <div className="onboarding-page"><div className="hero compact"><div><div className="hero-kicker">{role === 'Admin' ? 'Admin workspace' : 'HR workspace'}</div><h1>Candidate onboarding</h1><p>Provision invitations and review submitted employee forms and private documents within your authorized scope.</p></div></div>
     {error && <p role="alert" className="form-error">{error}</p>}{notice && <p role="status" className="success-notice">{notice}</p>}
@@ -1772,8 +1772,8 @@ function HrOnboarding({ role }: { role: string }) {
       </div>
       <InvitationActivationCode key={issuedActivation.invitationId} code={issuedActivation.code} />
     </Panel>}
-    {pendingRecovery && <Panel title="Pending invitation delivery recovery"><p>Pending account created{pendingRecovery.email ? ` for ${pendingRecovery.email}` : ''}. Use the code above with the official email, or reissue to create a fresh code and invalidate the current one.</p><div className="onboarding-actions"><button className="primary-button" type="button" disabled={busy} onClick={() => void perform('Invitation reissued. The new activation code is shown above.', async () => { const response = await api<{ data?: unknown }>(`/api/v1/employee-invitations/${pendingRecovery.invitationId}/reissue`, { method: 'POST', body: '{}' }); const issued = response.data && typeof response.data === 'object' ? response.data as Record<string, unknown> : {}; if (typeof issued.activation_code === 'string') setIssuedActivation({ invitationId: Number(issued.id ?? 0), code: issued.activation_code, employeeName: issuedActivation?.employeeName ?? 'Employee', employeeNumber: issuedActivation?.employeeNumber ?? '', email: pendingRecovery.email }); setPendingRecovery(null); await client.invalidateQueries({ queryKey: ['employee-invitations'] }); }, false, true)}>{busy ? 'Reissuing…' : 'Reissue invitation'}</button><button className="secondary-button" type="button" disabled={busy} onClick={() => void perform('Pending invitation cancelled.', async () => { await api(`/api/v1/employee-invitations/${pendingRecovery.invitationId}/cancel`, { method: 'POST', body: '{}' }); setPendingRecovery(null); setIssuedActivation((current) => current?.invitationId === pendingRecovery.invitationId ? null : current); await client.invalidateQueries({ queryKey: ['employee-invitations'] }); }, false)}>Cancel invitation</button></div></Panel>}
-    <Panel title="Provision and invite a candidate">{catalogs.isPending ? <p role="status">Loading authorized organization records…</p> : catalogs.isError || !c ? <p role="alert">Organization data could not be verified. No invitation was created.</p> : <form className="onboarding-form" onSubmit={(event) => { event.preventDefault(); setProvisionErrors({});
+    {pendingRecovery && <Panel title="Pending invitation delivery recovery"><p className="form-note">Pending account created{pendingRecovery.email ? ` for ${pendingRecovery.email}` : ''}. Use the code above with the official email, or reissue to create a fresh code and invalidate the current one.</p><div className="onboarding-actions"><button className="primary-button" type="button" disabled={busy} onClick={() => void perform('Invitation reissued. The new activation code is shown above.', async () => { const response = await api<{ data?: unknown }>(`/api/v1/employee-invitations/${pendingRecovery.invitationId}/reissue`, { method: 'POST', body: '{}' }); const issued = response.data && typeof response.data === 'object' ? response.data as Record<string, unknown> : {}; if (typeof issued.activation_code === 'string') setIssuedActivation({ invitationId: Number(issued.id ?? 0), code: issued.activation_code, employeeName: issuedActivation?.employeeName ?? 'Employee', employeeNumber: issuedActivation?.employeeNumber ?? '', email: pendingRecovery.email }); setPendingRecovery(null); await client.invalidateQueries({ queryKey: ['employee-invitations'] }); }, false, true)}>{busy ? 'Reissuing…' : 'Reissue invitation'}</button><button className="secondary-button" type="button" disabled={busy} onClick={() => void perform('Pending invitation cancelled.', async () => { await api(`/api/v1/employee-invitations/${pendingRecovery.invitationId}/cancel`, { method: 'POST', body: '{}' }); setPendingRecovery(null); setIssuedActivation((current) => current?.invitationId === pendingRecovery.invitationId ? null : current); await client.invalidateQueries({ queryKey: ['employee-invitations'] }); }, false)}>Cancel invitation</button></div></Panel>}
+    <Panel title="Provision and invite a candidate">{catalogs.isPending ? <p role="status" className="dashboard-empty">Loading authorized organization records…</p> : catalogs.isError || !c ? <p role="alert" className="form-error">Organization data could not be verified. No invitation was created.</p> : <form className="onboarding-form" onSubmit={(event) => { event.preventDefault(); setProvisionErrors({});
       const payload = buildEmployeeProvisioningPayload(form);
       void perform('Candidate provisioned. Invitation email delivery succeeded.', async () => {
         const result = await provisionEmployee(payload);
@@ -1802,12 +1802,12 @@ function HrOnboarding({ role }: { role: string }) {
       <button className="primary-button" disabled={busy}>{busy ? 'Submitting…' : 'Create candidate and send invitation'}</button>
       <p className="status">Invitation delivery is completed only by the backend mail service. If mail configuration or delivery is unavailable, the API will return an error and the account will remain pending.</p>
     </form>}</Panel>
-    <Panel title="Submitted onboarding review queue">{queue.isPending ? <p role="status">Loading scoped review queue…</p> : queue.isError ? <div><p role="alert">Review queue is unavailable or not authorized.</p><button className="secondary-button" type="button" onClick={() => void queue.refetch()}>Retry</button></div>
+    <Panel title="Submitted onboarding review queue">{queue.isPending ? <p role="status" className="dashboard-empty">Loading scoped review queue…</p> : queue.isError ? <div><p role="alert" className="form-error">Review queue is unavailable or not authorized.</p><button className="secondary-button" type="button" onClick={() => void queue.refetch()}>Retry</button></div>
       : queue.data?.data.length ? queue.data.data.map((candidate) => <div className="onboarding-record" key={String(candidate.employee_id)}><strong>{String(candidate.employee_name)} · {String(candidate.employee_number)}</strong>
         <span>Submission {String(candidate.submission_version)} · {candidate.submitted_at_utc ? formatTimestamp(String(candidate.submitted_at_utc)) : 'Recently submitted'}</span>
         <button className="secondary-button" type="button" onClick={() => setSelected(Number(candidate.employee_id))}>Review details</button>
-      </div>) : <p>No submissions are currently assigned to this authorized review scope.</p>}</Panel>
-    {selected !== null && <Panel title="Candidate review details">{details.isPending ? <p role="status">Loading scoped candidate record…</p> : details.isError ? <p role="alert">Details are unavailable or outside your review scope.</p> : details.data ? <>
+      </div>) : <p className="dashboard-empty">No submissions are currently assigned to this authorized review scope.</p>}</Panel>
+    {selected !== null && <Panel title="Candidate review details">{details.isPending ? <p role="status" className="dashboard-empty">Loading scoped candidate record…</p> : details.isError ? <p role="alert" className="form-error">Details are unavailable or outside your review scope.</p> : details.data ? <>
       <CandidateReviewSummary details={details.data} />
       <h3>Authorized documents</h3><div className="document-row-list">{Array.isArray(details.data.documents) && (details.data.documents as DocumentItem[]).map((doc) => <div className="document-row" key={doc.id}><span>{formatEnumText(doc.document_type)} · {formatEnumText(doc.verification_status)}</span>
         <button type="button" className="text-button" disabled={busy} onClick={() => void perform('Protected document opened in a private, audited download.', async () => { const blob = await apiBlob(`/api/v1/employees/${selected}/documents/${doc.id}/download`); const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.target = '_blank'; link.rel = 'noopener'; link.click(); window.setTimeout(() => URL.revokeObjectURL(url), 60_000); }, false)}>Open private document</button></div>)}</div>
@@ -1878,6 +1878,6 @@ function formatReviewValue(value: unknown, key: string): string {
 
 export function OnboardingWorkflow({ role, employeeId, mode }: Props) {
   if (mode !== 'candidate' && (role === 'HR' || role === 'Admin')) return <HrOnboarding role={role} />;
-  if (employeeId === null) return <Panel title="Onboarding unavailable"><p role="alert">No employee identity is linked to this authenticated account.</p></Panel>;
+  if (employeeId === null) return <Panel title="Onboarding unavailable"><p role="alert" className="form-error">No employee identity is linked to this authenticated account.</p></Panel>;
   return <CandidateOnboarding employeeId={employeeId} />;
 }

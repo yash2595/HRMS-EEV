@@ -5,7 +5,7 @@ const { connectionPresentation, idleTelemetryPresentation } = require('../src/co
 test('paired device without a browser session explains that portal connection is automatic', () => {
   assert.deepEqual(connectionPresentation({ paired: true, sessionBound: false, networkState: 'offline' }), {
     heading: 'EEV connection lost · retrying',
-    detail: 'EEV could not reach the server. Connection checks will retry automatically; no new tracked time is recorded without server authorization.',
+    detail: 'EEV could not reach the server. Connection checks will retry automatically; tracking starts once System Work is authorized.',
     pill: 'Reconnecting',
     activityHint: 'Waiting for HRMS connection',
     syncHint: 'No server connection; tracking has not started.',
@@ -59,4 +59,13 @@ test('idle display reflects whole-second input telemetry and the HRMS threshold'
   assert.deepEqual(idleTelemetryPresentation(299.8, 300), { label: '299s ago', color: '#5ee0a0' });
   assert.deepEqual(idleTelemetryPresentation(300, 300), { label: '300s ago', color: '#5ee0a0' });
   assert.deepEqual(idleTelemetryPresentation(301, 300), { label: '301s ago', color: '#ffd089' });
+});
+
+test('offline continuation says recording continues locally and will sync', () => {
+  const view = connectionPresentation({
+    paired: true, sessionBound: true, tracking: true, eligible: true,
+    state: 'active', networkState: 'offline', offlineContinuation: true,
+  });
+  assert.equal(view.detail, 'Offline — recording locally; will sync automatically when the connection returns.');
+  assert.equal(view.syncHint, 'Offline / queued safely');
 });

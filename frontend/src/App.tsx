@@ -394,12 +394,12 @@ function InvitationActivation() {
       <label htmlFor="invite-token">One-time activation code from email</label><input id="invite-token" value={token} onChange={(event) => setToken(event.target.value.trim())} autoComplete="off" spellCheck={false} required />
       <label htmlFor="invite-otp">6-digit activation code (sent to your official email)</label><input id="invite-otp" value={otp} onChange={(event) => setOtp(event.target.value.replace(/\D/g, '').slice(0, 6))} autoComplete="one-time-code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} required />
       <button className="secondary-button" type="button" onClick={requestOtp} disabled={otpWorking || !token.trim()}>{otpWorking ? 'Sending…' : 'Send 6-digit code to my email'}</button>
-      {otpNotice && <p className="form-hint" role="status">{otpNotice}</p>}
+      {otpNotice && <p className="auth-notice" role="status">{otpNotice}</p>}
       <label htmlFor="new-password">New password</label><input id="new-password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="new-password" minLength={12} required />
       <label htmlFor="confirm-password">Confirm password</label><input id="confirm-password" type="password" value={confirmation} onChange={(event) => setConfirmation(event.target.value)} autoComplete="new-password" minLength={12} required />
       {error && <p className="form-error" role="alert">{error}</p>}
       <button className="primary-button" disabled={working}>{working ? 'Activating…' : 'Activate account'}</button>
-    </form><Link to="/">Back to sign in</Link>
+    </form><div className="auth-links"><Link to="/">Back to sign in</Link></div>
   </AuthPanel>;
 }
 
@@ -431,7 +431,7 @@ function PasswordRecovery({ reset = false }: { reset?: boolean }) {
       </>}
       {error && <p className="form-error" role="alert">{error}</p>}
       <button className="primary-button" disabled={working}>{working ? 'Submitting…' : reset ? 'Update password' : 'Send recovery link'}</button>
-    </form><Link to="/">Back to sign in</Link>
+    </form><div className="auth-links"><Link to="/">Back to sign in</Link></div>
   </AuthPanel>;
 }
 
@@ -452,11 +452,11 @@ function WorkspaceSelection({ user, onSelect, busy }: { user: CurrentUser; onSel
   const [workspaceId, setWorkspaceId] = useState(String(user.workspaces[0]?.id ?? ''));
   return <AuthPanel title="Choose a workspace" description="Only roles returned by the server are available for this account.">
     {user.workspaces.length === 0 ? <p className="form-error" role="alert">No authorized workspace is available. Contact an administrator.</p> : <>
-      {user.workspaces.length === 1 ? <p>Continue to your assigned {user.workspaces[0].name} workspace.</p> : <>
+      {user.workspaces.length === 1 ? <p className="auth-notice">Continue to your assigned {user.workspaces[0].name} workspace.</p> : <div className="auth-form">
         <label htmlFor="workspace-choice">Workspace</label><select id="workspace-choice" value={workspaceId} onChange={(event) => setWorkspaceId(event.target.value)}>
           {user.workspaces.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
         </select>
-      </>}<button className="primary-button" disabled={busy || !workspaceId} onClick={() => onSelect(Number(workspaceId))}>{busy ? 'Continuing…' : 'Continue'}</button>
+      </div>}<button className="primary-button" disabled={busy || !workspaceId} onClick={() => onSelect(Number(workspaceId))}>{busy ? 'Continuing…' : 'Continue'}</button>
     </>}
   </AuthPanel>;
 }
@@ -527,7 +527,7 @@ export function DesktopHandoffNotice({ handoff, availableDevices, canPair, deskt
     {desktopDownloadUrl && <a className="desktop-launch" href={desktopDownloadUrl} onClick={rememberDesktopInstallerRequested}>Download EEV Workforce desktop installer</a>}
     {handoff.status === 'not_paired' && !desktopDownloadUrl && <small>The desktop installer has not been published to this portal yet.</small>}
     {handoffError && <p className="inline-error" role="alert">{handoffError}</p>}
-    {copiedUrl && <p role="status">{copiedUrl}</p>}
+    {copiedUrl && <p className="status" role="status">{copiedUrl}</p>}
   </section>;
 }
 
@@ -998,9 +998,9 @@ export function App() {
   }
   if (userQuery.isPending && !user) return <div className="app-loading" style={style}>Checking your secure session…</div>;
   if (userQuery.isError && (!user || (userQuery.error instanceof ApiError && (userQuery.error.status === 401 || userQuery.error.status === 403)))) {
-    return <div className="app-loading" style={style}><div><p role="alert">Unable to verify your session. No dashboard data was opened.</p><button onClick={() => void userQuery.refetch()}>Retry</button></div></div>;
+    return <div className="app-loading" style={style}><div><p className="form-error" role="alert">Unable to verify your session. No dashboard data was opened.</p><button onClick={() => void userQuery.refetch()}>Retry</button></div></div>;
   }
-  if (!user) return <div className="app-loading" style={style}><p role="alert">No authenticated user was returned.</p></div>;
+  if (!user) return <div className="app-loading" style={style}><p className="form-error" role="alert">No authenticated user was returned.</p></div>;
 
   if (user.initial_setup_required) return <div className="auth-app" style={style}><DesktopInstallerFallback description="Your account is signed in. Download the desktop companion now; activity tracking remains unavailable until your account and device are authorized." /><Suspense fallback={<div className="app-loading" style={style}>Loading secure organization setup…</div>}>
     <InitialOrganizationSetup employee={{ id: user.employee?.id ?? 0, name: user.name }} onSetupComplete={() => window.location.replace('/')} />
@@ -1231,7 +1231,7 @@ export function App() {
       {(switchError || logoutError) && <p className="inline-error" role="alert">{switchError || logoutError}</p>}
       <main className="content-panel">
         <DesktopHandoffNotice handoff={desktopHandoff ?? restoredDesktopHandoff} availableDevices={activeDesktopDevices.map((device) => ({ id: device.id, name: `${device.device_name} (Device ${device.id})` }))} canPair={workspace!.permissions.includes('desktop.devices.manage-own')} desktopHeartbeatFresh={desktopHeartbeatFresh} readinessState={connectedToDifferentDevice ? 'device_mismatch' : readinessData?.state ?? (desktopReadinessQuery.isPending ? 'checking' : undefined)} handoffError={desktopHandoffError} retryAt={desktopHandoffRetryAt} connectStatus={desktopConnect.status} connectError={desktopConnect.error} connectLaunchUrl={desktopConnect.launchUrl} allowConnectWithoutDevice={isDesktopAbandoned(readinessData)} onConnect={handleDesktopConnect} />
-        <Suspense fallback={<p role="status" className="status">Loading workspace page…</p>}>
+        <Suspense fallback={<p role="status" className="dashboard-empty">Loading workspace page…</p>}>
           <div key={location.pathname} className="anim-page">
           <Routes><Route path="/onboarding" element={role === 'HR' || role === 'Admin'
             ? <RoleWorkspacePage role={role} item={{ label: 'Onboarding review', path: '/onboarding' }} />

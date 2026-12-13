@@ -5,9 +5,11 @@ namespace App\Services\Shifts;
 use App\Models\Employee;
 use App\Models\EmployeeShiftAssignment;
 use App\Models\Shift;
+use App\Models\WeeklyWorkSchedule;
 use Carbon\CarbonImmutable;
 use DateTimeZone;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
 use RuntimeException;
@@ -15,9 +17,16 @@ use RuntimeException;
 class WorkScheduleResolver
 {
     /**
-     * Resolve an employee's explicit assignment for a local work date.
-     * Team and department scopes restrict assignment eligibility; they are not
-     * implicit fallback schedules. A missing assignment therefore resolves to null.
+     * Resolve an employee's schedule for a local work date.
+     *
+     * An explicit assignment always wins. When the employee has no
+     * assignment for the date (and no specific assignment was requested),
+     * the published schedule Admin marked as the common/default shift
+     * applies to everyone, so employees do not each need an assignment.
+     * Team and department scopes restrict explicit assignment eligibility;
+     * they do not restrict the common shift. Employment-window and
+     * current/future active-employee guards still apply. If no common
+     * schedule is configured, a missing assignment resolves to null.
      * Existing assignment dates are inclusive and use the schedule's local calendar.
      *
      * @return array<string, mixed>|null
@@ -45,11 +54,21 @@ class WorkScheduleResolver
         }
 
         $assignment = $assignments->first();
-        if ($assignment === null || $assignment->schedule === null) {
+        $isCommonShift = false;
+        if ($assignment !== null) {
+            $schedule = $assignment->schedule;
+            if ($schedule === null) {
+                return null;
+            }
+        } elseif ($assignmentId !== null) {
             return null;
+        } else {
+            $schedule = $this->commonSchedule();
+            if ($schedule === null) {
+                return null;
+            }
+            $isCommonShift = true;
         }
-
-        $schedule = $assignment->schedule;
         if (! in_array($schedule->timezone, DateTimeZone::listIdentifiers(DateTimeZone::ALL_WITH_BC), true)) {
             throw new RuntimeException('The assigned schedule contains an invalid timezone.');
         }
@@ -101,7 +120,7 @@ class WorkScheduleResolver
             ? $localDate
             : CarbonImmutable::parse($primaryInterval['start_at_utc'])->setTimezone($timezone);
 
-        if ($isCurrentOrFutureDate && $schedule->team_id !== null
+        if (! $isCommonShift && $isCurrentOrFutureDate && $schedule->team_id !== null
             && ! $this->employeeBelongsToTeamAt($employee->getKey(), $schedule->team_id, $localStart->utc())) {
             return null;
         }
@@ -118,11 +137,12 @@ class WorkScheduleResolver
                 'name' => $schedule->name,
                 'timezone' => $schedule->timezone,
             ],
-            'assignment' => [
+            'assignment' => $assignment === null ? null : [
                 'id' => (int) $assignment->getKey(),
                 'effective_from' => $assignment->effective_from->toDateString(),
                 'effective_to' => $assignment->effective_to?->toDateString(),
             ],
+            'is_common_shift' => $isCommonShift,
             'is_weekly_off' => (bool) $day->is_weekly_off,
             'overnight' => (bool) ($primaryInterval['overnight'] ?? false),
             'shift' => $primaryInterval['shift'] ?? null,
@@ -130,6 +150,23 @@ class WorkScheduleResolver
             'start_at_utc' => $localStart->utc()->toIso8601String(),
             'end_at_utc' => $primaryInterval['end_at_utc'] ?? null,
         ];
+    }
+
+    private function commonSchedule(): ?WeeklyWorkSchedule
+    {
+        // Partial test schemas and pre-migration installs may not have the
+        // flag yet; in that state there is simply no common shift.
+        if (! Schema::hasColumn('weekly_work_schedules', 'is_default')) {
+            return null;
+        }
+
+        return WeeklyWorkSchedule::query()
+            ->with(['days.shift', 'days.additionalShifts'])
+            ->where('is_default', true)
+            ->where('status', 'published')
+            ->orderBy('created_at')
+            ->orderBy('id')
+            ->first();
     }
 
     /** @return array<string, int|string> */

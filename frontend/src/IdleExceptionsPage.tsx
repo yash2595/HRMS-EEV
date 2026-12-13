@@ -177,7 +177,7 @@ function describeError(error: unknown): string {
 
 function Notice({ message }: { message: string | null }) {
   if (!message) return null;
-  return <p role="status" className="form-note">{message}</p>;
+  return <p role="status" className="form-note role-form-full">{message}</p>;
 }
 
 export function IdleExceptionsPage({ role }: { role: string }) {
@@ -302,7 +302,7 @@ export function IdleExceptionsPage({ role }: { role: string }) {
       <section className="glass-card employee-data-card">
         <h2>Raise an idle exception</h2>
         <p>Pick the idle window from your work-mode summary and tell us why it should not count.</p>
-        <div className="employee-action-form">
+        <div className="employee-action-form role-form role-form-grid">
           <label>
             Idle from
             <input type="datetime-local" value={raiseStart} onChange={(event) => setRaiseStart(event.target.value)} />
@@ -311,7 +311,7 @@ export function IdleExceptionsPage({ role }: { role: string }) {
             Idle until
             <input type="datetime-local" value={raiseEnd} onChange={(event) => setRaiseEnd(event.target.value)} />
           </label>
-          <label>
+          <label className="role-form-full">
             Reason (audited)
             <textarea value={raiseReason} onChange={(event) => setRaiseReason(event.target.value)} placeholder="e.g. Was in a client meeting, laptop idle by design." />
           </label>
@@ -333,17 +333,17 @@ export function IdleExceptionsPage({ role }: { role: string }) {
         {ownQuery.isError && <p role="status" className="status error">Could not load your exceptions.</p>}
         {ownQuery.data !== undefined && ownQuery.data.length === 0 && <p className="dashboard-empty">No idle exceptions raised yet.</p>}
         {ownQuery.data !== undefined && ownQuery.data.length > 0 && (
-          <ul className="data-card-list">
+          <div className="data-card-list">
             {ownQuery.data.map((item) => (
-              <li className="data-card-item" key={item.id}>
+              <article className="data-card-item" key={item.id}>
                 <div className="data-card-head">
                   <strong className="data-card-title">{formatIdleTimestamp(item.started_at_utc)} – {formatIdleTimestamp(item.ended_at_utc)}</strong>
                   <span className={`role-field role-status-badge status-${item.status}`}>{item.status}</span>
                 </div>
                 <p>{item.reason}{item.decision_reason !== null && <> — decision: {item.decision_reason}</>}</p>
-              </li>
+              </article>
             ))}
-          </ul>
+          </div>
         )}
       </section>
 
@@ -356,9 +356,9 @@ export function IdleExceptionsPage({ role }: { role: string }) {
             {queueQuery.isError && <p role="status" className="status error">Could not load the review queue.</p>}
             {queueQuery.data !== undefined && queueQuery.data.length === 0 && <p className="dashboard-empty">No pending idle exceptions.</p>}
             {queueQuery.data !== undefined && queueQuery.data.length > 0 && (
-              <ul className="data-card-list">
+              <div className="data-card-list">
                 {queueQuery.data.map((item) => (
-                  <li className="data-card-item" key={item.id}>
+                  <article className="data-card-item" key={item.id}>
                     <div className="data-card-head">
                       <strong className="data-card-title">Employee {item.employee_id} · {formatIdleTimestamp(item.started_at_utc)} – {formatIdleTimestamp(item.ended_at_utc)}</strong>
                     </div>
@@ -391,16 +391,16 @@ export function IdleExceptionsPage({ role }: { role: string }) {
                         </button>
                       </div>
                     </div>
-                  </li>
+                  </article>
                 ))}
-              </ul>
+              </div>
             )}
           </section>
 
           <section className="glass-card employee-data-card">
             <h2>Day idle report</h2>
             <p>Gross idle = counted idle + approved-excluded idle. Excluded idle is shown separately, never hidden inside active time.</p>
-            <div className="employee-action-form">
+            <div className="employee-action-form role-form role-form-grid">
               <label>
                 Employee ID
                 <input inputMode="numeric" value={reportEmployeeId} onChange={(event) => setReportEmployeeId(event.target.value)} placeholder="e.g. 4" />
@@ -413,7 +413,7 @@ export function IdleExceptionsPage({ role }: { role: string }) {
             </div>
             {reportQuery.data !== undefined && reportQuery.data !== null && (
               <div>
-                <p>
+                <p className="form-note">
                   Active {formatIdleSeconds(reportQuery.data.system_active_seconds)}
                   {' · '}counted idle {formatIdleSeconds(reportQuery.data.system_idle_seconds)}
                   {' · '}approved-excluded idle {formatIdleSeconds(reportQuery.data.approved_excluded_idle_seconds)}
@@ -423,9 +423,9 @@ export function IdleExceptionsPage({ role }: { role: string }) {
                 </p>
                 {reportQuery.data.idle_exclusions.length === 0 && <p className="dashboard-empty">No approved exclusions for this day.</p>}
                 {reportQuery.data.idle_exclusions.length > 0 && (
-                  <ul className="data-card-list">
+                  <div className="data-card-list">
                     {reportQuery.data.idle_exclusions.map((exclusion) => (
-                      <li className="data-card-item" key={exclusion.id}>
+                      <article className="data-card-item" key={exclusion.id}>
                         <div className="data-card-head">
                           <strong className="data-card-title">{formatIdleTimestamp(exclusion.started_at_utc)} – {formatIdleTimestamp(exclusion.ended_at_utc)}</strong>
                           <span className="att-flag-chip">excluded <b>{formatIdleSeconds(exclusion.applied_seconds)}</b></span>
@@ -437,19 +437,21 @@ export function IdleExceptionsPage({ role }: { role: string }) {
                               Revoke reason (audited)
                               <input value={revokeReason} onChange={(event) => setRevokeReason(event.target.value)} placeholder="e.g. Wrong window, re-checking." />
                             </label>
-                            <button
-                              type="button"
-                              className="secondary-button"
-                              disabled={revokeMutation.isPending || revokeReasonError !== null}
-                              onClick={() => revokeMutation.mutate(exclusion.id)}
-                            >
-                              Revoke exclusion
-                            </button>
+                            <div className="employee-actions">
+                              <button
+                                type="button"
+                                className="secondary-button"
+                                disabled={revokeMutation.isPending || revokeReasonError !== null}
+                                onClick={() => revokeMutation.mutate(exclusion.id)}
+                              >
+                                Revoke exclusion
+                              </button>
+                            </div>
                           </div>
                         )}
-                      </li>
+                      </article>
                     ))}
-                  </ul>
+                  </div>
                 )}
                 <Notice message={revokeMessage} />
               </div>
@@ -460,7 +462,7 @@ export function IdleExceptionsPage({ role }: { role: string }) {
           <section className="glass-card employee-data-card">
             <h2>Exclude an idle window directly</h2>
             <p>No exception needed — approve an idle window straight away. A reason is required and audited.</p>
-            <div className="employee-action-form">
+            <div className="employee-action-form role-form role-form-grid">
               <label>
                 Employee ID
                 <input inputMode="numeric" value={directEmployeeId} onChange={(event) => setDirectEmployeeId(event.target.value)} placeholder="e.g. 4" />
@@ -473,7 +475,7 @@ export function IdleExceptionsPage({ role }: { role: string }) {
                 Idle until
                 <input type="datetime-local" value={directEnd} onChange={(event) => setDirectEnd(event.target.value)} />
               </label>
-              <label>
+              <label className="role-form-full">
                 Reason (audited)
                 <textarea value={directReason} onChange={(event) => setDirectReason(event.target.value)} placeholder="e.g. Approved: team stand-up, laptop idle." />
               </label>

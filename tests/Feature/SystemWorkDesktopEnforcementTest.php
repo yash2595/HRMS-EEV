@@ -323,19 +323,69 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             $table->timestamp('occurred_at_utc');
             $table->timestamps();
         });
+        Schema::create('projects', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('project_manager_employee_id')->nullable();
+            $table->string('project_code')->nullable();
+            $table->string('name')->default('Test Project');
+            $table->timestamps();
+        });
+        Schema::create('project_tasks', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('project_id');
+            $table->string('task_code')->nullable();
+            $table->string('title')->default('Test Task');
+            $table->unsignedBigInteger('assigned_employee_id')->nullable();
+            $table->timestamps();
+        });
+        Schema::create('project_task_assignments', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('project_task_id');
+            $table->unsignedBigInteger('employee_id')->nullable();
+            $table->unsignedBigInteger('team_id')->nullable();
+            $table->unsignedBigInteger('assigned_by_user_id')->nullable();
+            $table->dateTime('effective_from_utc')->nullable();
+            $table->dateTime('effective_to_utc')->nullable();
+            $table->timestamps();
+        });
+        Schema::create('project_members', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('project_id');
+            $table->unsignedBigInteger('employee_id');
+            $table->unsignedBigInteger('team_id')->nullable();
+            $table->string('status')->default('active');
+            $table->dateTime('effective_from_utc')->nullable();
+            $table->dateTime('effective_to_utc')->nullable();
+            $table->timestamps();
+        });
         Schema::create('daily_tcr_reports', function (Blueprint $table): void {
             $table->id();
             $table->unsignedBigInteger('employee_id');
+            $table->unsignedBigInteger('submitted_by_user_id')->nullable();
             $table->date('work_date');
+            $table->string('work_timezone', 64)->default('Asia/Kolkata');
             $table->unsignedInteger('version')->default(1);
             $table->string('status')->default('submitted');
             $table->dateTime('submitted_at_utc')->nullable();
+            $table->dateTime('approved_at_utc')->nullable();
+            $table->unsignedBigInteger('supersedes_report_id')->nullable();
+            $table->text('revision_reason')->nullable();
             $table->timestamps();
         });
         Schema::create('tcr_entries', function (Blueprint $table): void {
             $table->id();
             $table->unsignedBigInteger('daily_tcr_report_id');
+            $table->unsignedBigInteger('employee_id');
+            $table->unsignedBigInteger('project_id')->nullable();
+            $table->unsignedBigInteger('project_task_id')->nullable();
+            $table->unsignedBigInteger('allocated_by_user_id')->nullable();
+            $table->unsignedSmallInteger('entry_number')->default(1);
+            $table->string('work_description', 1000)->default('');
+            $table->text('work_completed')->nullable();
+            $table->dateTime('started_at_utc')->nullable();
             $table->unsignedInteger('duration_minutes')->default(480);
+            $table->string('additional_allocation', 190)->nullable();
+            $table->text('remarks')->nullable();
             $table->timestamps();
         });
         Schema::create('attendance_reconciliations', function (Blueprint $table): void {
@@ -415,6 +465,7 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             $table->unsignedBigInteger('employee_id');
             $table->unsignedBigInteger('attendance_day_id');
             $table->unsignedBigInteger('attendance_session_id');
+            $table->unsignedBigInteger('started_by_user_id')->nullable();
             $table->string('mode');
             $table->string('non_system_category')->nullable();
             $table->string('description', 500)->nullable();
@@ -423,6 +474,46 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             $table->unsignedBigInteger('ended_by_user_id')->nullable();
             $table->string('ended_reason')->nullable();
             $table->timestamps();
+        });
+        Schema::create('desktop_activity_intervals', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('desktop_device_id');
+            $table->unsignedBigInteger('employee_id');
+            $table->unsignedBigInteger('attendance_session_id');
+            $table->unsignedBigInteger('attendance_day_id');
+            $table->unsignedBigInteger('work_mode_interval_id');
+            $table->string('offline_lease_id');
+            $table->string('client_event_uuid');
+            $table->string('activity_state');
+            $table->string('connectivity_state')->default('unknown');
+            $table->string('client_end_reason')->nullable();
+            $table->boolean('reclassified_from_active')->default(false);
+            $table->dateTime('reclassified_at_utc', 6)->nullable();
+            $table->dateTime('started_at_utc', 6);
+            $table->dateTime('ended_at_utc', 6);
+            $table->string('payload_hash');
+            $table->dateTime('received_at_utc', 6);
+        });
+        Schema::create('attendance_policy_decisions', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('employee_id');
+            $table->unsignedBigInteger('attendance_session_id')->nullable();
+            $table->unsignedBigInteger('desktop_activity_interval_id')->nullable();
+            $table->string('decision_source', 32);
+            $table->boolean('allowed');
+            $table->string('window_type', 32);
+            $table->string('location_status', 48);
+            $table->boolean('countable');
+            $table->string('count_reason', 64)->nullable();
+            $table->string('approval_ref', 128)->nullable();
+            $table->string('required_action', 64)->nullable();
+            $table->json('flags')->nullable();
+            $table->string('policy_version', 64);
+            $table->string('overtime_status', 24)->nullable();
+            $table->unsignedInteger('overtime_auto_approved_minutes')->default(0);
+            $table->unsignedInteger('overtime_pending_minutes')->default(0);
+            $table->dateTime('evaluated_at_utc', 6);
+            $table->timestamp('created_at', 6)->nullable();
         });
         Schema::create('attendance_work_summaries', function (Blueprint $table): void {
             $table->id();
@@ -807,6 +898,9 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         app(\Illuminate\Cache\RateLimiter::class)->clear(sha1((string) $empUser->getKey()));
         $this->postJson("/api/v1/attendance/work-sessions/{$sessionId}/end", [
             'location' => [...$location, 'captured_at' => now('UTC')->addSeconds(2)->toIso8601String()],
+            'work_summary' => [
+                ['minutes' => 1, 'work_done' => 'Reviewed the project status with the team.'],
+            ],
         ])->assertStatus(200);
 
         // 7. Admin can view blocked attempt audit records
@@ -918,9 +1012,11 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         DB::table('desktop_devices')->where('id', $deviceId)->update(['status' => 'active']);
 
         // 8. Mid-session heartbeat loss beyond grace NEVER closes the session
-        // (Yash's rule, 2026-12-13: only the employee clocks out). The
-        // SYSTEM_WORK interval and the session stay open; the loss is flagged
-        // once (audit + notification) so the employee knows tracking paused.
+        // (Yash's rule, 2026-12-13: only the employee clocks out). SYSTEM_WORK
+        // ends at the last heartbeat and a NON_SYSTEM_WORK
+        // desktop-disconnected gap opens (23:08 rule: not idle, not
+        // unproductive); the session stays open and the loss is flagged once
+        // (audit + notification).
         DB::table('attendance_sessions')->where('id', $sessionId)->update([
             'check_out_at_utc' => $now->subMinutes(16)->format('Y-m-d H:i:s.u'),
         ]);
@@ -942,13 +1038,22 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         Sanctum::actingAs($empUser->fresh(), [], 'web');
         $this->getJson("/api/v1/attendance/work-sessions/{$session2Id}/work-mode")
             ->assertOk()
-            ->assertJsonPath('data.mode', 'SYSTEM_WORK');
-        $openInterval = DB::table('attendance_work_mode_intervals')->where('attendance_session_id', $session2Id)->first();
-        $this->assertNull($openInterval->ended_reason);
-        $this->assertNull($openInterval->ended_at_utc);
+            ->assertJsonPath('data.mode', 'NON_SYSTEM_WORK')
+            ->assertJsonPath('data.non_system_category', 'desktop_disconnected');
+        $modeIntervals = DB::table('attendance_work_mode_intervals')
+            ->where('attendance_session_id', $session2Id)->orderBy('started_at_utc')->get();
+        $this->assertCount(2, $modeIntervals);
+        $this->assertSame('SYSTEM_WORK', $modeIntervals[0]->mode);
+        $this->assertSame('heartbeat_lost', $modeIntervals[0]->ended_reason);
+        $this->assertSame($staleHb->format('Y-m-d H:i:s'), CarbonImmutable::parse($modeIntervals[0]->ended_at_utc)->format('Y-m-d H:i:s'));
+        $this->assertSame('NON_SYSTEM_WORK', $modeIntervals[1]->mode);
+        $this->assertSame('desktop_disconnected', $modeIntervals[1]->non_system_category);
+        $this->assertSame($staleHb->format('Y-m-d H:i:s'), CarbonImmutable::parse($modeIntervals[1]->started_at_utc)->format('Y-m-d H:i:s'));
+        $this->assertNull($modeIntervals[1]->ended_at_utc);
         $openSession = DB::table('attendance_sessions')->where('id', $session2Id)->first();
         $this->assertNull($openSession->check_out_at_utc);
         $this->assertSame(0, DB::table('audit_logs')->where('action', 'attendance.work_mode.paused_heartbeat_lost')->count());
+        $this->assertSame(1, DB::table('audit_logs')->where('action', 'attendance.work_mode.desktop_disconnected_gap_started')->count());
         $this->assertSame(1, DB::table('audit_logs')->where('action', 'attendance.session.heartbeat_lost_flagged')->count());
 
         // 9. Boundary tests: (window - 1s) passes, (window + 1s) fails; different user & different session fail
@@ -1121,26 +1226,37 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             'mode' => 'SYSTEM_WORK', 'started_at_utc' => $lastHb->subMinutes(10)->format('Y-m-d H:i:s.u'),
         ]);
 
-        // Yash's rule (2026-12-13): heartbeat loss flags the session but
-        // never closes it — only the employee clocks out.
+        // Yash's rules (2026-12-13): heartbeat loss flags the session and
+        // opens the desktop-disconnected NON_SYSTEM_WORK gap, but never
+        // closes the session — only the employee clocks out.
         config()->set('desktop.count_grace_period_as_tracked', false);
         $this->artisan('attendance:close-stale-system-work')
             ->expectsOutputToContain('Flagged 1 stale attendance session(s)')
             ->assertExitCode(0);
 
         $interval = DB::table('attendance_work_mode_intervals')->where('id', $intId)->first();
-        $this->assertNull($interval->ended_reason);
-        $this->assertNull($interval->ended_at_utc);
+        $this->assertSame('heartbeat_lost', $interval->ended_reason);
+        $this->assertSame($lastHb->format('Y-m-d H:i:s'), CarbonImmutable::parse($interval->ended_at_utc)->format('Y-m-d H:i:s'));
+        $gap = DB::table('attendance_work_mode_intervals')
+            ->where('attendance_session_id', $sessId)->where('mode', 'NON_SYSTEM_WORK')->first();
+        $this->assertNotNull($gap);
+        $this->assertSame('desktop_disconnected', $gap->non_system_category);
+        $this->assertSame($lastHb->format('Y-m-d H:i:s'), CarbonImmutable::parse($gap->started_at_utc)->format('Y-m-d H:i:s'));
+        $this->assertNull($gap->ended_at_utc);
         $session = DB::table('attendance_sessions')->where('id', $sessId)->first();
         $this->assertNull($session->check_out_at_utc);
         $this->assertSame(1, DB::table('audit_logs')->where('action', 'attendance.session.heartbeat_lost_flagged')->count());
 
-        // Idempotent second run flags 0 (already flagged once)
+        // Idempotent second run flags 0 and opens no second gap.
         $this->artisan('attendance:close-stale-system-work')
             ->expectsOutputToContain('Flagged 0 stale attendance session(s)')
             ->assertExitCode(0);
+        $this->assertSame(1, DB::table('attendance_work_mode_intervals')
+            ->where('attendance_session_id', $sessId)->where('mode', 'NON_SYSTEM_WORK')->count());
 
-        // With count_grace_period_as_tracked = true, the session still stays open
+        // With count_grace_period_as_tracked = true, SYSTEM_WORK runs to
+        // last heartbeat + freshness (90s) + grace (180s) before the gap,
+        // and the session still stays open.
         config()->set('desktop.count_grace_period_as_tracked', true);
         $secondSessionId = DB::table('attendance_sessions')->insertGetId([
             'attendance_day_id' => $dayId, 'employee_id' => $empId, 'desktop_device_id' => $deviceId,
@@ -1156,10 +1272,223 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             ->expectsOutputToContain('Flagged 1 stale attendance session(s)')
             ->assertExitCode(0);
         $interval2 = DB::table('attendance_work_mode_intervals')->where('id', $intId2)->first();
-        $this->assertNull($interval2->ended_reason);
-        $this->assertNull($interval2->ended_at_utc);
+        $this->assertSame('heartbeat_lost', $interval2->ended_reason);
+        $this->assertSame(
+            $lastHb->addSeconds(270)->format('Y-m-d H:i:s'),
+            CarbonImmutable::parse($interval2->ended_at_utc)->format('Y-m-d H:i:s'),
+        );
+        $gap2 = DB::table('attendance_work_mode_intervals')
+            ->where('attendance_session_id', $secondSessionId)->where('mode', 'NON_SYSTEM_WORK')->first();
+        $this->assertNotNull($gap2);
+        $this->assertSame('desktop_disconnected', $gap2->non_system_category);
+        $this->assertNull($gap2->ended_at_utc);
         $secondSession = DB::table('attendance_sessions')->where('id', $secondSessionId)->first();
         $this->assertNull($secondSession->check_out_at_utc);
+    }
+
+    public function test_clock_out_requires_task_wise_work_summary_and_feeds_tcr_draft(): void
+    {
+        // Yash's rule (2026-12-13): no clock-out without a task-wise work
+        // summary (task, minutes, what was done); the summary flows into
+        // the day's TCR draft (appended, never auto-submitted).
+        Permission::findOrCreate('attendance.sessions.manage-own', 'web');
+        $empRole = Role::findOrCreate('Employee', 'web');
+        $empRole->syncPermissions(['attendance.sessions.manage-own']);
+        app(\Spatie\Permission\PermissionRegistrar::class)->forgetCachedPermissions();
+
+        $empUser = User::factory()->create([
+            'email' => 'logout-summary@example.com', 'account_status' => 'active',
+            'must_change_password' => false, 'email_verified_at' => now(),
+        ]);
+        $empUser->assignRole($empRole);
+        $empId = DB::table('employees')->insertGetId([
+            'user_id' => $empUser->id, 'employee_number' => 'EMP-LO', 'full_name' => 'Logout Worker',
+            'official_email' => 'logout-summary@example.com', 'status' => 'active',
+        ]);
+        DB::table('employee_onboarding_records')->insert(['employee_id' => $empId, 'status' => 'approved']);
+        $shiftId = DB::table('shifts')->insertGetId(['name' => 'General', 'timezone' => 'Asia/Kolkata']);
+        DB::table('employee_work_schedules')->insert(['employee_id' => $empId, 'shift_id' => $shiftId, 'status' => 'active']);
+        DB::table('employee_wfh_requests')->insert([
+            'employee_id' => $empId, 'status' => 'approved',
+            'starts_at_utc' => now('UTC')->subHour(), 'ends_at_utc' => now('UTC')->addHours(8),
+        ]);
+        $now = CarbonImmutable::now('UTC');
+        $workDate = $now->setTimezone('Asia/Kolkata')->toDateString();
+        $dayId = DB::table('attendance_days')->insertGetId([
+            'employee_id' => $empId, 'work_date' => $workDate, 'work_timezone' => 'Asia/Kolkata', 'status' => 'present',
+        ]);
+        // Checked in 60 minutes ago: the summary may claim at most 60 minutes.
+        $sessId = DB::table('attendance_sessions')->insertGetId([
+            'attendance_day_id' => $dayId, 'employee_id' => $empId, 'session_number' => 1,
+            'check_in_at_utc' => $now->subMinutes(60)->format('Y-m-d H:i:s.u'),
+            'work_mode' => 'remote', 'status' => 'active',
+        ]);
+
+        $projectId = DB::table('projects')->insertGetId(['name' => 'Logout Project', 'project_code' => 'LO-1']);
+        $taskId = DB::table('project_tasks')->insertGetId(['project_id' => $projectId, 'title' => 'Logout task', 'task_code' => 'LO-T1']);
+        DB::table('project_members')->insert([
+            'project_id' => $projectId, 'employee_id' => $empId, 'status' => 'active',
+            'effective_from_utc' => $now->subDay()->format('Y-m-d H:i:s.u'),
+        ]);
+        DB::table('project_task_assignments')->insert([
+            'project_task_id' => $taskId, 'employee_id' => $empId, 'assigned_by_user_id' => $empUser->id,
+            'effective_from_utc' => $now->subDay()->format('Y-m-d H:i:s.u'),
+        ]);
+
+        $otherUser = User::factory()->create([
+            'email' => 'logout-other@example.com', 'account_status' => 'active',
+            'must_change_password' => false, 'email_verified_at' => now(),
+        ]);
+        $otherId = DB::table('employees')->insertGetId([
+            'user_id' => $otherUser->id, 'employee_number' => 'EMP-LO2', 'full_name' => 'Other Worker',
+            'official_email' => 'logout-other@example.com', 'status' => 'active',
+        ]);
+        $otherProjectId = DB::table('projects')->insertGetId(['name' => 'Other Project', 'project_code' => 'LO-2']);
+        $otherTaskId = DB::table('project_tasks')->insertGetId(['project_id' => $otherProjectId, 'title' => 'Other task', 'task_code' => 'LO-T2']);
+        DB::table('project_members')->insert([
+            'project_id' => $otherProjectId, 'employee_id' => $otherId, 'status' => 'active',
+            'effective_from_utc' => $now->subDay()->format('Y-m-d H:i:s.u'),
+        ]);
+        DB::table('project_task_assignments')->insert([
+            'project_task_id' => $otherTaskId, 'employee_id' => $otherId, 'assigned_by_user_id' => $otherUser->id,
+            'effective_from_utc' => $now->subDay()->format('Y-m-d H:i:s.u'),
+        ]);
+
+        $this->selectWorkspaceForTest($empUser, 'Employee');
+        Sanctum::actingAs($empUser->fresh(), [], 'web');
+        $clearThrottle = function () use ($empUser): void {
+            app(\Illuminate\Cache\RateLimiter::class)->clear(sha1((string) $empUser->getKey()));
+        };
+
+        // 1. No summary at all -> 422 WORK_SUMMARY_REQUIRED, session stays open.
+        $clearThrottle();
+        $this->postJson("/api/v1/attendance/work-sessions/{$sessId}/end", [])
+            ->assertStatus(422)->assertJsonPath('code', 'WORK_SUMMARY_REQUIRED');
+        $this->assertNull(DB::table('attendance_sessions')->where('id', $sessId)->value('check_out_at_utc'));
+
+        // 2. Total minutes exceed the session (61 > 60) -> 422, session stays open.
+        $clearThrottle();
+        $this->postJson("/api/v1/attendance/work-sessions/{$sessId}/end", [
+            'work_summary' => [['project_task_id' => $taskId, 'minutes' => 61, 'work_done' => 'Worked on the logout task all session.']],
+        ])->assertStatus(422)->assertJsonPath('errors.work_summary.0', fn (string $message): bool => str_contains($message, '61 minutes'));
+        $this->assertNull(DB::table('attendance_sessions')->where('id', $sessId)->value('check_out_at_utc'));
+
+        // 3. Another employee's task -> 422, session stays open.
+        $clearThrottle();
+        $this->postJson("/api/v1/attendance/work-sessions/{$sessId}/end", [
+            'work_summary' => [['project_task_id' => $otherTaskId, 'minutes' => 10, 'work_done' => 'Tried to claim someone else task.']],
+        ])->assertStatus(422);
+        $this->assertNull(DB::table('attendance_sessions')->where('id', $sessId)->value('check_out_at_utc'));
+
+        // 4. Valid summary -> 200, session closed, TCR draft has the exact entries.
+        $clearThrottle();
+        $resp = $this->postJson("/api/v1/attendance/work-sessions/{$sessId}/end", [
+            'work_summary' => [
+                ['project_task_id' => $taskId, 'minutes' => 30, 'work_done' => 'Implemented the logout summary validation.'],
+                ['minutes' => 15, 'work_done' => 'Team standup and coordination calls.'],
+            ],
+        ]);
+        $resp->assertStatus(200)
+            ->assertJsonPath('data.work_summary_outcome.tcr_status', 'draft')
+            ->assertJsonPath('data.work_summary_outcome.entries_added', 2)
+            ->assertJsonPath('data.work_summary_outcome.total_minutes', 45);
+        $this->assertNotNull(DB::table('attendance_sessions')->where('id', $sessId)->value('check_out_at_utc'));
+
+        $report = DB::table('daily_tcr_reports')->where('employee_id', $empId)->whereDate('work_date', $workDate)->first();
+        $this->assertNotNull($report);
+        $this->assertSame('draft', $report->status);
+        $entries = DB::table('tcr_entries')->where('daily_tcr_report_id', $report->id)->orderBy('entry_number')->get();
+        $this->assertCount(2, $entries);
+        $this->assertSame($taskId, (int) $entries[0]->project_task_id);
+        $this->assertSame($projectId, (int) $entries[0]->project_id);
+        $this->assertSame(30, (int) $entries[0]->duration_minutes);
+        $this->assertSame('Implemented the logout summary validation.', $entries[0]->work_description);
+        $this->assertNull($entries[1]->project_task_id);
+        $this->assertSame(15, (int) $entries[1]->duration_minutes);
+        $this->assertSame('Team standup and coordination calls.', $entries[1]->work_description);
+        $this->assertSame(1, DB::table('audit_logs')->where('action', 'tcr.draft.logout_summary_appended')->count());
+    }
+
+    public function test_activity_sync_rejects_a_non_system_work_lease(): void
+    {
+        // Yash's check (2026-12-13): an employee who works ONLY in Non
+        // System Work must produce zero Electron tracking. The desktop
+        // engine never becomes eligible (see activity.test.cjs: an all-day
+        // Non System Work session records zero intervals), the heartbeat
+        // issues no lease outside System Work, and the server rejects any
+        // activity batch whose lease points at a Non System Work interval.
+        $empUser = User::factory()->create([
+            'email' => 'nsw@example.com', 'account_status' => 'active',
+            'must_change_password' => false, 'email_verified_at' => now(),
+        ]);
+        $empId = DB::table('employees')->insertGetId([
+            'user_id' => $empUser->id, 'employee_number' => 'EMP-NSW', 'full_name' => 'Nsw Worker',
+            'official_email' => 'nsw@example.com', 'status' => 'active',
+        ]);
+        $now = CarbonImmutable::now('UTC');
+        $dayId = DB::table('attendance_days')->insertGetId([
+            'employee_id' => $empId, 'work_date' => $now->toDateString(), 'work_timezone' => 'Asia/Kolkata', 'status' => 'present',
+        ]);
+        $sessId = DB::table('attendance_sessions')->insertGetId([
+            'attendance_day_id' => $dayId, 'employee_id' => $empId,
+            'check_in_at_utc' => $now->subHour()->format('Y-m-d H:i:s.u'),
+            'work_mode' => 'remote', 'status' => 'active',
+        ]);
+        $modeId = DB::table('attendance_work_mode_intervals')->insertGetId([
+            'employee_id' => $empId, 'attendance_day_id' => $dayId, 'attendance_session_id' => $sessId,
+            'mode' => 'NON_SYSTEM_WORK', 'non_system_category' => 'meeting',
+            'started_at_utc' => $now->subMinutes(30)->format('Y-m-d H:i:s.u'),
+        ]);
+        $accessSessionId = DB::table('system_access_sessions')->insertGetId([
+            'user_id' => $empUser->id, 'employee_id' => $empId,
+            'session_fingerprint' => hash('sha256', 'nsw-test-session'),
+            'status' => 'active',
+            'logged_in_at_utc' => $now->subHour()->format('Y-m-d H:i:s.u'),
+            'created_at' => $now->format('Y-m-d H:i:s.u'),
+            'updated_at' => $now->format('Y-m-d H:i:s.u'),
+        ]);
+        $deviceId = DB::table('desktop_devices')->insertGetId([
+            'employee_id' => $empId, 'device_name' => 'Win', 'status' => 'active',
+            'access_token_id' => 101,
+            'credential_expires_at_utc' => $now->addDays(30)->format('Y-m-d H:i:s.u'),
+            'last_heartbeat_at_utc' => $now->format('Y-m-d H:i:s.u'),
+        ]);
+
+        $lease = app(\App\Services\Desktop\OfflineAuthorizationLease::class)->issue([
+            'device_id' => $deviceId, 'employee_id' => $empId,
+            'system_access_session_id' => $accessSessionId,
+            'attendance_session_id' => $sessId, 'attendance_day_id' => $dayId,
+            'work_mode_interval_id' => $modeId,
+            'issued_at_utc' => $now->format('Y-m-d\TH:i:s.u\Z'),
+            'expires_at_utc' => $now->addMinutes(5)->format('Y-m-d\TH:i:s.u\Z'),
+        ]);
+        $start = $now->addSecond();
+        $rejected = false;
+        try {
+            app(\App\Services\Desktop\DesktopActivitySyncService::class)->sync(
+                $empUser->fresh(),
+                \App\Models\DesktopDevice::query()->findOrFail($deviceId),
+                [
+                    'attendance_session_id' => $sessId,
+                    'offline_lease' => $lease,
+                    'intervals' => [[
+                        'client_event_uuid' => (string) Str::uuid(),
+                        'activity_state' => 'system_active',
+                        'connection_state' => 'connected',
+                        'started_at_utc' => $start->format('Y-m-d\TH:i:s.u\Z'),
+                        'ended_at_utc' => $start->addSeconds(5)->format('Y-m-d\TH:i:s.u\Z'),
+                    ]],
+                ],
+                101,
+            );
+        } catch (\Illuminate\Database\Eloquent\ModelNotFoundException) {
+            // Expected: the sync only accepts System Work intervals.
+            $rejected = true;
+        }
+        $this->assertTrue($rejected, 'Activity sync against a Non System Work interval must be rejected.');
+        if (Schema::hasTable('desktop_activity_intervals')) {
+            $this->assertSame(0, DB::table('desktop_activity_intervals')->count());
+        }
     }
 
     public function test_reconciliation_has_no_false_exceptions_for_non_system_work_or_heartbeat_lost_interval(): void
@@ -1209,7 +1538,7 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             'employee_id' => $empId, 'work_date' => $workDate, 'version' => 1, 'status' => 'approved',
         ]);
         DB::table('tcr_entries')->insert([
-            'daily_tcr_report_id' => $tcrId, 'duration_minutes' => 480,
+            'daily_tcr_report_id' => $tcrId, 'employee_id' => $empId, 'duration_minutes' => 480,
         ]);
         // Both a NON_SYSTEM_WORK interval and a heartbeat_lost-closed interval
         DB::table('attendance_work_mode_intervals')->insert([
@@ -1425,5 +1754,444 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             $this->withToken($token)->postJson('https://localhost/api/v1/desktop/heartbeat', $hbPayload)->assertOk();
         }
         $this->withToken($token)->postJson('https://localhost/api/v1/desktop/heartbeat', $hbPayload)->assertStatus(429);
+    }
+
+    /** @return array{user: User, employee_id: int, device_id: int, access_session_id: int, role_id: int} */
+    private function bindingResilienceFixture(string $suffix): array
+    {
+        $role = Role::findOrCreate('Employee', 'web');
+        $user = User::factory()->create([
+            'email' => "binding-{$suffix}@example.com", 'account_status' => 'active',
+            'must_change_password' => false, 'email_verified_at' => now(),
+        ]);
+        $user->assignRole($role);
+        $employeeId = DB::table('employees')->insertGetId([
+            'user_id' => $user->id, 'employee_number' => 'EMP-BIND-'.strtoupper($suffix),
+            'full_name' => 'Binding Worker', 'official_email' => "binding-{$suffix}@example.com",
+            'status' => 'active',
+        ]);
+        DB::table('employee_onboarding_records')->insert(['employee_id' => $employeeId, 'status' => 'approved']);
+        $now = CarbonImmutable::now('UTC');
+        $accessSessionId = DB::table('system_access_sessions')->insertGetId([
+            'user_id' => $user->id, 'employee_id' => $employeeId,
+            'session_fingerprint' => hash('sha256', 'binding-session-'.$suffix),
+            'status' => 'active',
+            'logged_in_at_utc' => $now->subMinutes(10)->format('Y-m-d H:i:s.u'),
+            'created_at' => $now->format('Y-m-d H:i:s.u'),
+            'updated_at' => $now->format('Y-m-d H:i:s.u'),
+        ]);
+        $deviceId = DB::table('desktop_devices')->insertGetId([
+            'employee_id' => $employeeId, 'device_name' => 'Win', 'status' => 'active',
+            'access_token_id' => 202,
+            'credential_expires_at_utc' => $now->addDays(30)->format('Y-m-d H:i:s.u'),
+            'last_heartbeat_at_utc' => $now->format('Y-m-d H:i:s.u'),
+        ]);
+
+        return ['user' => $user, 'employee_id' => $employeeId, 'device_id' => $deviceId,
+            'access_session_id' => $accessSessionId, 'role_id' => (int) $role->id];
+    }
+
+    private function putConfirmedBinding(array $fixture): void
+    {
+        \Illuminate\Support\Facades\Cache::store('database')->put(
+            'desktop:session-handoff:active-session:'.$fixture['device_id'],
+            [
+                'system_access_session_id' => $fixture['access_session_id'],
+                'employee_id' => $fixture['employee_id'],
+                'user_id' => $fixture['user']->id,
+                'workspace_role_id' => $fixture['role_id'],
+                'mfa_confirmed_at_utc' => null,
+                'mfa_secret_digest' => null,
+                'confirmed' => true,
+            ],
+            3600,
+        );
+    }
+
+    public function test_heartbeat_with_stale_session_id_keeps_confirmed_binding(): void
+    {
+        // 2026-12-13: connected at 23:26 IST, clock-in blocked 27s later
+        // with DESKTOP_NOT_CONNECTED. A heartbeat carrying a stale/zero
+        // session id deleted the confirmed binding. The server binding is
+        // now the authority: the heartbeat honours it and reports the bound
+        // session so the companion syncs its credentials.
+        $fixture = $this->bindingResilienceFixture('stale');
+        $this->putConfirmedBinding($fixture);
+        $service = app(\App\Services\Desktop\DesktopDeviceService::class);
+        $device = \App\Models\DesktopDevice::query()->findOrFail($fixture['device_id']);
+
+        foreach ([0, 999999] as $sentSessionId) {
+            $response = $service->heartbeat($fixture['user']->fresh(), $device->fresh(), [
+                'activity_state' => 'unknown',
+                'client_time_utc' => CarbonImmutable::now('UTC')->format('Y-m-d\TH:i:s.u\Z'),
+                'system_access_session_id' => $sentSessionId,
+            ], 202);
+            $this->assertTrue($response['browser_session_active']);
+            $this->assertSame($fixture['access_session_id'], $response['system_access_session_id']);
+        }
+
+        $binding = \Illuminate\Support\Facades\Cache::store('database')
+            ->get('desktop:session-handoff:active-session:'.$fixture['device_id']);
+        $this->assertIsArray($binding);
+        $this->assertTrue($binding['confirmed']);
+    }
+
+    public function test_heartbeat_without_binding_self_heals_via_pending_handoff(): void
+    {
+        // No binding at all (dropped, deploy, re-login) but the portal
+        // session is alive: the heartbeat hands back a pending handoff,
+        // the companion consumes it, and the next heartbeat is linked —
+        // no Connect click, no re-login.
+        $fixture = $this->bindingResilienceFixture('heal');
+        $service = app(\App\Services\Desktop\DesktopDeviceService::class);
+        $device = \App\Models\DesktopDevice::query()->findOrFail($fixture['device_id']);
+        $payload = [
+            'activity_state' => 'unknown',
+            'client_time_utc' => CarbonImmutable::now('UTC')->format('Y-m-d\TH:i:s.u\Z'),
+            'system_access_session_id' => 0,
+        ];
+
+        $response = $service->heartbeat($fixture['user']->fresh(), $device->fresh(), $payload, 202);
+        $this->assertFalse($response['browser_session_active']);
+        $this->assertIsString($response['pending_handoff_code']);
+        $this->assertMatchesRegularExpression('/\A[a-f0-9]{64}\z/', $response['pending_handoff_code']);
+
+        $consumed = app(\App\Services\Desktop\DesktopSessionHandoffService::class)->consume(
+            $fixture['user']->fresh(), $device->fresh(),
+            ['handoff_code' => $response['pending_handoff_code']], 202,
+        );
+        $this->assertSame($fixture['access_session_id'], $consumed['system_access_session_id']);
+
+        $response = $service->heartbeat($fixture['user']->fresh(), $device->fresh(), $payload, 202);
+        $this->assertTrue($response['browser_session_active']);
+        $this->assertSame($fixture['access_session_id'], $response['system_access_session_id']);
+    }
+
+    public function test_bound_session_validation_never_deletes_the_binding(): void
+    {
+        // A read check must not destroy state: even when the bound browser
+        // session has closed, validation returns false and leaves the
+        // binding in place for the next issue to replace.
+        $fixture = $this->bindingResilienceFixture('pure');
+        $this->putConfirmedBinding($fixture);
+        DB::table('system_access_sessions')->where('id', $fixture['access_session_id'])
+            ->update(['status' => 'closed', 'logged_out_at_utc' => CarbonImmutable::now('UTC')->format('Y-m-d H:i:s.u')]);
+
+        $handoffs = app(\App\Services\Desktop\DesktopSessionHandoffService::class);
+        $this->assertFalse($handoffs->isBoundSessionActive(
+            $fixture['device_id'], $fixture['employee_id'],
+            $fixture['access_session_id'], CarbonImmutable::now('UTC'),
+        ));
+        $binding = \Illuminate\Support\Facades\Cache::store('database')
+            ->get('desktop:session-handoff:active-session:'.$fixture['device_id']);
+        $this->assertIsArray($binding);
+        $this->assertTrue($binding['confirmed']);
+    }
+
+    public function test_after_hours_office_session_heartbeat_authorizes_collection_without_location(): void
+    {
+        // 2026-12-13 23:45 IST: Yash clocked in after hours (office mode,
+        // correctly no location asked), selected System Work, stayed idle —
+        // and Electron tracked nothing. The heartbeat withheld the
+        // collection lease pending office location verification, violating
+        // the rule that outside the shift no location may be demanded.
+        // No shift is assigned in this fixture, so the moment is outside
+        // the shift and the lease must issue with no location at all.
+        $fixture = $this->bindingResilienceFixture('lease');
+        $this->putConfirmedBinding($fixture);
+        $now = CarbonImmutable::now('UTC');
+        $dayId = DB::table('attendance_days')->insertGetId([
+            'employee_id' => $fixture['employee_id'],
+            'work_date' => $now->setTimezone('Asia/Kolkata')->toDateString(),
+            'work_timezone' => 'Asia/Kolkata', 'status' => 'open',
+        ]);
+        $sessionId = DB::table('attendance_sessions')->insertGetId([
+            'attendance_day_id' => $dayId, 'employee_id' => $fixture['employee_id'],
+            'check_in_at_utc' => $now->subMinutes(10)->format('Y-m-d H:i:s.u'),
+            'work_mode' => 'office', 'status' => 'active',
+            'desktop_device_id' => $fixture['device_id'],
+        ]);
+        DB::table('attendance_work_mode_intervals')->insert([
+            'employee_id' => $fixture['employee_id'], 'attendance_day_id' => $dayId,
+            'attendance_session_id' => $sessionId, 'mode' => 'SYSTEM_WORK',
+            'started_at_utc' => $now->subMinutes(9)->format('Y-m-d H:i:s.u'),
+        ]);
+
+        $response = app(\App\Services\Desktop\DesktopDeviceService::class)->heartbeat(
+            $fixture['user']->fresh(),
+            \App\Models\DesktopDevice::query()->findOrFail($fixture['device_id']),
+            [
+                'activity_state' => 'system_idle',
+                'client_time_utc' => $now->format('Y-m-d\TH:i:s.u\Z'),
+                'system_access_session_id' => 0,
+                'location_sharing_enabled' => false,
+            ],
+            202,
+        );
+
+        $this->assertTrue($response['browser_session_active']);
+        $this->assertSame('system_work', $response['work_state']);
+        $this->assertFalse($response['location_sample_required']);
+        $this->assertTrue($response['authorized_for_collection']);
+        $this->assertNotNull($response['offline_authorization']);
+    }
+
+    public function test_heartbeat_reconnect_closes_disconnected_gap_and_resumes_system_work(): void
+    {
+        // Disconnect gap (2026-12-13 23:08 IST): heartbeat loss opened a
+        // NON_SYSTEM_WORK desktop-disconnected gap; the next heartbeat with
+        // a valid binding closes it and resumes SYSTEM_WORK in the same
+        // cycle, so collection is authorized again immediately.
+        $fixture = $this->bindingResilienceFixture('gap');
+        $this->putConfirmedBinding($fixture);
+        $now = CarbonImmutable::now('UTC');
+        $dayId = DB::table('attendance_days')->insertGetId([
+            'employee_id' => $fixture['employee_id'],
+            'work_date' => $now->setTimezone('Asia/Kolkata')->toDateString(),
+            'work_timezone' => 'Asia/Kolkata', 'status' => 'open',
+        ]);
+        $sessionId = DB::table('attendance_sessions')->insertGetId([
+            'attendance_day_id' => $dayId, 'employee_id' => $fixture['employee_id'],
+            'check_in_at_utc' => $now->subHour()->format('Y-m-d H:i:s.u'),
+            'work_mode' => 'office', 'status' => 'active',
+            'desktop_device_id' => $fixture['device_id'],
+        ]);
+        DB::table('attendance_work_mode_intervals')->insert([
+            'employee_id' => $fixture['employee_id'], 'attendance_day_id' => $dayId,
+            'attendance_session_id' => $sessionId, 'mode' => 'SYSTEM_WORK',
+            'started_at_utc' => $now->subHour()->format('Y-m-d H:i:s.u'),
+            'ended_at_utc' => $now->subMinutes(20)->format('Y-m-d H:i:s.u'),
+            'ended_reason' => 'heartbeat_lost',
+        ]);
+        DB::table('attendance_work_mode_intervals')->insert([
+            'employee_id' => $fixture['employee_id'], 'attendance_day_id' => $dayId,
+            'attendance_session_id' => $sessionId, 'mode' => 'NON_SYSTEM_WORK',
+            'non_system_category' => 'desktop_disconnected',
+            'description' => 'Desktop disconnected',
+            'started_at_utc' => $now->subMinutes(20)->format('Y-m-d H:i:s.u'),
+        ]);
+
+        $response = app(\App\Services\Desktop\DesktopDeviceService::class)->heartbeat(
+            $fixture['user']->fresh(),
+            \App\Models\DesktopDevice::query()->findOrFail($fixture['device_id']),
+            [
+                'activity_state' => 'system_active',
+                'client_time_utc' => $now->format('Y-m-d\TH:i:s.u\Z'),
+                'system_access_session_id' => $fixture['access_session_id'],
+                'location_sharing_enabled' => false,
+            ],
+            202,
+        );
+
+        $this->assertTrue($response['browser_session_active']);
+        $this->assertSame('system_work', $response['work_state']);
+        $this->assertTrue($response['authorized_for_collection']);
+        $modes = DB::table('attendance_work_mode_intervals')
+            ->where('attendance_session_id', $sessionId)->orderBy('started_at_utc')->get();
+        $this->assertCount(3, $modes);
+        $this->assertSame('NON_SYSTEM_WORK', $modes[1]->mode);
+        $this->assertSame('switched', $modes[1]->ended_reason);
+        $this->assertNotNull($modes[1]->ended_at_utc);
+        $this->assertSame('SYSTEM_WORK', $modes[2]->mode);
+        $this->assertNull($modes[2]->ended_at_utc);
+        $this->assertNull(DB::table('attendance_sessions')->where('id', $sessionId)->value('check_out_at_utc'));
+        $this->assertSame(1, DB::table('audit_logs')->where('action', 'attendance.work_mode.desktop_reconnected')->count());
+    }
+
+    /** @return array<string, mixed> */
+    private function lateSyncFixture(string $suffix): array
+    {
+        $role = Role::findOrCreate('Employee', 'web');
+        $user = User::factory()->create([
+            'email' => "late-{$suffix}@example.com", 'account_status' => 'active',
+            'must_change_password' => false, 'email_verified_at' => now(),
+        ]);
+        $user->assignRole($role);
+        $employeeId = DB::table('employees')->insertGetId([
+            'user_id' => $user->id, 'employee_number' => 'EMP-LATE-'.strtoupper($suffix),
+            'full_name' => 'Late Worker', 'official_email' => "late-{$suffix}@example.com",
+            'status' => 'active',
+        ]);
+        DB::table('employee_onboarding_records')->insert(['employee_id' => $employeeId, 'status' => 'approved']);
+        $now = CarbonImmutable::now('UTC');
+        $checkIn = $now->subHours(2);
+        $gapStart = $now->subMinutes(100);
+        $dayId = DB::table('attendance_days')->insertGetId([
+            'employee_id' => $employeeId, 'work_date' => $now->toDateString(),
+            'work_timezone' => 'Asia/Kolkata', 'status' => 'open',
+        ]);
+        $sessionId = DB::table('attendance_sessions')->insertGetId([
+            'attendance_day_id' => $dayId, 'employee_id' => $employeeId,
+            'check_in_at_utc' => $checkIn->format('Y-m-d H:i:s.u'),
+            'work_mode' => 'office', 'status' => 'active',
+        ]);
+        $modeId = DB::table('attendance_work_mode_intervals')->insertGetId([
+            'employee_id' => $employeeId, 'attendance_day_id' => $dayId,
+            'attendance_session_id' => $sessionId, 'mode' => 'SYSTEM_WORK',
+            'started_at_utc' => $checkIn->format('Y-m-d H:i:s.u'),
+            'ended_at_utc' => $gapStart->format('Y-m-d H:i:s.u'),
+            'ended_reason' => 'heartbeat_lost',
+        ]);
+        $gapId = DB::table('attendance_work_mode_intervals')->insertGetId([
+            'employee_id' => $employeeId, 'attendance_day_id' => $dayId,
+            'attendance_session_id' => $sessionId, 'mode' => 'NON_SYSTEM_WORK',
+            'non_system_category' => 'desktop_disconnected',
+            'description' => 'Desktop disconnected',
+            'started_at_utc' => $gapStart->format('Y-m-d H:i:s.u'),
+        ]);
+        $accessSessionId = DB::table('system_access_sessions')->insertGetId([
+            'user_id' => $user->id, 'employee_id' => $employeeId,
+            'session_fingerprint' => hash('sha256', 'late-session-'.$suffix),
+            'status' => 'active',
+            'logged_in_at_utc' => $now->subHours(3)->format('Y-m-d H:i:s.u'),
+            'created_at' => $now->format('Y-m-d H:i:s.u'),
+            'updated_at' => $now->format('Y-m-d H:i:s.u'),
+        ]);
+        $deviceId = DB::table('desktop_devices')->insertGetId([
+            'employee_id' => $employeeId, 'device_name' => 'Win', 'status' => 'active',
+            'access_token_id' => 303,
+            'credential_expires_at_utc' => $now->addDays(30)->format('Y-m-d H:i:s.u'),
+            'last_heartbeat_at_utc' => $now->format('Y-m-d H:i:s.u'),
+        ]);
+        DB::table('attendance_sessions')->where('id', $sessionId)
+            ->update(['desktop_device_id' => $deviceId]);
+        // The lease lapsed long before the buffered interval was recorded:
+        // issued 110m ago, expired 105m ago, interval at -90m..-85m.
+        $lease = app(\App\Services\Desktop\OfflineAuthorizationLease::class)->issue([
+            'device_id' => $deviceId, 'employee_id' => $employeeId,
+            'system_access_session_id' => $accessSessionId,
+            'attendance_session_id' => $sessionId, 'attendance_day_id' => $dayId,
+            'work_mode_interval_id' => $modeId,
+            'issued_at_utc' => $now->subMinutes(110)->format('Y-m-d\TH:i:s.u\Z'),
+            'expires_at_utc' => $now->subMinutes(105)->format('Y-m-d\TH:i:s.u\Z'),
+        ]);
+
+        return [
+            'user' => $user, 'employee_id' => $employeeId, 'device_id' => $deviceId,
+            'day_id' => $dayId, 'session_id' => $sessionId, 'mode_id' => $modeId,
+            'gap_id' => $gapId, 'lease' => $lease, 'now' => $now, 'check_in' => $checkIn,
+        ];
+    }
+
+    private function syncLateInterval(array $fixture, CarbonImmutable $start, CarbonImmutable $end): array
+    {
+        return app(\App\Services\Desktop\DesktopActivitySyncService::class)->sync(
+            $fixture['user']->fresh(),
+            \App\Models\DesktopDevice::query()->findOrFail($fixture['device_id']),
+            [
+                'attendance_session_id' => $fixture['session_id'],
+                'offline_lease' => $fixture['lease'],
+                'intervals' => [[
+                    'client_event_uuid' => (string) Str::uuid(),
+                    'activity_state' => 'system_active',
+                    'connection_state' => 'offline',
+                    'started_at_utc' => $start->format('Y-m-d\TH:i:s.u\Z'),
+                    'ended_at_utc' => $end->format('Y-m-d\TH:i:s.u\Z'),
+                ]],
+            ],
+            303,
+        );
+    }
+
+    public function test_late_buffered_interval_syncs_after_lease_lapse_and_reconciles_gap(): void
+    {
+        // Tracking continuity (2026-12-13 23:03 IST): the companion kept
+        // recording through a long outage; on reconnect the buffered
+        // interval — recorded after its 5-minute lease lapsed, inside the
+        // desktop-disconnected gap — syncs back, and the covered gap time
+        // becomes SYSTEM_WORK again instead of double-counting.
+        $fixture = $this->lateSyncFixture('accept');
+        $now = $fixture['now'];
+        $result = $this->syncLateInterval($fixture, $now->subMinutes(90), $now->subMinutes(85));
+
+        $this->assertCount(1, $result['accepted_event_uuids']);
+        $this->assertSame(1, DB::table('desktop_activity_intervals')->count());
+
+        $modes = DB::table('attendance_work_mode_intervals')
+            ->where('attendance_session_id', $fixture['session_id'])
+            ->orderBy('started_at_utc')->get();
+        $this->assertSame(
+            ['SYSTEM_WORK', 'NON_SYSTEM_WORK', 'SYSTEM_WORK', 'NON_SYSTEM_WORK'],
+            $modes->pluck('mode')->all(),
+        );
+        $this->assertSame(
+            $now->subMinutes(90)->format('Y-m-d H:i:s'),
+            CarbonImmutable::parse($modes[2]->started_at_utc)->format('Y-m-d H:i:s'),
+        );
+        $this->assertSame(
+            $now->subMinutes(85)->format('Y-m-d H:i:s'),
+            CarbonImmutable::parse($modes[2]->ended_at_utc)->format('Y-m-d H:i:s'),
+        );
+        $this->assertSame('desktop_disconnected', $modes[3]->non_system_category);
+        $this->assertNull($modes[3]->ended_at_utc);
+        $this->assertSame(1, DB::table('audit_logs')
+            ->where('action', 'attendance.work_mode.desktop_disconnected_gap_reconciled')->count());
+
+        // Day classification: covered 300s is tracked System Work (offline
+        // bucket), the rest of the gap is declared Non System Work — never
+        // idle/unproductive, never both.
+        $summary = app(\App\Services\Attendance\WorkModeSummaryCalculator::class)->calculateActivity(
+            [['started_at_utc' => $fixture['check_in']->format('Y-m-d H:i:s.u'), 'ended_at_utc' => $now->format('Y-m-d H:i:s.u')]],
+            [],
+            $modes->map(static fn (object $mode): array => [
+                'mode' => $mode->mode,
+                'started_at_utc' => $mode->started_at_utc,
+                'ended_at_utc' => $mode->ended_at_utc ?? $now->format('Y-m-d H:i:s.u'),
+            ])->all(),
+            [[
+                'activity_state' => 'system_active', 'connection_state' => 'offline',
+                'policy_countable' => true, 'policy_count_reason' => null,
+                'started_at_utc' => $now->subMinutes(90)->format('Y-m-d H:i:s.u'),
+                'ended_at_utc' => $now->subMinutes(85)->format('Y-m-d H:i:s.u'),
+            ]],
+            null, null, 0,
+        );
+        $this->assertSame(300, $summary['offline_seconds']);
+        $this->assertSame(0, $summary['system_idle_seconds']);
+        // Gap was -100m..now = 6000s; 300s reconciled leaves 5700s.
+        $this->assertSame(5700, $summary['declared_non_system_seconds']);
+    }
+
+    public function test_late_sync_rejection_boundaries(): void
+    {
+        $fixture = $this->lateSyncFixture('reject');
+        $now = $fixture['now'];
+
+        $attempts = [
+            'outside session window' => [$fixture['check_in']->subMinutes(10), $fixture['check_in']->subMinutes(5)],
+            'older than 24h' => [$now->subHours(25), $now->subHours(25)->addMinutes(5)],
+        ];
+        foreach ($attempts as $label => [$start, $end]) {
+            try {
+                $this->syncLateInterval($fixture, $start, $end);
+                $this->fail("Late sync must reject: {$label}");
+            } catch (\Illuminate\Validation\ValidationException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+
+        // User-chosen Non System Work is never authorized collection time.
+        DB::table('attendance_work_mode_intervals')->where('id', $fixture['gap_id'])
+            ->update(['non_system_category' => 'meeting']);
+        try {
+            $this->syncLateInterval($fixture, $now->subMinutes(90), $now->subMinutes(85));
+            $this->fail('Late sync must reject user-chosen Non System Work.');
+        } catch (\Illuminate\Validation\ValidationException) {
+            $this->addToAssertionCount(1);
+        }
+        DB::table('attendance_work_mode_intervals')->where('id', $fixture['gap_id'])
+            ->update(['non_system_category' => 'desktop_disconnected']);
+
+        // Nothing after check-out, even inside the gap.
+        DB::table('attendance_sessions')->where('id', $fixture['session_id'])
+            ->update(['check_out_at_utc' => $now->subMinutes(30)->format('Y-m-d H:i:s.u')]);
+        try {
+            $this->syncLateInterval($fixture, $now->subMinutes(20), $now->subMinutes(15));
+            $this->fail('Late sync must reject intervals after check-out.');
+        } catch (\Illuminate\Validation\ValidationException) {
+            $this->addToAssertionCount(1);
+        }
+
+        $this->assertSame(0, DB::table('desktop_activity_intervals')->count());
     }
 }

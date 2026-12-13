@@ -392,10 +392,10 @@ export function HolidayCalendarPage() {
   const cancelError = cancelling ? validateCancelReason(cancelReason) : null;
 
   return <div className="role-task-workspace">
+    <div className="hero compact"><div><h1>Holiday Calendar</h1></div></div>
     <section className="glass-card" aria-label="Holiday calendar">
-      <h2>Holiday Calendar</h2>
-      <p>Holidays uploaded here automatically mark those days as no-geofence days.</p>
-      <p className="status">
+      <p className="page-lead">Holidays uploaded here automatically mark those days as no-geofence days.</p>
+      <p className="form-note">
         The file needs columns: date (YYYY-MM-DD), name, type (public/company/optional),
         office (office code or name; blank = all offices).
       </p>
@@ -430,7 +430,7 @@ export function HolidayCalendarPage() {
 
       {preview && <article aria-label="Import preview">
         <h3>Preview — {preview.total_count} row{preview.total_count === 1 ? '' : 's'} ({preview.valid_count} valid, {preview.duplicate_count} duplicate, {preview.invalid_count} invalid)</h3>
-        <table>
+        <div className="employee-table-wrap"><table>
           <thead>
             <tr><th>Row</th><th>Date</th><th>Name</th><th>Type</th><th>Office</th><th>Status</th><th>Errors</th></tr>
           </thead>
@@ -441,27 +441,29 @@ export function HolidayCalendarPage() {
               <td>{row.name}</td>
               <td>{row.holiday_type}</td>
               <td>{row.office_name ?? row.office ?? '—'}</td>
-              <td>{row.status}</td>
+              <td><span className={`role-field role-status-badge status-${row.status === 'ok' ? 'approved' : row.status === 'duplicate' ? 'pending' : 'rejected'}`}>{row.status}</span></td>
               <td>{row.errors.length > 0 ? row.errors.join('; ') : '—'}</td>
             </tr>)}
           </tbody>
-        </table>
+        </table></div>
         {hasInvalidRows && <p role="alert" className="status error">
           Confirm Import is disabled because {invalidRows.length} row{invalidRows.length === 1 ? ' is' : 's are'} invalid.
           Fix the file and upload it again.
         </p>}
-        <button
-          className="primary-button"
-          type="button"
-          disabled={hasInvalidRows || importMutation.isPending || !file}
-          onClick={() => { if (file) importMutation.mutate(file); }}
-        >
-          {importMutation.isPending ? 'Importing…' : 'Confirm Import'}
-        </button>
+        <div className="role-action-row">
+          <button
+            className="primary-button"
+            type="button"
+            disabled={hasInvalidRows || importMutation.isPending || !file}
+            onClick={() => { if (file) importMutation.mutate(file); }}
+          >
+            {importMutation.isPending ? 'Importing…' : 'Confirm Import'}
+          </button>
+        </div>
       </article>}
-      {importNotice && <p role={importNotice.includes('could not') ? 'alert' : 'status'} className={importNotice.includes('could not') ? 'status error' : 'status'}>{importNotice}</p>}
-      {importErrors.length > 0 && <ul>
-        {importErrors.map((error, index) => <li key={index} className="status error">{error}</li>)}
+      {importNotice && <p role={importNotice.includes('could not') ? 'alert' : 'status'} className={importNotice.includes('could not') ? 'status error' : 'success-notice'}>{importNotice}</p>}
+      {importErrors.length > 0 && <ul className="data-card-list">
+        {importErrors.map((error, index) => <li key={index} className="data-card-item status error">{error}</li>)}
       </ul>}
     </section>
 
@@ -494,12 +496,12 @@ export function HolidayCalendarPage() {
           {addMutation.isPending ? 'Adding…' : 'Add holiday'}
         </button>
       </form>
-      {addNotice && <p role={addNotice.includes('could not') ? 'alert' : 'status'} className={addNotice.includes('could not') ? 'status error' : 'status'}>{addNotice}</p>}
+      {addNotice && <p role={addNotice.includes('could not') ? 'alert' : 'status'} className={addNotice.includes('could not') ? 'status error' : 'success-notice'}>{addNotice}</p>}
     </section>
 
     <section className="glass-card" aria-label="Holidays list">
       <h2>Holidays</h2>
-      <form className="role-form" onSubmit={(event) => event.preventDefault()}>
+      <form className="role-form role-filter-bar" onSubmit={(event) => event.preventDefault()}>
         <label>Year
           <select value={year} onChange={(event) => setYear(Number(event.target.value))}>
             {holidayYears(currentYear).map((option) => <option key={option} value={option}>{option}</option>)}
@@ -519,10 +521,10 @@ export function HolidayCalendarPage() {
           </select>
         </label>
       </form>
-      {holidaysQuery.isPending && <p role="status">Loading holidays…</p>}
+      {holidaysQuery.isPending && <p role="status" className="dashboard-empty">Loading holidays…</p>}
       {holidaysQuery.isError && <p role="alert" className="status error">Holidays could not be loaded.</p>}
-      {holidaysQuery.isSuccess && holidays.length === 0 && <p className="status">No holidays for {year}.</p>}
-      {holidays.length > 0 && <table>
+      {holidaysQuery.isSuccess && holidays.length === 0 && <p className="dashboard-empty">No holidays for {year}.</p>}
+      {holidays.length > 0 && <div className="employee-table-wrap"><table>
         <thead>
           <tr><th>Date</th><th>Name</th><th>Type</th><th>Office</th><th>Status</th><th>Actions</th></tr>
         </thead>
@@ -532,7 +534,7 @@ export function HolidayCalendarPage() {
             <td>{holiday.name}</td>
             <td>{holiday.holiday_type}</td>
             <td>{officeName(holiday.office_id)}</td>
-            <td>{holiday.status}</td>
+            <td><span className={`role-field role-status-badge status-${holiday.status}`}>{holiday.status}</span></td>
             <td>
               {holiday.status === 'active' && <button
                 className="secondary-button"
@@ -544,13 +546,13 @@ export function HolidayCalendarPage() {
             </td>
           </tr>)}
         </tbody>
-      </table>}
+      </table></div>}
       {cancelling && <form className="role-form" aria-label="Cancel holiday" onSubmit={(event: FormEvent) => {
         event.preventDefault();
         if (cancelError) return;
         cancelMutation.mutate({ id: cancelling.id, reason: cancelReason.trim() });
       }}>
-        <p><strong>Cancel “{cancelling.name}” ({cancelling.holiday_date})?</strong> This marks the day as a normal working day again.</p>
+        <p className="form-note"><strong>Cancel “{cancelling.name}” ({cancelling.holiday_date})?</strong> This marks the day as a normal working day again.</p>
         <label>Cancellation reason (min 10 characters)
           <input
             required
@@ -569,7 +571,7 @@ export function HolidayCalendarPage() {
           <button className="secondary-button" type="button" onClick={() => { setCancelling(null); setCancelReason(''); }}>Back</button>
         </div>
       </form>}
-      {cancelNotice && <p role={cancelNotice.includes('could not') ? 'alert' : 'status'} className={cancelNotice.includes('could not') ? 'status error' : 'status'}>{cancelNotice}</p>}
+      {cancelNotice && <p role={cancelNotice.includes('could not') ? 'alert' : 'status'} className={cancelNotice.includes('could not') ? 'status error' : 'success-notice'}>{cancelNotice}</p>}
     </section>
   </div>;
 }

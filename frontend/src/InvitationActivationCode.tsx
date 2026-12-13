@@ -23,7 +23,7 @@ export function InvitationActivationCode({ code }: Props) {
       <code aria-label="Activation code">{code}</code>
       <button className="secondary-button" type="button" onClick={() => void copyCode()} aria-label="Copy one-time activation code">Copy code</button>
     </div>
-    {copyStatus === 'copied' && <p className="invitation-copy-status" role="status">Activation code copied.</p>}
-    {copyStatus === 'error' && <p className="invitation-copy-status" role="status">Copy was unavailable. Select the code above and copy it manually.</p>}
+    {copyStatus === 'copied' && <p className="invitation-copy-status success-notice" role="status">Activation code copied.</p>}
+    {copyStatus === 'error' && <p className="invitation-copy-status status error" role="status">Copy was unavailable. Select the code above and copy it manually.</p>}
   </section>;
 }

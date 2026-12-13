@@ -6879,3 +6879,483 @@ details.role-lifecycle-row[open] > summary {
   display: inline-block;
   animation: g7-live-pulse 1.8s ease-in-out infinite;
 }
+/* =====================================================================
+   UI polish audit round 2 (2026-12-13, visual only, append-only so these
+   rules win over the layered duplicates above without rewriting them).
+   Covers: classes used in TSX but never defined, overflow safety,
+   focus states, button/input height alignment, light-theme contrast
+   for hardcoded pale colours, scrollbars, small-screen tightening,
+   print. No flow/route/label/data change.
+   ===================================================================== */
+
+/* --- Undefined classes found by auditing TSX classNames vs CSS --- */
+
+/* Employee dashboard bottom row (Leave/Holidays + Projects/Notices):
+   was a bare block, so the two cards stacked full-width. Two equal
+   columns like the other dashboard rows; collapses with .r2/.rb/.cl. */
+.g2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  align-items: start;
+}
+
+@media (max-width: 1000px) {
+  .g2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Calendar card: only the inner .employee-cal-* parts were styled. */
+.employee-calendar-card {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.employee-cal-nav {
+  flex-wrap: wrap;
+}
+
+/* "Verified watch progress" kicker above the onboarding clock: was
+   unstyled inline text running into the clock line. */
+.onboarding-watch-kicker {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--a);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: .09em;
+  text-transform: uppercase;
+}
+
+/* "Next section locked" line: was a plain .status paragraph. Read as a
+   muted attention callout, matching .form-note. */
+.onboarding-next-requirement {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border: 1px dashed color-mix(in srgb, #f59e0b 55%, var(--ln));
+  border-radius: 10px;
+  background: color-mix(in srgb, #f59e0b 10%, var(--cd));
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+/* Orientation player shell: layout comes from inline styles, but the
+   shell background is near-black while text inherited the theme ink —
+   in a light theme that is dark text on a dark shell. Pin the shell's
+   ink/muted/line/card variables to the dark pairing so its labels and
+   secondary buttons stay readable in every theme. */
+.orientation-player-shell {
+  --ink: #f4f8f6;
+  --mu: rgba(244, 248, 246, .72);
+  --ln: rgba(255, 255, 255, .26);
+  --cd: rgba(255, 255, 255, .12);
+  min-width: 0;
+  max-width: 100%;
+  color: var(--ink);
+}
+
+/* Uploaded-documents review section: grid comes from .review-section;
+   just stop long file names pushing the card wider than its column. */
+.review-documents {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Retired policy/video history <details>: was completely unstyled
+   (default marker, no box) next to styled lifecycle rows. */
+.role-history-details {
+  border: 1px solid var(--ln);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--cd) 70%, transparent);
+  padding: 10px 14px;
+}
+
+.role-history-details > summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--mu);
+  border-radius: 6px;
+}
+
+.role-history-details > summary:hover {
+  color: var(--ink);
+}
+
+.role-history-details[open] > summary {
+  margin-bottom: 4px;
+  color: var(--ink);
+}
+
+/* Status slugs reachable from API data that fell back to the neutral
+   chip (idle exceptions, generic status fields): same teal/amber/red/
+   muted grouping as the existing badge variants. */
+.role-status-badge.status-succeeded,
+.role-status-badge.status-ok,
+.role-status-badge.status-open {
+  border-color: color-mix(in srgb, var(--a) 55%, transparent);
+  background: color-mix(in srgb, var(--a) 14%, transparent);
+}
+
+.role-status-badge.status-clarification-requested,
+.role-status-badge.status-modified,
+.role-status-badge.status-duplicate {
+  border-color: rgba(245, 158, 11, .45);
+  background: rgba(245, 158, 11, .12);
+}
+
+.role-status-badge.status-failed,
+.role-status-badge.status-invalid,
+.role-status-badge.status-revoked {
+  border-color: rgba(239, 68, 68, .4);
+  background: rgba(239, 68, 68, .12);
+}
+
+.role-status-badge.status-expired,
+.role-status-badge.status-closed,
+.role-status-badge.status-low {
+  border-color: var(--ln);
+  background: transparent;
+  color: var(--mu);
+}
+
+/* Task priority medium sits between low (muted) and high (amber). */
+.role-status-badge.status-medium {
+  border-color: color-mix(in srgb, #f59e0b 30%, var(--ln));
+  background: rgba(245, 158, 11, .07);
+}
+
+/* --- Overflow safety --- */
+
+/* Long unbroken content (emails, URLs, file names) must never widen
+   the page; clip (not hidden) so the sticky sidebar keeps working. */
+html,
+body {
+  overflow-x: clip;
+}
+
+img,
+video,
+iframe,
+canvas {
+  max-width: 100%;
+}
+
+img {
+  height: auto;
+}
+
+pre {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+code {
+  overflow-wrap: anywhere;
+}
+
+/* Grid children default to min-width:auto, so one long word/table in a
+   dashboard row could blow the whole row past the viewport. */
+.r > *,
+.cl > *,
+.e3 > *,
+.e4 > *,
+.hrg > *,
+.dashboard-grid > *,
+.role-panel-grid > *,
+.employee-live-dashboard > * {
+  min-width: 0;
+}
+
+/* Form controls (esp. date/time/file) have wide intrinsic minimums and
+   overflowed narrow grid labels. */
+input,
+select,
+textarea {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Table cells: only the last column wrapped before, so a long email or
+   reference in any other column forced horizontal scrolling. */
+.employee-table-wrap td,
+.tw td {
+  overflow-wrap: break-word;
+}
+
+.employee-table-wrap td a,
+.employee-table-wrap td code {
+  overflow-wrap: anywhere;
+}
+
+/* Bare tables with no scroll wrapper (Holiday Calendar preview/list,
+   Attendance Reconciliation): they rendered with browser-default
+   spacing/borders. Give them the shared table look and let cell text
+   wrap instead of pushing the card off-screen on small widths. */
+.glass-card > table,
+.glass-card > article table,
+.glass-card > div:not(.employee-table-wrap):not(.tw) > table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.glass-card > table th,
+.glass-card > table td,
+.glass-card > article table th,
+.glass-card > article table td,
+.glass-card > div:not(.employee-table-wrap):not(.tw) > table th,
+.glass-card > div:not(.employee-table-wrap):not(.tw) > table td {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--ln);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.glass-card > table th,
+.glass-card > article table th,
+.glass-card > div:not(.employee-table-wrap):not(.tw) > table th {
+  color: var(--mu);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+/* --- Focus + disabled states --- */
+
+/* summary and other tabbable elements had no visible focus ring. */
+summary:focus-visible,
+[tabindex]:focus-visible {
+  outline: 3px solid #59e6c9;
+  outline-offset: 2px;
+}
+
+/* Disabled meant "not available" almost everywhere (validation, locked
+   records), not "wait" — match the employee-form treatment. */
+button:disabled {
+  cursor: not-allowed;
+}
+
+/* --- Button / input height alignment --- */
+
+/* Primary was 45px + an 8px top margin, secondary/text 40px: side by
+   side (Approve/Reject, Publish/Withdraw) they sat ragged and offset.
+   One height, no stray margin (form/grid gaps already space them);
+   auth/login keep the taller pairing with their 45px inputs.
+   inline-flex also fixes <a class="primary-button"> download/export
+   links, which rendered as plain inline text boxes. */
+.primary-button,
+.secondary-button,
+.text-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 42px;
+  margin-top: 0;
+  text-decoration: none;
+  white-space: normal;
+  text-align: center;
+}
+
+.login-panel .primary-button,
+.auth-form .primary-button {
+  min-height: 45px;
+}
+
+/* Inputs inside data cards were 36px while every other form uses 40px,
+   so a field and its Save button never lined up. */
+.employee-data-card input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+.employee-data-card select {
+  min-height: 40px;
+}
+
+/* --- Light-theme contrast for hardcoded pale colours ---
+   These were tuned for the dark glass; on light glass (Frost/Linen/
+   Mist/Sandstone) they washed out. Mixing with var(--ink) keeps the
+   hue and adapts to both pairings. */
+.onboarding-watch-progress .onboarding-watch-badge.live {
+  color: color-mix(in srgb, #10b981 55%, var(--ink));
+}
+
+.onboarding-watch-progress .onboarding-watch-badge.completed {
+  color: color-mix(in srgb, #10b981 55%, var(--ink));
+}
+
+.att-recon-review-required {
+  color: color-mix(in srgb, #f59e0b 60%, var(--ink));
+}
+
+.presence-badge.is-active {
+  color: color-mix(in srgb, #10b981 55%, var(--ink));
+}
+
+.presence-badge.is-idle {
+  color: color-mix(in srgb, #d98a1f 60%, var(--ink));
+}
+
+.leave-pay-pill.paid {
+  color: color-mix(in srgb, var(--a) 65%, var(--ink));
+}
+
+.review-kicker {
+  color: var(--a) !important;
+}
+
+/* --- Scrollbars for scrollable regions ---
+   Table wraps and dialogs used the chunky OS scrollbar over glass. */
+.employee-table-wrap,
+.tw,
+.theme-dialog,
+.desktop-onboarding-dialog,
+.role-preview pre,
+.invitation-scroll-box {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--ink) 35%, transparent) transparent;
+  overscroll-behavior: contain;
+}
+
+.employee-table-wrap::-webkit-scrollbar,
+.tw::-webkit-scrollbar,
+.theme-dialog::-webkit-scrollbar,
+.desktop-onboarding-dialog::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.employee-table-wrap::-webkit-scrollbar-thumb,
+.tw::-webkit-scrollbar-thumb,
+.theme-dialog::-webkit-scrollbar-thumb,
+.desktop-onboarding-dialog::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink) 30%, transparent);
+}
+
+.employee-table-wrap::-webkit-scrollbar-track,
+.tw::-webkit-scrollbar-track,
+.theme-dialog::-webkit-scrollbar-track,
+.desktop-onboarding-dialog::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* --- Modal / small screens --- */
+
+/* dvh so mobile browser chrome does not clip the dialog; tighter
+   backdrop padding so the dialog gets the width on phones. */
+.theme-dialog,
+.desktop-onboarding-dialog {
+  max-height: min(90dvh, 90vh);
+  overscroll-behavior: contain;
+}
+
+@media (max-width: 580px) {
+  .modal-backdrop {
+    padding: 10px;
+  }
+
+  .theme-dialog {
+    padding: 18px 16px;
+    border-radius: 20px;
+  }
+
+  /* Card padding ate a fifth of a phone screen. */
+  .glass-card,
+  .c {
+    padding: 16px;
+  }
+
+  .hero {
+    padding: 16px;
+  }
+
+  .login-panel {
+    padding: 22px 18px;
+  }
+
+  /* Calendar cells: 76px tall with 10px chips left ~40px-wide cells
+     on phones; shrink so a month fits without squeezing chips out. */
+  .employee-cal-grid {
+    gap: 4px;
+  }
+
+  .employee-cal-cell {
+    min-height: 54px;
+    padding: 5px;
+    border-radius: 8px;
+  }
+
+  .employee-cal-chip {
+    padding: 1px 4px;
+    font-size: 9px;
+  }
+
+  .employee-cal-weekday {
+    padding: 4px 2px;
+    font-size: 10px;
+  }
+}
+
+/* --- Print ---
+   Printing a page printed the dark glass, sidebar and topbar. Print
+   the content only, ink on white, cards kept whole where possible. */
+@media print {
+  .sidebar,
+  .topbar,
+  .mobile-menu,
+  .modal-backdrop {
+    display: none !important;
+  }
+
+  .app-shell,
+  .app-shell.shell {
+    display: block;
+    max-width: none;
+    padding: 0;
+    background: #fff;
+    color: #111;
+  }
+
+  .content-panel,
+  .content-panel.pn {
+    padding: 0;
+    border: 0;
+    background: #fff;
+    box-shadow: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  .glass-card,
+  .c,
+  .metric,
+  .hero {
+    background: #fff;
+    border: 1px solid #ccc;
+    box-shadow: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    break-inside: avoid;
+  }
+
+  .employee-table-wrap,
+  .tw {
+    overflow: visible;
+  }
+}
+
+/* UI sweep integration (2026-12-13): classes flagged by per-page workers. */
+.data-card-list { margin: 0; padding: 0; list-style: none; }
+.employee-data-card > .form-note { margin-bottom: 12px; }
+.ai-notice.error { color: var(--ink); border-color: color-mix(in srgb, #dc2626 55%, var(--ln)); background: color-mix(in srgb, #dc2626 14%, var(--cd)); }
+.role-inline input, .role-inline select, .role-inline textarea,
+.range-switcher input, .range-switcher select,
+.orientation-player-shell select {
+  min-height: 40px; padding: 9px 11px; border: 1px solid var(--ln);
+  border-radius: 10px; color: var(--ink); background: var(--cd); font: inherit;
+}
+.role-preview-media { width: 100%; max-width: 100%; aspect-ratio: 16 / 9; height: auto; border: 0; border-radius: 14px; display: block; background: #000; }
+.role-subsection { margin-bottom: 16px; }
+.onboarding-stage h3 { margin: 0 0 10px; font-size: 14px; font-weight: 700; }
+.status.error button, .form-error button { margin-left: 10px; }

@@ -175,7 +175,7 @@ function WorkspaceRoleDashboard({ role, name, unread = 0 }: { role: Role; name: 
   }).format(new Date());
 
   if (dashboardQuery.isPending) {
-    return <p role="status" className="status">Loading {role} workspace dashboard…</p>;
+    return <p role="status" className="dashboard-empty">Loading {role} workspace dashboard…</p>;
   }
   const overview = asObj(sectionMap.workspace_overview);
   const dashboardMetricsUnavailable = dashboardQuery.isError || overview.availability === 'unavailable';
@@ -1021,7 +1021,7 @@ function WorkspaceRoleDashboard({ role, name, unread = 0 }: { role: Role; name: 
         <div className="sk">
           <section className="c">
             <div className="hd">
-              <h3>Projects Overview</h3>
+              <h3><CardTitle icon="layers" title="Projects Overview" /></h3>
               <Link className="vd-link" to="/projects">View All Projects →</Link>
             </div>
             {teamProjects.length === 0 ? (
@@ -1048,7 +1048,7 @@ function WorkspaceRoleDashboard({ role, name, unread = 0 }: { role: Role; name: 
 
           <section className="c">
             <div className="hd">
-              <h3>My Team ({orgChartMembers.length > 0 ? orgChartMembers.length : teamCount})</h3>
+              <h3><CardTitle icon="users" title={`My Team (${orgChartMembers.length > 0 ? orgChartMembers.length : teamCount})`} /></h3>
               <Link className="vd-link" to="/team">View Team →</Link>
             </div>
             {orgChartMembers.length === 0 ? (
@@ -1074,7 +1074,7 @@ function WorkspaceRoleDashboard({ role, name, unread = 0 }: { role: Role; name: 
         <div className="sk">
           <section className="c">
             <div className="hd">
-              <h3>Team Attendance &amp; Sessions</h3>
+              <h3><CardTitle icon="bars" title="Team Attendance & Sessions" /></h3>
               <span className="gh" style={{ padding: '4px 12px', fontSize: 12 }}>Last 7 Days</span>
             </div>
             <StackedWorkBars days={stackedWeekDays} />
@@ -1082,7 +1082,7 @@ function WorkspaceRoleDashboard({ role, name, unread = 0 }: { role: Role; name: 
 
           <section className="c">
             <div className="hd">
-              <h3>Today&apos;s Highlights</h3>
+              <h3><CardTitle icon="bolt" title="Today's Highlights" /></h3>
             </div>
             {[
               { label: `${presentTotal} of ${teamCount} team members checked in`, tone: B, to: '/attendance' },
@@ -1103,7 +1103,7 @@ function WorkspaceRoleDashboard({ role, name, unread = 0 }: { role: Role; name: 
         <div className="sk">
           <section className="c">
             <div className="hd">
-              <h3>Task Status</h3>
+              <h3><CardTitle icon="ok" title="Task Status" /></h3>
               <Link className="vd-link" to="/tasks">Tasks →</Link>
             </div>
             <DonutChart
@@ -1121,7 +1121,7 @@ function WorkspaceRoleDashboard({ role, name, unread = 0 }: { role: Role; name: 
 
           <section className="c">
             <div className="hd">
-              <h3>TCR Status</h3>
+              <h3><CardTitle icon="clock" title="TCR Status" /></h3>
               <Link className="vd-link" to="/tcr">TCRs →</Link>
             </div>
             <DonutChart

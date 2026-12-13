@@ -17,6 +17,7 @@ const { tryConsumePendingHandoff } = require('./pending-handoff.cjs');
 const { isRetryableRequestFailure, requestFailureReason } = require('./request-failure.cjs');
 const { runManualSync } = require('./manual-sync.cjs');
 const { nextHeartbeatDelayMs, shouldClearBoundSession, sessionIdToAdopt } = require('./heartbeat-policy.cjs');
+const { heartbeatWithAuthRecovery } = require('./heartbeat-auth-recovery.cjs');
 const { nextBackoffCap, jitteredBackoff } = require('./retry-backoff.cjs');
 const { DesktopSessionLifecycle, startupAuthorizationIntent } = require('./session-lifecycle.cjs');
 const { shouldContinueForNewSession } = require('./session-shutdown.cjs');
@@ -224,7 +225,7 @@ function saveSettings() {
   }), { mode: 0o600 });
 }
 
-function validLease(lease, deviceId) {
+function validLease(lease, deviceId, { allowExpired = false } = {}) {
   if (!lease || Number(lease.device_id) !== Number(deviceId)
     || !Number.isInteger(Number(lease.employee_id))
     || !Number.isInteger(Number(lease.system_access_session_id))
@@ -235,15 +236,21 @@ function validLease(lease, deviceId) {
   const issued = Date.parse(lease.issued_at_utc);
   const expires = Date.parse(lease.expires_at_utc);
   const now = Date.now();
+  // An expired stored lease may still identify the last server-authorized
+  // System Work session for offline continuation after a restart, bounded
+  // by the server's 24h sync-age limit. A fresh lease from the server
+  // must always be unexpired.
+  const expiryUsable = expires > now
+    || (allowExpired && issued >= now - 24 * 60 * 60 * 1000);
   return Number.isFinite(issued) && Number.isFinite(expires)
     && issued <= now + 30_000
-    && expires > now
+    && expiryUsable
     && expires > issued
     && expires - issued <= OFFLINE_WINDOW_MS;
 }
 
-function applyLease(lease) {
-  if (!credentials || !validLease(lease, credentials.deviceId)
+function applyLease(lease, { allowExpiredLease = false } = {}) {
+  if (!credentials || !validLease(lease, credentials.deviceId, { allowExpired: allowExpiredLease })
     || Number(lease.system_access_session_id) !== Number(credentials.systemAccessSessionId)
     || Number(lease.employee_id) !== Number(credentials.employeeId)) {
     if (credentials) credentials.offlineAuthorization = null;
@@ -264,6 +271,7 @@ function applyLease(lease) {
       workModeIntervalId: String(lease.work_mode_interval_id),
       offlineLease: lease,
     },
+    allowExpiredLease,
   });
   scheduleLeaseExpiry(lease);
   return !collectionPaused;
@@ -271,7 +279,12 @@ function applyLease(lease) {
 
 function applyStoredLease() {
   const lease = credentials?.offlineAuthorization;
-  if (validLease(lease, credentials?.deviceId)) return applyLease(lease);
+  // Restart during an outage: resume local collection under the last
+  // server authorization (even if its 5-minute window lapsed while the
+  // app was closed) instead of waiting for the server to return.
+  if (validLease(lease, credentials?.deviceId, { allowExpired: true })) {
+    return applyLease(lease, { allowExpiredLease: true });
+  }
   if (credentials && lease) {
     credentials.offlineAuthorization = null;
     saveCredentials();
@@ -494,12 +507,15 @@ function scheduleLeaseExpiry(lease) {
   const leaseId = lease.lease_id;
   leaseExpiryTimer = setTimeout(() => {
     if (credentials?.offlineAuthorization?.lease_id !== leaseId || Date.now() < expiresAt) return;
-    engine?.setEligibility({ authorized: false, connected: false, workMode: 'unknown' });
-    if (credentials) credentials.offlineAuthorization = null;
-    saveCredentials();
-    lastMessage = 'The bounded offline authorization expired. Local records remain saved for later synchronization.';
+    // Tracking continuity (2026-12-13): lease expiry NEVER quits the app
+    // or stops local collection. The engine keeps recording under the
+    // last server authorization; records are durable locally and sync
+    // when the heartbeat reconnects. The stored lease is kept as the
+    // identity evidence for those buffered intervals.
+    networkState = 'offline';
+    lastMessage = 'Connection to the HRMS is interrupted. EEV keeps recording locally and will sync automatically when the connection returns.';
     publish();
-    void requestQuit('offline_authorization_expired');
+    scheduleHeartbeat(0);
   }, Math.max(0, expiresAt - Date.now() + 25));
 }
 
@@ -638,12 +654,22 @@ async function flushPending({ maxBatches = MAX_BATCHES_PER_SYNC, timeoutMs = ACT
       const reclassifyRows = rows.filter((row) => row.reclassify_pending === 1);
       let result;
       try {
-        result = await api().syncBatch(credentials.accessToken, {
-          attendance_session_id: Number(rows[0].server_session_id),
-          offline_lease: lease,
-          ...(pendingRows.length > 0 ? { intervals: pendingRows.map(mapInterval) } : {}),
-          ...(reclassifyRows.length > 0 ? { reclassifications: reclassifyRows.map(mapInterval) } : {}),
-        }, timeoutMs);
+        // Same auth recovery as heartbeat: one rotate + one retry before
+        // a 401/403 is treated as revocation, so a transient token
+        // problem cannot quit the companion and stop tracking.
+        result = await heartbeatWithAuthRecovery({
+          send: () => api().syncBatch(credentials.accessToken, {
+            attendance_session_id: Number(rows[0].server_session_id),
+            offline_lease: lease,
+            ...(pendingRows.length > 0 ? { intervals: pendingRows.map(mapInterval) } : {}),
+            ...(reclassifyRows.length > 0 ? { reclassifications: reclassifyRows.map(mapInterval) } : {}),
+          }, timeoutMs),
+          rotate: rotateCredential,
+          onRevoked: async () => {
+            clearLocalAuthorization();
+            void requestQuit('desktop_authorization_revoked', { clearSession: true });
+          },
+        });
       } catch (error) {
         if (error?.status === 404 || error?.status === 409 || error?.status === 422) {
           store.markRejected(rows.map((row) => row.sync_id), error.message);
@@ -672,13 +698,7 @@ async function flushPending({ maxBatches = MAX_BATCHES_PER_SYNC, timeoutMs = ACT
   try { return await syncInFlight; } finally { syncInFlight = undefined; }
 }
 
-async function rotateIfRequired() {
-  const expiresAt = Date.parse(credentials?.credentialExpiresAtUtc ?? '');
-  // Rotate only when under 24h remains. The credential lives 7 days, so
-  // the old 7-day threshold rotated on EVERY heartbeat cycle (constant
-  // token churn); a single failed rotation then wiped the credentials and
-  // quit the app (2026-12-13).
-  if (!Number.isFinite(expiresAt) || expiresAt - Date.now() > 24 * 60 * 60 * 1000) return;
+async function rotateCredential() {
   if (!credentialStore.available()) throw new Error('Operating-system credential encryption is unavailable.');
   const rotated = await api().rotate(credentials.accessToken);
   if (typeof rotated?.access_token !== 'string' || typeof rotated?.expires_at_utc !== 'string') {
@@ -687,6 +707,16 @@ async function rotateIfRequired() {
   credentials.accessToken = rotated.access_token;
   credentials.credentialExpiresAtUtc = rotated.expires_at_utc;
   saveCredentials();
+}
+
+async function rotateIfRequired() {
+  const expiresAt = Date.parse(credentials?.credentialExpiresAtUtc ?? '');
+  // Rotate only when under 24h remains. The credential lives 7 days, so
+  // the old 7-day threshold rotated on EVERY heartbeat cycle (constant
+  // token churn); a single failed rotation then wiped the credentials and
+  // quit the app (2026-12-13).
+  if (!Number.isFinite(expiresAt) || expiresAt - Date.now() > 24 * 60 * 60 * 1000) return;
+  await rotateCredential();
 }
 
 async function heartbeatNow() {
@@ -712,13 +742,23 @@ async function heartbeatNow() {
       && Number.isFinite(sampleTime) && Date.now() - sampleTime <= 120_000
       ? latestLocationSample : null;
     const sentSessionId = credentials.systemAccessSessionId;
-    const response = await api().heartbeat(
-      credentials.accessToken,
-      normalizeServerState(activityState),
-      new Date().toISOString(),
-      sentSessionId,
-      { locationSharingEnabled, locationSample },
-    );
+    // One rotate + one retry before any credential wipe: a transient
+    // 401/403 must not quit the companion mid-session. Only a rejected
+    // rotation or a still-rejected retry is genuine revocation.
+    const response = await heartbeatWithAuthRecovery({
+      send: () => api().heartbeat(
+        credentials.accessToken,
+        normalizeServerState(activityState),
+        new Date().toISOString(),
+        sentSessionId,
+        { locationSharingEnabled, locationSample },
+      ),
+      rotate: rotateCredential,
+      onRevoked: async () => {
+        clearLocalAuthorization();
+        void requestQuit('desktop_authorization_revoked', { clearSession: true });
+      },
+    });
     let handoffResult;
     try {
       handoffResult = await sessionLifecycle.retryPendingHandoff();
@@ -828,11 +868,12 @@ async function heartbeatNow() {
     const failure = Number.isInteger(error?.status)
       ? `HTTP ${error.status}`
       : error?.name === 'TimeoutError' ? 'request timed out' : 'network request failed';
-    lastMessage = `HRMS heartbeat failed (${failure}). EEV will retry automatically; unsynced activity remains saved on this computer. Any collection stops when the signed offline authorization expires.`;
-    if (error?.status === 401 || error?.status === 403) {
-      clearLocalAuthorization();
-      void requestQuit('desktop_authorization_revoked', { clearSession: true });
-    }
+    lastMessage = engine?.eligibility
+      ? `HRMS heartbeat failed (${failure}). EEV keeps recording locally and will sync automatically when the connection returns.`
+      : `HRMS heartbeat failed (${failure}). EEV will retry automatically; unsynced activity remains saved on this computer.`;
+    // Auth revocation is handled inside heartbeatWithAuthRecovery (one
+    // rotate + one retry first); reaching here with 401/403 means that
+    // recovery already ran, so do not wipe/quit a second time.
     publish();
     throw error;
   } finally {
@@ -1231,7 +1272,7 @@ async function restoreSessionAuthorization() {
     }
 
     if (applyStoredLease()) {
-      lastMessage = 'The HRMS is unavailable. The prior server-signed work authorization remains valid for a limited time.';
+      lastMessage = 'The HRMS is unavailable. EEV keeps recording locally under the last server authorization and will sync when the connection returns.';
     } else {
       engine?.setEligibility({ authorized: false, connected: false, workMode: 'unknown' });
       lastMessage = 'The HRMS is unavailable. Activity collection is paused until authorization can be checked.';

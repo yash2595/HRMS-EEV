@@ -10,6 +10,7 @@ use App\Models\DesktopActivityInterval;
 use App\Models\DesktopDevice;
 use App\Models\Employee;
 use App\Models\User;
+use App\Services\Attendance\WorkModeService;
 use App\Services\Employees\PolicySettings;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
@@ -182,6 +183,7 @@ class DesktopActivitySyncService
             // WFH rows once per batch instead of one query per interval.
             $overlappingBreaks = [];
             $overlappingActivityIntervals = [];
+            $authorizedModeRanges = [];
             $wfhCandidates = [];
             if ($newIntervals !== []) {
                 $batchStart = $newIntervals[0]['started_at_utc'];
@@ -210,6 +212,29 @@ class DesktopActivitySyncService
                     ->map(static fn (DesktopActivityInterval $activity): array => [
                         'started_at_utc' => CarbonImmutable::parse($activity->started_at_utc)->utc(),
                         'ended_at_utc' => CarbonImmutable::parse($activity->ended_at_utc)->utc(),
+                    ])->all();
+
+                // Authorized mode timeline for late sync: SYSTEM_WORK
+                // segments plus desktop-disconnected gaps (which buffered
+                // intervals reconcile back to SYSTEM_WORK). User-chosen
+                // Non System Work is never authorized collection time.
+                $authorizedModeRanges = AttendanceWorkModeInterval::query()
+                    ->where('attendance_session_id', $session->getKey())
+                    ->where(fn ($query) => $query
+                        ->where('mode', 'SYSTEM_WORK')
+                        ->orWhere(fn ($gap) => $gap
+                            ->where('mode', 'NON_SYSTEM_WORK')
+                            ->where('non_system_category', WorkModeService::DESKTOP_DISCONNECTED_CATEGORY)))
+                    ->where('started_at_utc', '<', $batchEndSql)
+                    ->where(fn ($query) => $query->whereNull('ended_at_utc')->orWhere('ended_at_utc', '>', $batchStartSql))
+                    ->orderBy('started_at_utc')
+                    ->lockForUpdate()
+                    ->get(['started_at_utc', 'ended_at_utc'])
+                    ->map(static fn (AttendanceWorkModeInterval $modeInterval): array => [
+                        'started_at_utc' => CarbonImmutable::parse($modeInterval->started_at_utc)->utc(),
+                        'ended_at_utc' => $modeInterval->ended_at_utc === null
+                            ? null
+                            : CarbonImmutable::parse($modeInterval->ended_at_utc)->utc(),
                     ])->all();
 
                 if ($session->work_mode === 'remote') {
@@ -244,21 +269,27 @@ class DesktopActivitySyncService
                 );
             }
 
+            $acceptedRanges = [];
             foreach ($newIntervals as $interval) {
                 $start = $interval['started_at_utc'];
                 $end = $interval['ended_at_utc'];
-                $modeStart = CarbonImmutable::parse($mode->started_at_utc)->utc();
-                $modeEnd = $mode->ended_at_utc === null ? $now : CarbonImmutable::parse($mode->ended_at_utc)->utc();
                 $sessionStart = CarbonImmutable::parse($session->check_in_at_utc)->utc();
                 $sessionEnd = $session->check_out_at_utc === null ? $now : CarbonImmutable::parse($session->check_out_at_utc)->utc();
 
+                // Tracking continuity (2026-12-13): intervals may fall
+                // outside the 5-minute lease window and outside the single
+                // lease mode segment — buffered offline work syncing after
+                // an outage. They must still sit inside the attendance
+                // session (never after check-out) and be fully covered by
+                // the authorized mode timeline (SYSTEM_WORK segments and
+                // desktop-disconnected gaps, never user-chosen Non System
+                // Work). Logout, duration-cap and 24h-age bounds are
+                // enforced above; the server stays the acceptance
+                // authority.
                 if (
-                    $start->lessThan($leaseIssuedAt)
-                    || $end->greaterThan($leaseExpiresAt)
-                    || $start->lessThan($modeStart)
-                    || $end->greaterThan($modeEnd)
-                    || $start->lessThan($sessionStart)
+                    $start->lessThan($sessionStart)
                     || $end->greaterThan($sessionEnd)
+                    || ! $this->coveredByRanges($start, $end, $authorizedModeRanges, $now)
                 ) {
                     throw ValidationException::withMessages(['intervals' => 'An activity interval falls outside its authorized System Work session.']);
                 }
@@ -335,6 +366,15 @@ class DesktopActivitySyncService
                     true,
                 );
                 $accepted[] = $interval['client_event_uuid'];
+                $acceptedRanges[] = ['started_at_utc' => $start, 'ended_at_utc' => $end];
+            }
+
+            // Buffered intervals that cover a desktop-disconnected gap
+            // are the truth for that window: reconcile the gap back to
+            // SYSTEM_WORK so the time is classified once, as tracked
+            // active/idle, never also as Non System Work.
+            if ($acceptedRanges !== []) {
+                app(WorkModeService::class)->reconcileDesktopDisconnectedGaps($session, $acceptedRanges, $actor);
             }
 
             // Retroactive idle: flip already-synced active intervals to idle
@@ -397,6 +437,34 @@ class DesktopActivitySyncService
     ): bool {
         return $otherStart->lessThan($end)
             && ($otherEnd === null || $otherEnd->greaterThan($start));
+    }
+
+    /**
+     * True when [start, end] is fully covered by the union of the given
+     * ranges (open ranges run to $now). Adjacent segments — SYSTEM_WORK
+     * ending where a desktop-disconnected gap begins — cover seamlessly.
+     *
+     * @param  list<array{started_at_utc: CarbonImmutable, ended_at_utc: CarbonImmutable|null}>  $ranges
+     */
+    private function coveredByRanges(CarbonImmutable $start, CarbonImmutable $end, array $ranges, CarbonImmutable $now): bool
+    {
+        $cursor = $start;
+        foreach ($ranges as $range) {
+            $rangeStart = $range['started_at_utc'];
+            $rangeEnd = $range['ended_at_utc'] ?? $now;
+            if ($rangeEnd->lessThanOrEqualTo($cursor)) {
+                continue;
+            }
+            if ($rangeStart->greaterThan($cursor)) {
+                return false;
+            }
+            $cursor = $rangeEnd;
+            if ($cursor->greaterThanOrEqualTo($end)) {
+                return true;
+            }
+        }
+
+        return $cursor->greaterThanOrEqualTo($end);
     }
 
     /**
@@ -623,9 +691,15 @@ class DesktopActivitySyncService
         $seen = [];
         // Retroactive idle (Dec 2026): a single idle interval may run past
         // the 300s active cap (301s of no input = 301s idle). The idle cap
-        // is therefore higher; the lease window below still binds every
-        // interval to its <=300s lease, so this cannot accept unbounded
-        // idle. Active intervals keep the strict 300s cap.
+        // is therefore higher. Interval timestamps are deliberately NOT
+        // bound to the lease window: after an outage the companion syncs
+        // buffered intervals recorded while its 5-minute lease was lapsed
+        // (tracking continuity, 2026-12-13). The lease signature/identity
+        // is still verified, and the transaction below bounds every new
+        // interval to the attendance session, the authorized mode
+        // timeline, breaks, and check-out; the 24h max age here bounds
+        // how late evidence may arrive. Active intervals keep the strict
+        // 300s cap.
         $maxActiveDuration = (int) config('desktop.maximum_interval_seconds', 300);
         $maxIdleDuration = (int) config('desktop.maximum_idle_interval_seconds', 3600);
 
@@ -649,8 +723,6 @@ class DesktopActivitySyncService
                 $end->lessThanOrEqualTo($start)
                 || $duration < 1_000_000
                 || $duration > $maxDuration * 1_000_000
-                || $start->lessThan($leaseIssuedAt)
-                || $end->greaterThan($leaseExpiresAt)
                 || $end->greaterThan($now->addSeconds($maximumSkew))
                 || $now->getTimestamp() - $start->getTimestamp() > $maximumAge
             ) {

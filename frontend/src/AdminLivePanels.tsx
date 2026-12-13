@@ -81,7 +81,7 @@ export function AdminLivePanels() {
   const overtimeCounts = record(overtime.counts_by_status);
   const generatedAt = typeof response.generated_at_utc === 'string' ? formatTimestamp(response.generated_at_utc) : null;
 
-  if (query.isPending) return <p className="status" role="status">Loading live presence…</p>;
+  if (query.isPending) return <section className="c"><p className="dashboard-empty" role="status">Loading live presence…</p></section>;
   if (query.isError) return <section className="c status error" role="alert">
     <p>{query.error instanceof ApiError && query.error.status === 403
       ? 'This account is not authorized to view live presence.'
@@ -135,7 +135,7 @@ export function AdminLivePanels() {
           <thead><tr><th>Employee</th><th>Status</th><th>Requested</th><th>Approved</th></tr></thead>
           <tbody>{overtimeRows.map((row) => <tr key={String(row.id)}>
             <td>{text(row.full_name) || text(row.employee_number)}</td>
-            <td>{text(row.status)}</td>
+            <td><span className={`role-field role-status-badge status-${text(row.status).replaceAll('_', '-')}`}>{text(row.status)}</span></td>
             <td>{formatDurationSeconds(count(row.requested_minutes) * 60)}</td>
             <td>{row.approved_minutes === null ? '—' : formatDurationSeconds(count(row.approved_minutes) * 60)}</td>
           </tr>)}</tbody>
@@ -178,7 +178,7 @@ export function AnalyticsRangeSwitcher() {
         ))}
         <input type="date" aria-label="Anchor date" value={date} onChange={(event) => setDate(event.target.value)} />
       </div></div>
-    {query.isPending ? <p className="status" role="status">Loading analytics…</p>
+    {query.isPending ? <p className="dashboard-empty" role="status">Loading analytics…</p>
       : query.isError ? <p className="status error" role="alert">Analytics could not load for this range. <button type="button" className="gh" onClick={() => void query.refetch()}>Retry</button></p>
         : <>
           <p className="admin-dashboard-muted">
@@ -204,7 +204,7 @@ function ScoreTable({ title, rows, nameLabel, month, monthLabel, onMonthChange }
 }) {
   return <section className="c">
     <div className="hd"><h3>{title}</h3>
-      <label>Month <input type="month" aria-label={monthLabel} value={month} onChange={(event) => onMonthChange(event.target.value)} /></label></div>
+      <label className="employee-filter">Month <input type="month" aria-label={monthLabel} value={month} onChange={(event) => onMonthChange(event.target.value)} /></label></div>
     {rows.length === 0 ? <p className="dashboard-empty">No recorded activity in this month yet.</p> : <div className="employee-table-wrap"><table>
       <thead><tr><th>#</th><th>{nameLabel}</th><th>Employees</th><th>Active</th><th>Idle</th><th>Productivity</th></tr></thead>
       <tbody>{rows.map((row) => {
@@ -236,7 +236,7 @@ export function DepartmentScores() {
   });
   const response = record(record(query.data).data);
   const rows = records(response.departments);
-  if (query.isPending) return <section className="c"><p className="status" role="status">Loading department scores…</p></section>;
+  if (query.isPending) return <section className="c"><p className="dashboard-empty" role="status">Loading department scores…</p></section>;
   if (query.isError) return <section className="c status error" role="alert"><p>Department scores could not load. <button type="button" className="gh" onClick={() => void query.refetch()}>Retry</button></p></section>;
   return <ScoreTable title="Department performance" rows={rows} nameLabel="Department" month={month} monthLabel="Department scores month" onMonthChange={setMonth} />;
 }
@@ -250,7 +250,7 @@ export function TeamRanking() {
   });
   const response = record(record(query.data).data);
   const rows = records(response.teams);
-  if (query.isPending) return <section className="c"><p className="status" role="status">Loading team ranking…</p></section>;
+  if (query.isPending) return <section className="c"><p className="dashboard-empty" role="status">Loading team ranking…</p></section>;
   if (query.isError) return <section className="c status error" role="alert"><p>Team ranking could not load. <button type="button" className="gh" onClick={() => void query.refetch()}>Retry</button></p></section>;
   return <ScoreTable title="Team ranking" rows={rows} nameLabel="Team" month={month} monthLabel="Team ranking month" onMonthChange={setMonth} />;
 }

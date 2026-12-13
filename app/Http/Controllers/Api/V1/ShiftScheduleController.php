@@ -182,9 +182,11 @@ class ShiftScheduleController extends Controller
         $employeeRecord = $schedules->employeeForScheduleAccess($this->actor($request), (int) $employee);
         $assignment = $schedules->assignmentForWorkDate($this->actor($request), (int) $employee, $data['work_date']);
 
-        return response()->json(['data' => $assignment === null
-            ? null
-            : $resolver->resolve($employeeRecord, $data['work_date'], (int) $assignment->getKey())]);
+        return response()->json(['data' => $resolver->resolve(
+            $employeeRecord,
+            $data['work_date'],
+            $assignment === null ? null : (int) $assignment->getKey(),
+        )]);
     }
 
     public function cancelAssignment(Request $request, string $assignment, WorkScheduleService $schedules): JsonResponse
@@ -231,7 +233,10 @@ class ShiftScheduleController extends Controller
         $schedule->loadMissing(['days.shift', 'days.additionalShifts']);
 
         return $schedule->only(['id', 'department_id', 'team_id', 'code', 'version', 'name', 'timezone', 'status', 'published_at', 'archived_at', 'created_at', 'updated_at'])
-            + ['days' => $schedule->days->sortBy('day_of_week')->values()->map(fn (WeeklyWorkScheduleDay $day): array => $this->serializeDay($day))->all()];
+            + [
+                'is_default' => (bool) ($schedule->is_default ?? false),
+                'days' => $schedule->days->sortBy('day_of_week')->values()->map(fn (WeeklyWorkScheduleDay $day): array => $this->serializeDay($day))->all(),
+            ];
     }
 
     /** @return array<string, mixed> */

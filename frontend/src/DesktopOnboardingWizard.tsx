@@ -133,7 +133,7 @@ export function DesktopOnboardingWizard({
                 , then continue below.
               </p>
             )}
-            {downloadUrl && <p><small>If the download did not start, use the button above — it downloads the same installer.</small></p>}
+            {downloadUrl && <p className="form-note"><small>If the download did not start, use the button above — it downloads the same installer.</small></p>}
             <div className="desktop-onboarding-actions">
               <button className="primary-button" type="button" onClick={() => setStep(2)}>
                 I&apos;ve downloaded it — Next
@@ -178,7 +178,7 @@ export function DesktopOnboardingWizard({
               </>
             ) : (
               <>
-                <p role="status">
+                <p role="status" className="form-note">
                   {connectStatus === 'connecting' || connectStatus === 'launched'
                     ? 'Connecting EEV Desktop… The companion should open on its own. Keep it open — this check repeats automatically.'
                     : 'Waiting for EEV Tracker to connect… Sign in to the companion app if you have not already, then keep it open. This check repeats automatically.'}
@@ -188,7 +188,7 @@ export function DesktopOnboardingWizard({
                     <button className="text-button" type="button" onClick={() => void handleCopyLaunchUrl()}>
                       Link not opening? Copy it
                     </button>
-                    {copiedLink && <p role="status">Desktop link copied — paste it into the EEV Desktop Companion window and choose Connect.</p>}
+                    {copiedLink && <p role="status" className="success-notice">Desktop link copied — paste it into the EEV Desktop Companion window and choose Connect.</p>}
                   </div>
                 )}
                 <div className="desktop-onboarding-actions">
@@ -201,7 +201,7 @@ export function DesktopOnboardingWizard({
 
         {desktopConnected && (
           <div>
-            <p role="status">
+            <p role="status" className="success-notice">
               EEV Tracker is connected. Attendance, idle tracking and clock-in are now available
               from this device.
             </p>

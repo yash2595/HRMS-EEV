@@ -302,8 +302,8 @@ export function AdminPolicyManagementPage() {
 
   return <div className="role-task-workspace">
     <div className="hero compact"><div><h1>Policy Management</h1></div></div>
-    <section className="glass-card" aria-label="Admin policy management">
-      <p>
+    <section className="glass-card employee-data-card" aria-label="Admin policy management">
+      <p className="page-lead">
         Organization-wide policies in one place. Each field shows its effective value, its default, and whether
         an admin set it. Changes apply to the matching rule immediately once saved and are written to the audit log
         with your reason.
@@ -369,9 +369,9 @@ export function AdminPolicyManagementPage() {
       })}
     </section>
 
-    <section className="glass-card" aria-label="Policy reference documents">
+    <section className="glass-card employee-data-card" aria-label="Policy reference documents">
       <h2>Policy reference documents</h2>
-      <p>
+      <p className="page-lead">
         Upload the policy PDFs or documents these settings implement, so admins can read the source policy next to
         the values. <strong>Reference only:</strong> no rule is ever parsed or extracted from an uploaded document.
       </p>
@@ -398,7 +398,7 @@ export function AdminPolicyManagementPage() {
       {data && data.documents.length === 0 && <p className="dashboard-empty">No reference documents uploaded yet.</p>}
       {data && data.documents.map((doc) => <article key={doc.id} className="role-lifecycle-row">
         <h3>{doc.title ?? doc.original_filename}</h3>
-        <p>{groupLabel(doc.policy_group)} · {formatDocumentSize(doc.size_bytes)} · {doc.uploaded_at_utc ? formatTimestamp(doc.uploaded_at_utc) : 'upload time unknown'}</p>
+        <p className="status">{groupLabel(doc.policy_group)} · {formatDocumentSize(doc.size_bytes)} · {doc.uploaded_at_utc ? formatTimestamp(doc.uploaded_at_utc) : 'upload time unknown'}</p>
         <p className="status">File: {doc.original_filename} · SHA-256 {doc.sha256.slice(0, 12)}…</p>
         <div className="role-action-row">
           <button className="secondary-button" type="button" onClick={() => void downloadDocument(doc)}>Download</button>

@@ -272,7 +272,7 @@ export function AdminAttendancePanel() {
 
       {tab === 'records' && (
         <div>
-          {recordsQuery.isError && <p className="status error">Failed to load attendance records. <button type="button" onClick={() => void recordsQuery.refetch()}>Retry</button></p>}
+          {recordsQuery.isError && <p className="status error">Failed to load attendance records. <button type="button" className="secondary-button" onClick={() => void recordsQuery.refetch()}>Retry</button></p>}
           {recordsQuery.isPending && <p className="status">Loading attendance records...</p>}
           {recordsQuery.data && (
             <>
@@ -298,7 +298,7 @@ export function AdminAttendancePanel() {
                         <td>{r.work_date}</td>
                         <td>{r.full_name} ({r.employee_number})</td>
                         <td>{r.department_name ?? '-'}</td>
-                        <td><strong>{r.status}</strong></td>
+                        <td><span className={`role-field role-status-badge status-${r.status.toLowerCase().replaceAll(' ', '-')}`}>{r.status}</span></td>
                         <td>{r.work_mode ?? '-'}</td>
                         <td>{r.check_in_ist ?? '-'}</td>
                         <td>{r.check_out_ist ?? '-'}</td>
@@ -324,7 +324,7 @@ export function AdminAttendancePanel() {
 
       {tab === 'reconciliation' && (
         <div>
-          {reconciliationQuery.isError && <p className="status error">Failed to load reconciliation view. <button type="button" onClick={() => void reconciliationQuery.refetch()}>Retry</button></p>}
+          {reconciliationQuery.isError && <p className="status error">Failed to load reconciliation view. <button type="button" className="secondary-button" onClick={() => void reconciliationQuery.refetch()}>Retry</button></p>}
           {reconciliationQuery.isPending && <p className="status">Loading 3-source reconciliation...</p>}
           {reconciliationQuery.data && (
             <div className="admin-attendance-table-wrap">
@@ -354,7 +354,7 @@ export function AdminAttendancePanel() {
 
       {tab === 'login_logout' && (
         <div>
-          {loginLogoutQuery.isError && <p className="status error">Failed to load login/logout sessions. <button type="button" onClick={() => void loginLogoutQuery.refetch()}>Retry</button></p>}
+          {loginLogoutQuery.isError && <p className="status error">Failed to load login/logout sessions. <button type="button" className="secondary-button" onClick={() => void loginLogoutQuery.refetch()}>Retry</button></p>}
           {loginLogoutQuery.isPending && <p className="status">Loading sessions...</p>}
           {loginLogoutQuery.data && (
             <div className="admin-attendance-table-wrap">
@@ -388,14 +388,14 @@ export function AdminAttendancePanel() {
 
       {tab === 'login_activity' && (
         <div>
-          <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginBottom: 10 }}>
+          <div className="role-inline">
             <label>Event <select value={activityEvent} onChange={(e) => { setActivityEvent(e.target.value); setPage(1); }}>
               <option value="">All events</option>
               <option value="login">Logins</option>
               <option value="logout">Logouts</option>
             </select></label>
           </div>
-          {loginActivityQuery.isError && <p className="status error">Failed to load login activity. <button type="button" onClick={() => void loginActivityQuery.refetch()}>Retry</button></p>}
+          {loginActivityQuery.isError && <p className="status error">Failed to load login activity. <button type="button" className="secondary-button" onClick={() => void loginActivityQuery.refetch()}>Retry</button></p>}
           {loginActivityQuery.isPending && <p className="status">Loading login activity...</p>}
           {loginActivityQuery.data && (
             <>
@@ -433,9 +433,9 @@ export function AdminAttendancePanel() {
       )}
 
       {tab === 'desktop' && (
-        <div style={{ display: 'grid', gap: 16 }}>
-          <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div className="data-card-list">
+          <div className="data-card-item">
+            <div className="data-card-head">
               <h3>Blocked Desktop-Required Clock-ins</h3>
               <button type="button" className="secondary-button" onClick={() => void downloadCsv(`/api/v1/attendance/system-work/blocked-attempts?from=${from}&to=${to}&format=csv`, 'blocked-attempts.csv')}>Export CSV</button>
             </div>
@@ -443,8 +443,8 @@ export function AdminAttendancePanel() {
               <p className="status">{(blockedQuery.data?.data ?? []).length} blocked attempt(s) in range.</p>
             )}
           </div>
-          <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div className="data-card-item">
+            <div className="data-card-head">
               <h3>Heartbeat-Loss Closures</h3>
               <button type="button" className="secondary-button" onClick={() => void downloadCsv(`/api/v1/attendance/system-work/heartbeat-loss-closures?from=${from}&to=${to}&format=csv`, 'heartbeat-loss-closures.csv')}>Export CSV</button>
             </div>
@@ -452,8 +452,8 @@ export function AdminAttendancePanel() {
               <p className="status">{(heartbeatLossQuery.data?.data ?? []).length} closure(s) in range.</p>
             )}
           </div>
-          <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div className="data-card-item">
+            <div className="data-card-head">
               <h3>Invalid System Work Check-ins (Read-Only)</h3>
               <button type="button" className="secondary-button" onClick={() => void downloadCsv(`/api/v1/attendance/system-work/invalid-checkins?from=${from}&to=${to}&format=csv`, 'invalid-checkins.csv')}>Export CSV</button>
             </div>
@@ -468,7 +468,7 @@ export function AdminAttendancePanel() {
         <div>
           <h3>Legacy sessions without a paired device</h3>
           <p className="status">Read-only review of sessions that predate pairing enforcement. Attendance history and totals are not changed from this report.</p>
-          {legacySessionsQuery.isError && <p role="alert" className="status error">Failed to load legacy sessions. <button type="button" onClick={() => void legacySessionsQuery.refetch()}>Retry</button></p>}
+          {legacySessionsQuery.isError && <p role="alert" className="status error">Failed to load legacy sessions. <button type="button" className="secondary-button" onClick={() => void legacySessionsQuery.refetch()}>Retry</button></p>}
           {legacySessionsQuery.isPending && <p className="status">Loading legacy sessions...</p>}
           {legacySessionsQuery.data && (
             <>
@@ -502,13 +502,13 @@ export function AdminAttendancePanel() {
       )}
 
       {tab === 'exceptions' && (
-        <div style={{ display: 'grid', gap: 16 }}>
+        <div className="data-card-list">
           {exceptionsQuery.isError && <p className="status error">Failed to load exceptions & TCR reports.</p>}
           {exceptionsQuery.data && (
             <>
-              <div><h3>Attendance & Login/Logout Exceptions ({exceptionsQuery.data.data.exceptions.length})</h3></div>
-              <div><h3>Missing TCR ({exceptionsQuery.data.data.missing_tcr.length})</h3></div>
-              <div><h3>Pending TCR ({exceptionsQuery.data.data.pending_tcr.length})</h3></div>
+              <div className="data-card-item"><h3>Attendance & Login/Logout Exceptions ({exceptionsQuery.data.data.exceptions.length})</h3></div>
+              <div className="data-card-item"><h3>Missing TCR ({exceptionsQuery.data.data.missing_tcr.length})</h3></div>
+              <div className="data-card-item"><h3>Pending TCR ({exceptionsQuery.data.data.pending_tcr.length})</h3></div>
             </>
           )}
         </div>
@@ -547,7 +547,7 @@ export function AdminAttendancePanel() {
             <label>Month <input type="number" min={1} max={12} value={profileMonth} onChange={(e) => setProfileMonth(Number(e.target.value))} /></label>
             <label>Year <input type="number" min={2020} max={2100} value={profileYear} onChange={(e) => setProfileYear(Number(e.target.value))} /></label>
           </div>
-          {selectedEmployeeId <= 0 ? <p className="status">Select an employee from Org Attendance or enter an Employee ID.</p> : profileQuery.data && (
+          {selectedEmployeeId <= 0 ? <p className="dashboard-empty">Select an employee from Org Attendance or enter an Employee ID.</p> : profileQuery.data && (
             <div>
               <h3>{profileQuery.data.data.employee.full_name} ({profileQuery.data.data.employee.employee_number})</h3>
               <div className="admin-attendance-summary">
@@ -557,9 +557,9 @@ export function AdminAttendancePanel() {
               </div>
               <h4>Monthly Calendar ({profileQuery.data.data.calendar.length} days)</h4>
               <h4>Event Timeline ({profileQuery.data.data.timeline.length} events)</h4>
-              <ul>
+              <ul className="data-card-list">
                 {profileQuery.data.data.timeline.slice(0, 20).map((ev, idx) => (
-                  <li key={idx}><strong>{ev.at_ist}</strong> — {ev.detail}</li>
+                  <li className="data-card-item" key={idx}><strong>{ev.at_ist}</strong> — {ev.detail}</li>
                 ))}
               </ul>
             </div>
