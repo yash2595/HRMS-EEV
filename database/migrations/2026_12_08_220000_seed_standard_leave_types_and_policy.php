@@ -34,10 +34,10 @@ return new class extends Migration
             [
                 'code' => 'EL',
                 'name' => 'Earned/Privilege Leave (EL/PL)',
-                'description' => '15 days annual earned/privilege leave entitlement.',
+                'description' => '18 days annual earned/privilege leave entitlement (1.5 days per month, PRD §7.2).',
                 'is_paid' => true,
-                'annual_entitlement_days' => 15,
-                'monthly_accrual_days' => 1.25,
+                'annual_entitlement_days' => 18,
+                'monthly_accrual_days' => 1.5,
                 'maximum_carry_forward_days' => 15,
             ],
             [

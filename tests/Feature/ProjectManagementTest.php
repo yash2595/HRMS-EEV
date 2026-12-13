@@ -388,6 +388,66 @@ class ProjectManagementTest extends TestCase
         ])->assertOk()->assertJsonPath('data.reviewed_report.status', 'rejected');
     }
 
+    public function test_tcr_submission_notifies_the_reporting_manager(): void
+    {
+        $org = $this->organization();
+        $manager = $this->employee($org, 'Manager');
+        $worker = $this->employee($org, 'Employee');
+        DB::table('reporting_relationships')->insert([
+            'employee_id' => $worker['employee']->id, 'reports_to_employee_id' => $manager['employee']->id,
+            'relationship_type' => 'primary', 'status' => 'active',
+            'effective_from' => CarbonImmutable::now('UTC')->subDay(),
+            'created_at' => now('UTC'), 'updated_at' => now('UTC'),
+        ]);
+        $workDate = CarbonImmutable::now('Asia/Kolkata')->toDateString();
+        $url = '/api/v1/tcr/daily/'.$workDate;
+
+        $this->authenticate($worker['user'], 'Employee');
+        $draft = $this->putJson($url, ['entries' => [
+            ['work_description' => 'Synthetic work item for manager notification', 'hours' => 2, 'minutes' => 30],
+        ]])->assertOk()->json('data');
+        $reportId = (int) $draft['report']['id'];
+
+        try {
+            $this->postJson('/api/v1/tcr/reports/'.$reportId.'/submit')->assertOk()
+                ->assertJsonPath('data.status', 'submitted');
+
+            // The notification is queued in a DB::afterCommit callback, so
+            // commit the test transaction to flush it (queue is sync in
+            // tests). Mirrors the two-database-connections tests below.
+            DB::commit();
+
+            $notification = DB::table('notifications')->where('notifiable_id', $manager['user']->id)
+                ->where('category', 'tcr')->where('reference_type', 'daily_tcr_report')
+                ->where('reference_id', $reportId)->where('channel', 'in_app')->first();
+            $this->assertNotNull($notification);
+            $data = json_decode($notification->data, true, flags: JSON_THROW_ON_ERROR);
+            $this->assertSame('tcr.submitted', $data['event_key']);
+            $this->assertSame('TCR submitted for review', $data['title']);
+            $this->assertSame('tcr.review.direct', $data['required_permission']);
+            $this->assertSame(1, DB::table('notifications')->where('notifiable_id', $manager['user']->id)
+                ->where('category', 'tcr')->where('reference_type', 'daily_tcr_report')
+                ->where('reference_id', $reportId)->where('channel', 'in_app')->count());
+        } finally {
+            // tearDown's rollback is a no-op after the commit above, so
+            // remove the rows this test created.
+            DB::table('notifications')->where('reference_type', 'daily_tcr_report')
+                ->where('reference_id', $reportId)->delete();
+            DB::table('tcr_entries')->where('daily_tcr_report_id', $reportId)->delete();
+            DB::table('daily_tcr_reports')->where('id', $reportId)->delete();
+            DB::table('audit_logs')->where('entity_type', 'daily_tcr_report')
+                ->where('entity_id', $reportId)->delete();
+            DB::table('reporting_relationships')->where('employee_id', $worker['employee']->id)->delete();
+            DB::table('model_has_roles')->where('model_type', $manager['user']->getMorphClass())
+                ->whereIn('model_id', [$manager['user']->id, $worker['user']->id])->delete();
+            DB::table('employees')->whereIn('id', [$manager['employee']->id, $worker['employee']->id])->delete();
+            DB::table('users')->whereIn('id', [$manager['user']->id, $worker['user']->id])->delete();
+            if (DB::transactionLevel() === 0) {
+                DB::beginTransaction();
+            }
+        }
+    }
+
     public function test_two_database_connections_serialize_conflicting_tcr_approval_decisions(): void
     {
         $org = $this->organization();

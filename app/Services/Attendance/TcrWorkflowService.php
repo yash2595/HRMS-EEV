@@ -2,13 +2,16 @@
 
 namespace App\Services\Attendance;
 
+use App\Jobs\PublishWorkflowNotification;
 use App\Models\DailyTcrReport;
 use App\Models\Employee;
 use App\Models\User;
 use App\Services\Employees\EmployeeScopedAuthorization;
+use App\Services\Employees\NotificationPublisher;
 use App\Services\Employees\OrganizationAudit;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 
@@ -47,6 +50,37 @@ class TcrWorkflowService
                     'entry_count' => $entries, 'total_minutes' => $totalMinutes]);
             DB::afterCommit(fn () => app(AttendanceReconciliationService::class)->refreshFromSource(
                 $actor, $employeeId, $report->work_date->toDateString()));
+            // PRD §6.2: the submitted report goes to the Reporting Manager.
+            // Same pattern as leave submission: resolve the primary reporting
+            // manager with the TCR review permission and queue an in-app
+            // notification (email only if a notification rule enables it).
+            DB::afterCommit(function () use ($actor, $employeeId, $report, $totalMinutes): void {
+                try {
+                    $reviewerId = app(NotificationPublisher::class)
+                        ->assignedReviewer($employeeId, 'tcr.review.direct');
+                    if ($reviewerId === null) {
+                        return;
+                    }
+                    PublishWorkflowNotification::dispatch(
+                        $reviewerId,
+                        'tcr.submitted',
+                        'tcr',
+                        'daily_tcr_report',
+                        (int) $report->getKey(),
+                        'TCR submitted for review',
+                        $actor->name.' submitted the daily TCR for '.$report->work_date->toDateString()
+                            .' ('.$totalMinutes.' minutes). Please review it.',
+                        'tcr-submit-'.$report->getKey().'-'.(int) $report->version,
+                        'tcr.review.direct',
+                    );
+                } catch (\Throwable $exception) {
+                    Log::warning('TCR submission notification could not be queued after commit.', [
+                        'event_key' => 'tcr.submitted',
+                        'reference_id' => (int) $report->getKey(),
+                        'error' => $exception->getMessage(),
+                    ]);
+                }
+            });
 
             return $this->reportPayload($report->fresh());
         }, 3);

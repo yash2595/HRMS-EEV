@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\ProjectExpense;
 use App\Models\ProjectInvoice;
 use App\Models\User;
+use App\Services\Attendance\ReportExportService;
 use App\Services\Employees\OrganizationAudit;
 use App\Services\Projects\EmployeeProjectCostingService;
 use App\Services\Projects\FinanceSettingsService;
@@ -246,9 +247,11 @@ class ProjectFinanceController extends Controller
         return response()->json(['data' => $finance->projectDetails($actor, $model, $filters['from'] ?? null, $filters['to'] ?? null)]);
     }
 
-    public function export(Request $request, string $project, ProjectFinanceService $finance, ProjectFinanceAuthorization $authorization)
+    public function export(Request $request, string $project, ProjectFinanceService $finance, ProjectFinanceAuthorization $authorization, ?ReportExportService $exports = null)
     {
         $filters = $this->dateFilters($request);
+        $format = $request->validate(['format' => ['sometimes', 'string', 'in:csv,xlsx,pdf']])['format'] ?? 'csv';
+        $exports ??= app(ReportExportService::class);
         $actor = $this->actor($request);
         $model = $authorization->assertProject($actor, (int) $project);
         $report = $finance->report($actor, $model, $filters['from'] ?? null, $filters['to'] ?? null);
@@ -276,6 +279,24 @@ class ProjectFinanceController extends Controller
         $csv = "Metric,Value\n";
         foreach ($rows as [$k, $v]) {
             $csv .= '"'.str_replace('"', '""', (string) $k).'","'.str_replace('"', '""', (string) $v)."\"\n";
+        }
+
+        // Same format choice as the admin/attendance exports (PDF §9):
+        // CSV stays the default; XLSX and PDF reuse ReportExportService.
+        if ($format === 'xlsx') {
+            return response($exports->xlsx(['Metric', 'Value'], $rows, 'Project finance', 'Project finance — '.$model->project_code), 200, [
+                'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                'Content-Disposition' => 'attachment; filename="project-finance-'.$model->project_code.'.xlsx"',
+                'Cache-Control' => 'private, no-store',
+            ]);
+        }
+        if ($format === 'pdf') {
+            return response($exports->pdf('Project finance — '.$model->project_code, ['Metric', 'Value'], $rows,
+                'Generated '.now('UTC')->toIso8601String().'.'), 200, [
+                'Content-Type' => 'application/pdf',
+                'Content-Disposition' => 'attachment; filename="project-finance-'.$model->project_code.'.pdf"',
+                'Cache-Control' => 'private, no-store',
+            ]);
         }
 
         return response($csv, 200, [
