@@ -1,0 +1,242 @@
+# Render Blueprint — EEV Workforce (HRMS)
+#
+# What this is: the declarative form of the four production blockers in
+# Worker D's production-readiness review (docs/deployment-guide.md §2.5):
+#   1. a Background Worker running the database queue (queued workflow
+#      notification emails were never delivered — 4 jobs sat at
+#      attempts=0 in the Aiven `jobs` table);
+#   2. a Cron Job running the Laravel scheduler every minute
+#      (attendance reconciliation, notification dispatch, automations,
+#      notices);
+#   3. a persistent disk for uploaded files (policy + employee documents
+#      live under storage/app and are lost on redeploy without it);
+#   4. (backups are NOT in this file — Aiven backups are configured in
+#      the Aiven console; see docs/deployment-guide.md §2.5.4 and
+#      scripts/backup-database.sh for the manual mysqldump procedure.)
+#
+# How Yash applies it: Render Dashboard -> New -> Blueprint -> connect
+# this repo -> review the plan/region prompts. Secrets are NEVER in this
+# file: every secret env var is `sync: false`, which makes Render prompt
+# for it in the dashboard (copy the values from the existing web
+# service's Environment tab). The web/worker/cron services share the
+# same Docker image and the same env vars.
+#
+# Cost note: worker, cron and persistent disk all need a PAID Render
+# plan. This file uses `starter` (the cheapest paid tier) for all three;
+# raise it in the dashboard if the workload needs more. No region is
+# set here — Render prompts for it on first apply (keep the region the
+# existing web service already uses). The free tier also blocks outbound SMTP (465/587), so a free
+# web service cannot send invitation mail either — see
+# docs/render-hostinger-mail.md. If the current service is free, either
+# upgrade it or switch to MAIL_MAILER=hostinger + HOSTINGER_MAIL_API_TOKEN.
+#
+# This file was added Dec 2026 (Worker J) and has NOT been applied to
+# Render by any agent — applying it is a Yash-must-do dashboard step.
+
+services:
+  # The existing web service (API + SPA). Name must match the deployed
+  # service so the public URL stays eev-workforce-api.onrender.com.
+  - type: web
+    name: eev-workforce-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: starter
+    healthCheckPath: /up
+    disk:
+      name: eev-workforce-storage
+      mountPath: /var/www/html/storage/app
+      sizeGB: 10
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: APP_DEBUG
+        value: false
+      - key: APP_URL
+        value: https://eev-workforce-api.onrender.com
+      - key: SANCTUM_STATEFUL_DOMAINS
+        value: eev-workforce-api.onrender.com
+      - key: CORS_ALLOWED_ORIGINS
+        value: https://eev-workforce-api.onrender.com
+      - key: INVITATION_URL
+        value: https://eev-workforce-api.onrender.com/activate-invitation
+      - key: DB_CONNECTION
+        value: mysql
+      - key: DB_HOST
+        value: mysql-24825e6-hrms01.l.aivencloud.com
+      - key: DB_PORT
+        value: 24905
+      - key: DB_DATABASE
+        value: defaultdb
+      - key: SESSION_DRIVER
+        value: file
+      - key: CACHE_STORE
+        value: file
+      - key: QUEUE_CONNECTION
+        value: database
+      - key: LOG_LEVEL
+        value: warning
+      - key: MAIL_MAILER
+        value: smtp
+      - key: MAIL_HOST
+        value: smtp.hostinger.com
+      - key: MAIL_PORT
+        value: 465
+      - key: MAIL_SCHEME
+        value: smtps
+      - key: MAIL_FROM_ADDRESS
+        value: connect@mylatindia.com
+      - key: MAIL_FROM_NAME
+        value: EEV Workforce
+      - key: MYSQL_ATTR_SSL_CA
+        value: /etc/secrets/aiven-ca.pem
+      - key: EEV_DESKTOP_ALLOW_LOOPBACK_HTTP
+        value: false
+      - key: SESSION_EXPIRE_ON_CLOSE
+        value: true
+      # Secrets — Render prompts for these on first apply; copy them
+      # from the existing web service. Never commit values here.
+      - key: APP_KEY
+        sync: false
+      - key: DB_USERNAME
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: MAIL_USERNAME
+        sync: false
+      - key: MAIL_PASSWORD
+        sync: false
+      - key: EEV_BOOTSTRAP_ADMIN_EMAIL
+        sync: false
+      - key: EEV_BOOTSTRAP_ADMIN_NAME
+        sync: false
+      - key: EEV_BOOTSTRAP_ADMIN_PASSWORD
+        sync: false
+      - key: HOSTINGER_MAIL_API_TOKEN
+        sync: false
+
+  # Background Worker: drains the database queue. Without it, queued
+  # PublishWorkflowNotification jobs (and any future queued mail) sit
+  # in the `jobs` table forever.
+  - type: worker
+    name: eev-workforce-queue
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerCommand: php artisan queue:work --sleep=3 --tries=3
+    plan: starter
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: APP_DEBUG
+        value: false
+      - key: APP_URL
+        value: https://eev-workforce-api.onrender.com
+      - key: SANCTUM_STATEFUL_DOMAINS
+        value: eev-workforce-api.onrender.com
+      - key: DB_CONNECTION
+        value: mysql
+      - key: DB_HOST
+        value: mysql-24825e6-hrms01.l.aivencloud.com
+      - key: DB_PORT
+        value: 24905
+      - key: DB_DATABASE
+        value: defaultdb
+      - key: SESSION_DRIVER
+        value: file
+      - key: CACHE_STORE
+        value: file
+      - key: QUEUE_CONNECTION
+        value: database
+      - key: LOG_LEVEL
+        value: warning
+      - key: MAIL_MAILER
+        value: smtp
+      - key: MAIL_HOST
+        value: smtp.hostinger.com
+      - key: MAIL_PORT
+        value: 465
+      - key: MAIL_SCHEME
+        value: smtps
+      - key: MAIL_FROM_ADDRESS
+        value: connect@mylatindia.com
+      - key: MAIL_FROM_NAME
+        value: EEV Workforce
+      - key: MYSQL_ATTR_SSL_CA
+        value: /etc/secrets/aiven-ca.pem
+      - key: EEV_DESKTOP_ALLOW_LOOPBACK_HTTP
+        value: false
+      - key: APP_KEY
+        sync: false
+      - key: DB_USERNAME
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: MAIL_USERNAME
+        sync: false
+      - key: MAIL_PASSWORD
+        sync: false
+      - key: HOSTINGER_MAIL_API_TOKEN
+        sync: false
+
+  # Cron Job: the Laravel scheduler, every minute. Without it, the
+  # every-minute jobs in routes/console.php never fire (stale-session
+  # closure, notification dispatch, automation runs, notice dispatch).
+  - type: cron
+    name: eev-workforce-scheduler
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerCommand: php artisan schedule:run
+    schedule: "* * * * *"
+    plan: starter
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: APP_DEBUG
+        value: false
+      - key: APP_URL
+        value: https://eev-workforce-api.onrender.com
+      - key: SANCTUM_STATEFUL_DOMAINS
+        value: eev-workforce-api.onrender.com
+      - key: DB_CONNECTION
+        value: mysql
+      - key: DB_HOST
+        value: mysql-24825e6-hrms01.l.aivencloud.com
+      - key: DB_PORT
+        value: 24905
+      - key: DB_DATABASE
+        value: defaultdb
+      - key: SESSION_DRIVER
+        value: file
+      - key: CACHE_STORE
+        value: file
+      - key: QUEUE_CONNECTION
+        value: database
+      - key: LOG_LEVEL
+        value: warning
+      - key: MAIL_MAILER
+        value: smtp
+      - key: MAIL_HOST
+        value: smtp.hostinger.com
+      - key: MAIL_PORT
+        value: 465
+      - key: MAIL_SCHEME
+        value: smtps
+      - key: MAIL_FROM_ADDRESS
+        value: connect@mylatindia.com
+      - key: MAIL_FROM_NAME
+        value: EEV Workforce
+      - key: MYSQL_ATTR_SSL_CA
+        value: /etc/secrets/aiven-ca.pem
+      - key: EEV_DESKTOP_ALLOW_LOOPBACK_HTTP
+        value: false
+      - key: APP_KEY
+        sync: false
+      - key: DB_USERNAME
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: MAIL_USERNAME
+        sync: false
+      - key: MAIL_PASSWORD
+        sync: false
+      - key: HOSTINGER_MAIL_API_TOKEN
+        sync: false

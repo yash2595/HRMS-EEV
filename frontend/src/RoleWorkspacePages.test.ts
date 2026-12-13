@@ -1,0 +1,158 @@
+import { describe, expect, it } from 'vitest';
+import { attendanceExportApi, automationApi, dashboardPresentation, employeeExitApi, employeeInvitationIdentity, expandPanelRows, notificationAction, notificationRuleApi, officeGeofenceApi, roleWorkspacePanels, safeFields, shiftScheduleApi, teamLeadershipApi, teamMembershipApi } from './RoleWorkspacePages';
+
+describe('employee invitation identity display', () => {
+  it('keeps the employee number separate from the one-time activation code', () => {
+    expect(employeeInvitationIdentity({ employee_name: 'Yash Mishra', employee_number: 'EEV-A6E55B' })).toEqual({
+      employeeName: 'Yash Mishra',
+      employeeNumber: 'EEV-A6E55B',
+    });
+    expect(employeeInvitationIdentity({ employee_name: 'Yash Mishra' }).employeeNumber).toBeNull();
+  });
+});
+
+describe('workspace dashboard presentation', () => {
+  it('renders server aggregates and scoped records as readable metrics instead of raw objects', () => {
+    const view = dashboardPresentation('workforce', {
+      status_counts: { active: 1, archived: 1 },
+      departments: [{ id: 1, name: 'Administration', employee_count: 1 }],
+      designations: [{ id: 1, name: 'Portal Administrator', employee_count: 1 }],
+    });
+
+    expect(view.metrics).toEqual([{ label: 'Active', value: '1' }, { label: 'Archived', value: '1' }]);
+    expect(view.groups[0]).toEqual({ title: 'Departments', totalCount: 1, rows: [{ label: 'Administration', details: [{ label: 'Employees', value: '1' }] }] });
+    expect(JSON.stringify(view)).not.toContain('"id"');
+    expect(JSON.stringify(view)).not.toContain('Record 1');
+  });
+
+  it('keeps empty server arrays empty and formats recorded durations', () => {
+    expect(dashboardPresentation('attendance_trend', [])).toEqual({ metrics: [], groups: [] });
+    expect(dashboardPresentation('recorded_task_duration', { recorded_seconds: 3660, duration_notice: 'internal note', basis: 'internal' }).metrics)
+      .toEqual([{ label: 'Recorded time', value: '1 h 1 min' }]);
+  });
+});
+
+describe('onboarding notification actions', () => {
+  it('gives HR and Admin a direct route to onboarding review', () => {
+    expect(notificationAction('HR', 'onboarding.submitted')).toEqual({ label: 'Review onboarding', path: '/onboarding' });
+    expect(notificationAction('Admin', 'onboarding.submitted')).toEqual({ label: 'Review onboarding', path: '/onboarding' });
+    expect(notificationAction('Admin', 'invitation.issued')).toEqual({ label: 'Manage invitation', path: '/employees' });
+    expect(notificationAction('HR', 'invitation.accepted')).toEqual({ label: 'View employee', path: '/employees' });
+  });
+
+  it('retains the submitted event key needed to render the HR action', () => {
+    const [row] = expandPanelRows({ data: [{ id: 'notice-1', data: JSON.stringify({ title: 'Onboarding ready for review', event_key: 'onboarding.submitted' }) }] });
+    expect(row?.eventKey).toBe('onboarding.submitted');
+  });
+});
+
+describe('role workspace API contracts', () => {
+  it('uses scoped real directory and dashboard APIs for team workspaces', () => {
+    expect(roleWorkspacePanels('Manager', '/team').map(({ endpoint }) => endpoint)).toEqual([
+      '/api/v1/organization/chart?per_page=50', '/api/v1/project-dashboard/team',
+    ]);
+    expect(roleWorkspacePanels('Team Leader', '/approvals')[0]?.endpoint).toBe('/api/v1/approvals?per_page=50');
+  });
+
+  it('keeps archived employees out of the Admin active directory and shows them in the archive panel', () => {
+    expect(roleWorkspacePanels('Admin', '/employees').map(({ title, endpoint }) => [title, endpoint])).toEqual([
+      ['Archived employees', '/api/v1/employees/archived?per_page=50'],
+      ['Employee directory', '/api/v1/employee-directory?status=active&per_page=50'],
+    ]);
+  });
+
+  it('keeps Admin automation configuration on the Admin API', () => {
+    expect(roleWorkspacePanels('Admin', '/automations').map(({ endpoint }) => endpoint)).toEqual([
+      '/api/v1/admin/automations', '/api/v1/admin/automations/executions?limit=50',
+    ]);
+  });
+
+  it('shows biometric devices only through the Admin device workspace route', () => {
+    expect(roleWorkspacePanels('Admin', '/devices').map(({ endpoint }) => endpoint)).toEqual([
+      '/api/v1/desktop/devices?per_page=50',
+    ]);
+  });
+
+  it('does not invent an exit queue or expose sensitive fields in record rendering', () => {
+    expect(roleWorkspacePanels('HR', '/exit')).toEqual([]);
+    expect(safeFields({ employee_number: 'EEV-7', api_token: 'secret', salary: 100 }).map(([key]) => key)).toEqual(['employee number', 'salary']);
+  });
+
+  it('renders organization chart names without redundant database IDs', () => {
+    expect(safeFields({ employee_id: 12, employee_name: 'Asha Rao', designation_id: 4, designation_name: 'Manager', reports_to_employee_id: 7, reports_to_employee_name: 'Dev Shah' }))
+      .toEqual([['employee name', 'Asha Rao'], ['designation name', 'Manager'], ['reports to employee name', 'Dev Shah']]);
+  });
+
+  it('uses the existing employee exit API contract without inventing endpoints', () => {
+    expect(employeeExitApi.history('12')).toBe('/api/v1/employees/12/exits');
+    expect(employeeExitApi.start).toBe('/api/v1/employee-exits');
+    expect(employeeExitApi.complete('34')).toBe('/api/v1/employee-exits/34/complete');
+  });
+
+  it('uses the existing scoped attendance and activity CSV export contracts', () => {
+    expect(attendanceExportApi('12', '2026-12-01', '2026-12-02', 'attendance'))
+      .toBe('/api/v1/attendance/employees/12/export?from=2026-12-01&to=2026-12-02');
+    expect(attendanceExportApi('12', '2026-12-01', '2026-12-02', 'activity'))
+      .toBe('/api/v1/attendance/employees/12/activity-export?from=2026-12-01&to=2026-12-02');
+  });
+
+  it('keeps automation configuration and retry actions on the Admin-only API contract', () => {
+    expect(automationApi.rules).toBe('/api/v1/admin/automations');
+    expect(automationApi.executions).toBe('/api/v1/admin/automations/executions?limit=50');
+    expect(automationApi.update('approval_reminders')).toBe('/api/v1/admin/automations/approval_reminders');
+    expect(automationApi.retry('19')).toBe('/api/v1/admin/automations/executions/19/retry');
+  });
+
+  it('uses the existing versioned Admin notification-rule contracts', () => {
+    expect(notificationRuleApi.rules).toBe('/api/v1/admin/notification-rules');
+    expect(notificationRuleApi.update('approval.reminder')).toBe('/api/v1/admin/notification-rules/approval.reminder');
+    expect(notificationRuleApi.history('approval.reminder')).toBe('/api/v1/admin/notification-rules/approval.reminder/history');
+  });
+
+  it('keeps geofence configuration on the existing organization office endpoint', () => {
+    expect(officeGeofenceApi.offices).toBe('/api/v1/organization/offices?per_page=100');
+      expect(officeGeofenceApi.create).toBe('/api/v1/organization/offices');
+    expect(officeGeofenceApi.update('12')).toBe('/api/v1/organization/offices/12');
+      expect(officeGeofenceApi.assign('21')).toBe('/api/v1/employees/21/office-assignments');
+    expect(roleWorkspacePanels('Admin', '/offices')).toEqual([
+      { title: 'Offices', endpoint: '/api/v1/organization/offices?per_page=50' },
+    ]);
+  });
+
+  it('uses the existing versioned shift and effective schedule assignment contracts', () => {
+    expect(shiftScheduleApi.shifts).toBe('/api/v1/shifts?per_page=100');
+    expect(shiftScheduleApi.createShift).toBe('/api/v1/shifts');
+    expect(shiftScheduleApi.publishShift('7')).toBe('/api/v1/shifts/7/publish');
+    expect(shiftScheduleApi.schedules).toBe('/api/v1/work-schedules?per_page=100');
+    expect(shiftScheduleApi.setDay('8', '1')).toBe('/api/v1/work-schedules/8/days/1');
+    expect(shiftScheduleApi.assignEmployee('9')).toBe('/api/v1/employees/9/shift-assignments');
+  });
+
+  it('uses the existing team leadership membership, history and lifecycle APIs', () => {
+    expect(teamLeadershipApi.teams).toBe('/api/v1/organization/teams?status=active&per_page=100');
+    expect(teamLeadershipApi.members('8')).toBe('/api/v1/organization/teams/8/members?per_page=100');
+    expect(teamLeadershipApi.current('8')).toBe('/api/v1/organization/teams/8/leader');
+    expect(teamLeadershipApi.history('8')).toBe('/api/v1/organization/teams/8/leadership-history?per_page=50');
+    expect(teamLeadershipApi.assign('8')).toBe('/api/v1/organization/teams/8/leader-assignments');
+    expect(teamLeadershipApi.remove('8', '19')).toBe('/api/v1/organization/teams/8/leader-assignments/19/remove');
+  });
+
+  it('uses the existing effective-dated team membership and employee history APIs', () => {
+    expect(teamMembershipApi.assign('8')).toBe('/api/v1/organization/teams/8/members');
+    expect(teamMembershipApi.history('12')).toBe('/api/v1/organization/employees/12/team-history');
+  });
+
+  it('unwraps nested dashboard sections cleanly without exposing raw database metadata', () => {
+    const expanded = expandPanelRows({
+      workspace: 'Manager',
+      generated_at_utc: '2026-12-08T04:00:00Z',
+      sections: {
+        work_summaries: { availability: 'available', data: { submitted_count: 5 } },
+        project_finance: { availability: 'unavailable', reason: 'permission_required' },
+      },
+    });
+    expect(expanded).toEqual([
+      { id: 'work_summaries', title: 'Work summaries', fields: [['Submitted summaries', '5']] },
+    ]);
+  });
+});
