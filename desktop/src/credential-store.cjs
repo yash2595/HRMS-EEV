@@ -26,6 +26,16 @@ class CredentialStore {
     try {
       this.fs.writeFileSync(temporaryPath, encrypted, { mode: 0o600, flag: 'wx' });
       this.fs.renameSync(temporaryPath, this.filePath);
+      // Round-trip verify: a credential that cannot be read back and
+      // decrypted in this profile must fail NOW (pairing reports the
+      // storage failure and revokes the issued token) instead of
+      // showing "paired" until the next restart turns it into
+      // "Not paired — could not be decrypted" (live, 2026-12-14).
+      const readBack = JSON.parse(this.safeStorage.decryptString(this.fs.readFileSync(this.filePath)));
+      if (readBack?.accessToken !== value?.accessToken
+        || Number(readBack?.deviceId) !== Number(value?.deviceId)) {
+        throw new Error('Saved credential failed read-back verification.');
+      }
     } catch (error) {
       try { this.fs.rmSync(temporaryPath, { force: true }); } catch {}
       throw new Error('Unable to securely save desktop credentials.', { cause: error });

@@ -74,3 +74,26 @@ test('empty credential file is corrupt; valid credential still loads', () => {
     assert.deepEqual(f.store.loadWithStatus(), { status: 'loaded', credentials, backupPath: null });
   } finally { fs.rmSync(f.directory, { recursive: true, force: true }); }
 });
+
+test('save round-trip verifies: undecryptable-after-save fails immediately', () => {
+  // A credential that cannot be read back must fail at save/pairing time,
+  // not show paired until the next restart turns it into decrypt_failed.
+  const f = fixture({ decrypt: () => { throw new Error('OSCrypt key mismatch'); } });
+  try {
+    assert.throws(
+      () => f.store.save({ version: 1, deviceId: 30, accessToken: 'token' }),
+      /Unable to securely save desktop credentials/,
+    );
+  } finally { fs.rmSync(f.directory, { recursive: true, force: true }); }
+});
+
+test('save then load round-trips the exact credential (upgrade/restart shape)', () => {
+  const f = fixture();
+  try {
+    const credential = { version: 1, deviceId: 30, accessToken: '30|secret', clientDeviceUuid: 'uuid' };
+    f.store.save(credential);
+    const reopened = new CredentialStore({ safeStorage: f.store.safeStorage, filePath: f.filePath });
+    assert.equal(reopened.loadWithStatus().status, 'loaded');
+    assert.deepEqual(reopened.load(), credential);
+  } finally { fs.rmSync(f.directory, { recursive: true, force: true }); }
+});

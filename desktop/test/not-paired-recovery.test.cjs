@@ -25,7 +25,9 @@ test('snapshot carries build mode, profile folder name and unpaired reason; UI s
   assert.match(main, /profileDirectory: profileDirectoryName/);
   assert.match(main, /profileDirectoryName = path\.basename\(userData\)/);
   assert.match(main, /unpairedReason: credentials\?\.accessToken \? null : unpairedReason/);
-  assert.match(main, /migrateSiblingProfile\(\{ userDataPath: userData \}\)/);
+  assert.match(main, /preReadyProfileMigration = migrateSiblingProfile\(\{ userDataPath: configuredUserDataPath \}\)/);
+  assert.match(main, /importSiblingForRelaunch\(\{ userDataPath: userData \}\)/);
+  assert.match(main, /recovering automatically/);
   const renderer = read('renderer.js');
   assert.match(renderer, /openPortalPair\.hidden = Boolean\(status\.paired\) \|\| !status\.portalUrl/);
   assert.match(renderer, /Build: \$\{status\.buildMode\}/);

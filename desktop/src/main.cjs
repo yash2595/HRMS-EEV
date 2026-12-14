@@ -24,7 +24,7 @@ const { shouldContinueForNewSession } = require('./session-shutdown.cjs');
 const { updateInstallBlockReason } = require('./update-install-gate.cjs');
 const { enableSignInStartup } = require('./windows-startup.cjs');
 const { configureUserDataPath } = require('./user-data-path.cjs');
-const { migrateSiblingProfile } = require('./profile-migration.cjs');
+const { migrateSiblingProfile, importSiblingForRelaunch } = require('./profile-migration.cjs');
 const { rotateCredentialAtomic } = require('./credential-rotation.cjs');
 const { resolvePausedState, PausedAccounting } = require('./paused-accounting.cjs');
 const { ConnectionHealth } = require('./connection-health.cjs');
@@ -38,7 +38,18 @@ const {
 const packagedMetadata = app.isPackaged
   ? JSON.parse(fs.readFileSync(path.join(app.getAppPath(), 'package.json'), 'utf8'))
   : null;
-if (packagedMetadata) configureUserDataPath(app, packagedMetadata.eevBuildMode);
+let preReadyProfileMigration = null;
+if (packagedMetadata) {
+  const configuredUserDataPath = configureUserDataPath(app, packagedMetadata.eevBuildMode);
+  // Import a sibling profile's pairing BEFORE app-ready: safeStorage is
+  // Chromium OSCrypt whose key lives in the profile "Local State" file,
+  // so the sibling Local State + credential must be in place before
+  // Chromium initialises OSCrypt, or the imported credential can never
+  // decrypt ("Not paired — could not be decrypted", live 2026-12-14).
+  try {
+    preReadyProfileMigration = migrateSiblingProfile({ userDataPath: configuredUserDataPath });
+  } catch { preReadyProfileMigration = null; }
+}
 
 const OFFLINE_WINDOW_MS = 5 * 60 * 1000;
 const configuredHeartbeatSeconds = Number(process.env.EEV_DESKTOP_HEARTBEAT_SECONDS || 15);
@@ -1445,27 +1456,39 @@ if (protocolRegistration.primary) {
     enableSignInStartup(app);
     const userData = app.getPath('userData');
     profileDirectoryName = path.basename(userData);
-    // Import a sibling EEV profile's pairing BEFORE opening the activity
-    // store / creating a device UUID: a fresh build-mode profile must not
-    // mint a new identity while the old paired profile still exists.
-    try { profileMigration = migrateSiblingProfile({ userDataPath: userData }); } catch { profileMigration = null; }
+    // Sibling-profile pairing import already ran pre-ready (Local State
+    // must precede Chromium OSCrypt init). A fresh build-mode profile
+    // must not mint a new identity while the old paired profile exists.
+    profileMigration = preReadyProfileMigration;
     credentialStore = new CredentialStore({ safeStorage, filePath: path.join(userData, 'desktop-credentials.bin') });
-    let credentialLoad = credentialStore.loadWithStatus();
-    if (!credentialLoad.credentials
-      && ['corrupt', 'decrypt_failed', 'version_mismatch'].includes(credentialLoad.status)) {
-      // The unreadable file was preserved as .bak, freeing the slot: try
-      // importing a sibling profile in this same startup.
-      try {
-        const retryMigration = migrateSiblingProfile({ userDataPath: userData });
-        if (retryMigration.migrated) {
-          profileMigration = retryMigration;
-          credentialLoad = credentialStore.loadWithStatus();
-        }
-      } catch {}
-    }
+    const credentialLoad = credentialStore.loadWithStatus();
     credentials = credentialLoad.credentials;
     credentialLoadStatus = credentialLoad.status;
-    if (!credentials?.accessToken) {
+    if (!credentials?.accessToken
+      && ['corrupt', 'decrypt_failed', 'version_mismatch'].includes(credentialLoad.status)) {
+      // This computer WAS paired and the credential became unreadable
+      // (preserved as .bak). Self-heal instead of stranding the employee
+      // on "Not paired": if a sibling profile holds an importable
+      // pairing, import it (with its Local State) and relaunch once so
+      // OSCrypt picks up the imported key; otherwise automatically open
+      // the portal, whose signed-in auto-pair (replace_existing) revokes
+      // the ghost device server-side and deep-links a fresh pairing
+      // back to this companion — no manual link paste.
+      let relaunchImport = null;
+      try { relaunchImport = importSiblingForRelaunch({ userDataPath: userData }); } catch {}
+      if (relaunchImport?.imported) {
+        lastMessage = `Recovered the pairing from the “${relaunchImport.sourceProfile}” profile on this computer. Restarting EEV to finish recovery…`;
+        app.relaunch();
+        app.quit();
+        return;
+      }
+      unpairedReason = `${credentialLoadReason(credentialLoad, profileMigration)} EEV is recovering automatically: the portal is opening so this computer can re-pair with your signed-in account.`;
+      lastMessage = unpairedReason;
+      const portalUrl = resolveEmployeePortalUrl();
+      if (portalUrl) {
+        setTimeout(() => { shell.openExternal(portalUrl).catch(() => {}); }, 1500);
+      }
+    } else if (!credentials?.accessToken) {
       unpairedReason = credentialLoadReason(credentialLoad, profileMigration);
       lastMessage = unpairedReason;
     } else if (profileMigration?.migrated) {

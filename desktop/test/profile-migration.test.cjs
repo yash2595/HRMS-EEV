@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { migrateSiblingProfile } = require('../src/profile-migration.cjs');
+const { migrateSiblingProfile, importSiblingForRelaunch } = require('../src/profile-migration.cjs');
 
 function appData() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'eev-profile-migration-'));
@@ -27,6 +27,7 @@ test('fresh profile imports the most recent sibling pairing by copy, never move'
     });
     const newer = writeProfile(root, 'EEV Workforce Cloud Review', {
       'desktop-credentials.bin': 'new-credential',
+      'Local State': 'new-local-state',
       'client-device-id.txt': 'new-uuid\n',
       'work-mode-activity.sqlite': 'sqlite-bytes',
       'desktop-settings.json': '{"sampleIntervalSeconds":3}',
@@ -40,6 +41,7 @@ test('fresh profile imports the most recent sibling pairing by copy, never move'
     assert.equal(result.migrated, true);
     assert.equal(result.sourceProfile, 'EEV Workforce Cloud Review');
     assert.deepEqual(result.copiedFiles.sort(), [
+      'Local State',
       'client-device-id.txt',
       'desktop-credentials.bin',
       'desktop-settings.json',
@@ -59,6 +61,7 @@ test('migration fills only missing or empty slots and never overwrites local dat
   try {
     writeProfile(root, 'EEV Workforce', {
       'desktop-credentials.bin': 'sibling-credential',
+      'Local State': 'sibling-local-state',
       'client-device-id.txt': 'sibling-uuid\n',
       'work-mode-activity.sqlite': 'sibling-sqlite',
       'desktop-settings.json': '{"from":"sibling"}',
@@ -143,6 +146,7 @@ test('sibling import also carries unsynced WAL/SHM buffered activity', () => {
   try {
     writeProfile(root, 'EEV Workforce', {
       'desktop-credentials.bin': 'paired-credential',
+      'Local State': 'paired-local-state',
       'client-device-id.txt': 'paired-uuid\n',
       'work-mode-activity.sqlite': 'sqlite-bytes',
       'work-mode-activity.sqlite-wal': 'unsynced-buffered-intervals',
@@ -156,5 +160,61 @@ test('sibling import also carries unsynced WAL/SHM buffered activity', () => {
     assert.equal(fs.readFileSync(path.join(own, 'work-mode-activity.sqlite-wal'), 'utf8'), 'unsynced-buffered-intervals');
     assert.equal(fs.readFileSync(path.join(own, 'work-mode-activity.sqlite-shm'), 'utf8'), 'shm-bytes');
     assert.equal(fs.readFileSync(path.join(own, 'desktop-credentials.bin'), 'utf8'), 'paired-credential');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('sibling credential without Local State is never copied (cannot decrypt here)', () => {
+  // Regression 2026-12-14 v0.1.22: copying desktop-credentials.bin alone
+  // manufactured a permanent decrypt_failed startup, because the
+  // safeStorage OSCrypt key lives in the sibling profile Local State.
+  const root = appData();
+  try {
+    writeProfile(root, 'EEV Workforce', { 'desktop-credentials.bin': 'orphan-credential' });
+    const own = writeProfile(root, 'EEV Workforce Local Review', { 'Local State': 'own-local-state' });
+    const result = migrateSiblingProfile({ userDataPath: own });
+    assert.equal(result.migrated, false);
+    assert.equal(result.reason, 'sibling_credential_unusable_no_local_state');
+    assert.equal(fs.existsSync(path.join(own, 'desktop-credentials.bin')), false);
+    assert.equal(fs.readFileSync(path.join(own, 'Local State'), 'utf8'), 'own-local-state');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('import carries sibling Local State and backs up the replaced own Local State', () => {
+  const root = appData();
+  try {
+    writeProfile(root, 'EEV Workforce', {
+      'desktop-credentials.bin': 'paired-credential',
+      'Local State': 'sibling-key-state',
+      'client-device-id.txt': 'paired-uuid\n',
+    });
+    const own = writeProfile(root, 'EEV Workforce Local Review', { 'Local State': 'own-key-state' });
+    const result = migrateSiblingProfile({ userDataPath: own });
+    assert.equal(result.migrated, true);
+    assert.equal(fs.readFileSync(path.join(own, 'Local State'), 'utf8'), 'sibling-key-state');
+    assert.equal(fs.readFileSync(path.join(own, 'Local State.pre-migration.bak'), 'utf8'), 'own-key-state');
+    assert.equal(fs.readFileSync(path.join(own, 'desktop-credentials.bin'), 'utf8'), 'paired-credential');
+    // Source untouched.
+    assert.equal(fs.readFileSync(path.join(root, 'EEV Workforce', 'Local State'), 'utf8'), 'sibling-key-state');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('relaunch import runs once per sibling credential version, never loops', () => {
+  const root = appData();
+  try {
+    writeProfile(root, 'EEV Workforce', {
+      'desktop-credentials.bin': 'paired-credential',
+      'Local State': 'sibling-key-state',
+    });
+    const own = writeProfile(root, 'EEV Workforce Local Review', { 'Local State': 'own-key-state' });
+    const first = importSiblingForRelaunch({ userDataPath: own });
+    assert.equal(first.imported, true);
+    assert.equal(first.sourceProfile, 'EEV Workforce');
+    // Simulate the relaunched app still failing: credential preserved as
+    // .bak by loadWithStatus, slot free again. Same sibling version must
+    // not import/relaunch a second time.
+    fs.renameSync(path.join(own, 'desktop-credentials.bin'), path.join(own, 'desktop-credentials.bin.bak'));
+    const second = importSiblingForRelaunch({ userDataPath: own });
+    assert.equal(second.imported, false);
+    assert.equal(second.reason, 'relaunch_already_attempted');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
