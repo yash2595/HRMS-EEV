@@ -105,8 +105,14 @@ Route::post('/v1/auth/mfa/enrolment/confirm', [MfaEnrolmentController::class, 'c
     ->middleware('throttle:mfa-enrolment')
     ->name('api.v1.auth.mfa.enrolment.confirm');
 
+// Activation-page config: is the email OTP step currently required?
+// (Switchable, default OFF — Yash 2026-12-14.)
+Route::get('/v1/invitations/activation-config', [FirstLoginOtpController::class, 'config'])
+    ->middleware('throttle:30,1,api.v1.invitations.activation-config')
+    ->name('api.v1.invitations.activation-config');
+
 // First-time login OTP (Group 5, Dec 2026): request the 6-digit email
-// code that invitation activation requires.
+// code that invitation activation requires when the OTP step is enabled.
 Route::post('/v1/invitations/otp/request', [FirstLoginOtpController::class, 'request'])
     ->middleware('throttle:5,60,api.v1.invitations.otp.request')
     ->name('api.v1.invitations.otp.request');

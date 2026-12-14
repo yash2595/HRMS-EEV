@@ -30,10 +30,12 @@
         <input id="invite-email" name="email" type="email" autocomplete="email" value="{{ e(request()->query('email', '')) }}">
         <label for="invite-token">One-time activation code from email</label>
         <input id="invite-token" name="token" type="text" autocomplete="off" spellcheck="false" required value="{{ e(request()->query('token', '')) }}">
+        @if ($otpRequired ?? false)
         <label for="invite-otp">6-digit code sent to your official email</label>
         <input id="invite-otp" name="otp" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>
         <button type="button" id="send-otp-btn" style="background:#fff;color:#1d4ed8;border:1px solid #1d4ed8;margin-top:10px;padding:9px">Email me the 6-digit code</button>
         <p class="hint" id="otp-hint">First tap "Email me the 6-digit code", then enter the code from your official inbox. It expires in 10 minutes.</p>
+        @endif
         <label for="new-password">New password</label>
         <input id="new-password" name="password" type="password" autocomplete="new-password" minlength="12" required>
         <label for="confirm-password">Confirm password</label>
@@ -52,7 +54,7 @@
     var successBox = document.getElementById('form-success');
     var button = document.getElementById('submit-btn');
     var sendOtpButton = document.getElementById('send-otp-btn');
-    sendOtpButton.addEventListener('click', function () {
+    if (sendOtpButton) sendOtpButton.addEventListener('click', function () {
         var token = document.getElementById('invite-token').value.trim();
         errorBox.style.display = 'none';
         if (!token) {
@@ -101,9 +103,10 @@
         var payload = {
             token: document.getElementById('invite-token').value.trim(),
             password: document.getElementById('new-password').value,
-            otp: document.getElementById('invite-otp').value.trim(),
             password_confirmation: document.getElementById('confirm-password').value,
         };
+        var otpInput = document.getElementById('invite-otp');
+        if (otpInput) { payload.otp = otpInput.value.trim(); }
         var email = document.getElementById('invite-email').value.trim();
         if (email) { payload.email = email; }
         fetch('/api/v1/invitations/activate', {

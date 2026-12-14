@@ -35,7 +35,9 @@ Route::get('/activate-invitation', function () {
     // Served by Laravel (not the React SPA) so the emailed activation link
     // works even when the Vite frontend is not running. The page posts to
     // POST /api/v1/invitations/activate with token/email/password.
-    return view('auth.activate-invitation');
+    return view('auth.activate-invitation', [
+        'otpRequired' => app(\App\Services\Auth\FirstLoginOtpService::class)->required(),
+    ]);
 })->name('invitation.activate');
 
 Route::get('/', function () {

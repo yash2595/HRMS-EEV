@@ -33,6 +33,9 @@ class FirstLoginOtpTest extends TestCase
         config([
             'cache.default' => 'array',
             'session.driver' => 'array',
+            // OTP step defaults OFF (Yash 2026-12-14); these tests cover
+            // the enabled mode, disabled-mode tests flip it back off.
+            'auth-security.otp.required' => true,
         ]);
         $this->withCredentials();
         $this->withHeaders([
@@ -240,6 +243,63 @@ class FirstLoginOtpTest extends TestCase
     {
         $this->postJson('/api/v1/invitations/otp/request', ['token' => str_repeat('a', 64)])
             ->assertUnprocessable()->assertJsonValidationErrors('invitation');
+    }
+
+    public function test_activation_succeeds_with_code_and_email_when_otp_disabled(): void
+    {
+        config(['auth-security.otp.required' => false]);
+        Mail::fake();
+        [$invitation, $token] = $this->pendingInvitation();
+
+        $this->getJson('/api/v1/invitations/activation-config')
+            ->assertOk()->assertJsonPath('otp_required', false);
+
+        // No OTP mail is attempted while disabled.
+        $this->postJson('/api/v1/invitations/otp/request', ['token' => $token])
+            ->assertOk()->assertJsonPath('otp_required', false);
+        Mail::assertNothingSent();
+        $this->assertSame(0, DB::table('first_login_otps')->count());
+
+        $this->postJson('/api/v1/invitations/activate', [
+            'token' => $token,
+            'email' => $invitation->recipient_email,
+            'password' => 'Valid!Password123456',
+            'password_confirmation' => 'Valid!Password123456',
+        ])->assertOk();
+
+        $this->assertSame('accepted', $invitation->fresh()->status);
+        $this->assertSame('active', $invitation->user->fresh()->account_status);
+
+        // Activation code stays single-use even with OTP disabled.
+        $this->postJson('/api/v1/invitations/activate', [
+            'token' => $token,
+            'email' => $invitation->recipient_email,
+            'password' => 'Valid!Password123456',
+            'password_confirmation' => 'Valid!Password123456',
+        ])->assertUnprocessable();
+    }
+
+    public function test_wrong_email_and_wrong_code_rejected_when_otp_disabled(): void
+    {
+        config(['auth-security.otp.required' => false]);
+        [$invitation, $token] = $this->pendingInvitation();
+
+        $this->postJson('/api/v1/invitations/activate', [
+            'token' => $token,
+            'email' => 'someone-else@example.test',
+            'password' => 'Valid!Password123456',
+            'password_confirmation' => 'Valid!Password123456',
+        ])->assertUnprocessable();
+
+        $this->postJson('/api/v1/invitations/activate', [
+            'token' => str_repeat('b', 64),
+            'email' => $invitation->recipient_email,
+            'password' => 'Valid!Password123456',
+            'password_confirmation' => 'Valid!Password123456',
+        ])->assertUnprocessable();
+
+        $this->assertSame('pending', $invitation->fresh()->status);
+        $this->assertSame('pending', $invitation->user->fresh()->account_status);
     }
 
     /** @return array{EmployeeInvitation, string} */

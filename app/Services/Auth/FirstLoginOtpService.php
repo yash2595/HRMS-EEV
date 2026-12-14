@@ -34,6 +34,16 @@ class FirstLoginOtpService
 {
     public const CODE_LENGTH = 6;
 
+    /**
+     * Whether the email OTP step is currently required at activation.
+     * PolicySettings `auth.activation_otp_required` wins when stored;
+     * config/env default is OFF (Yash, 2026-12-14 — mail not fully live).
+     */
+    public function required(): bool
+    {
+        return app(\App\Services\Employees\PolicySettings::class)->authActivationOtpRequired();
+    }
+
     public function ttlSeconds(): int
     {
         return max(60, (int) config('auth-security.otp.ttl_seconds', 600));
@@ -172,6 +182,10 @@ class FirstLoginOtpService
      */
     public function issueForManualSharing(EmployeeInvitation $invitation, int $issuerUserId): ?array
     {
+        if (! $this->required()) {
+            // OTP step disabled: do not create codes nobody will be asked for.
+            return null;
+        }
         if (! RequestMemo::hasTable('first_login_otps')) {
             return null;
         }

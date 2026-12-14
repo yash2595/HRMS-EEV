@@ -16,8 +16,28 @@ class FirstLoginOtpController extends Controller
      * official email. The code itself is never in the response — it only
      * travels by email through the existing mailer.
      */
+    /**
+     * Public activation-page config: whether the 6-digit email OTP step
+     * is currently required. Lets the page hide the OTP field while the
+     * step is disabled (default OFF per Yash, 2026-12-14).
+     */
+    public function config(FirstLoginOtpService $otp): JsonResponse
+    {
+        return response()->json(['otp_required' => $otp->required()])
+            ->header('Cache-Control', 'no-store, private');
+    }
+
     public function request(Request $request, FirstLoginOtpService $otp): JsonResponse
     {
+        if (! $otp->required()) {
+            // OTP step disabled: never attempt OTP mail. Candidate
+            // activates with activation code + email only.
+            return response()->json([
+                'otp_required' => false,
+                'message' => 'No email code is needed. Activate with your activation code and official email.',
+            ])->header('Cache-Control', 'no-store, private');
+        }
+
         $data = $request->validate([
             'token' => ['required', 'string', 'max:128'],
         ]);

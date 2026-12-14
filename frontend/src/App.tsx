@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import {
-  activateInvitation, ApiError, api, currentUser, issueDesktopHandoff, logout, onboardingStatus, pauseCurrentTaskTimerOnTabExit,
+  activateInvitation, ApiError, api, currentUser, invitationActivationConfig, issueDesktopHandoff, logout, onboardingStatus, pauseCurrentTaskTimerOnTabExit,
   ownDesktopDevices, prepareSignInCsrf, requestFirstLoginOtp, requestPasswordReset, resetPassword, safeDesktopDownloadUrl, safeDesktopLaunchUrl, safeDesktopShutdownUrl, signIn,
   checkLoginRequirements, SESSION_EXPIRY_RELEASE_EVENT, sessionExpiryHeld, switchWorkspace, verifyMfa, type AuthenticationResponse, type CurrentUser, type DesktopHandoff,
 } from './api';
@@ -268,8 +268,12 @@ function InvitationActivation() {
   const [email, setEmail] = useState(queryCredential('email'));
   const [password, setPassword] = useState(''); const [confirmation, setConfirmation] = useState('');
   const [otp, setOtp] = useState(''); const [otpNotice, setOtpNotice] = useState(''); const [otpWorking, setOtpWorking] = useState(false);
+  // Email OTP step is switchable server-side (default OFF): only ask for
+  // the 6-digit code when the server says it is required.
+  const [otpRequired, setOtpRequired] = useState(false);
   const [error, setError] = useState(''); const [complete, setComplete] = useState(false); const [working, setWorking] = useState(false);
   useEffect(removeCredentialQuery, []);
+  useEffect(() => { let live = true; invitationActivationConfig().then((config) => { if (live) setOtpRequired(config.otp_required === true); }).catch(() => { /* keep OTP hidden; server error will reveal it if required */ }); return () => { live = false; }; }, []);
   async function requestOtp() {
     if (!token.trim()) { setError('Enter the one-time activation code from the invitation email first.'); return; }
     setOtpWorking(true); setError(''); setOtpNotice('');
@@ -279,8 +283,8 @@ function InvitationActivation() {
   }
   async function submit(event: FormEvent) {
     event.preventDefault(); setWorking(true); setError('');
-    try { await activateInvitation(token.trim(), password, confirmation, email.trim(), otp.trim()); setComplete(true); setPassword(''); setConfirmation(''); setOtp(''); }
-    catch (failure) { setError(failure instanceof ApiError && failure.status >= 500 ? 'Activation is temporarily unavailable. Try again later.' : failure instanceof ApiError ? failure.message : 'Activation could not be completed.'); }
+    try { await activateInvitation(token.trim(), password, confirmation, email.trim(), otpRequired ? otp.trim() : undefined); setComplete(true); setPassword(''); setConfirmation(''); setOtp(''); }
+    catch (failure) { if (failure instanceof ApiError && failure.status === 422 && /otp|6-digit/i.test(failure.message)) setOtpRequired(true); setError(failure instanceof ApiError && failure.status >= 500 ? 'Activation is temporarily unavailable. Try again later.' : failure instanceof ApiError ? failure.message : 'Activation could not be completed.'); }
     finally { setWorking(false); }
   }
   if (complete) return <AuthPanel title="Account activated" description="Your invitation was accepted. Sign in using your official email or employee ID.">
@@ -289,9 +293,11 @@ function InvitationActivation() {
     <form className="auth-form" onSubmit={submit}>
       <label htmlFor="invite-email">Official email{openedFromLink ? ' (optional for an older invitation link)' : ''}</label><input id="invite-email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" required={!openedFromLink} />
       <label htmlFor="invite-token">One-time activation code from email</label><input id="invite-token" value={token} onChange={(event) => setToken(event.target.value.trim())} autoComplete="off" spellCheck={false} required />
+      {otpRequired && <>
       <label htmlFor="invite-otp">6-digit activation code (sent to your official email)</label><input id="invite-otp" value={otp} onChange={(event) => setOtp(event.target.value.replace(/\D/g, '').slice(0, 6))} autoComplete="one-time-code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} required />
       <button className="secondary-button" type="button" onClick={requestOtp} disabled={otpWorking || !token.trim()}>{otpWorking ? 'Sending…' : 'Send 6-digit code to my email'}</button>
       {otpNotice && <p className="auth-notice" role="status">{otpNotice}</p>}
+      </>}
       <label htmlFor="new-password">New password</label><input id="new-password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="new-password" minLength={12} required />
       <label htmlFor="confirm-password">Confirm password</label><input id="confirm-password" type="password" value={confirmation} onChange={(event) => setConfirmation(event.target.value)} autoComplete="new-password" minLength={12} required />
       {error && <p className="form-error" role="alert">{error}</p>}

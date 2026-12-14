@@ -14,6 +14,12 @@
  */
 return [
     'otp' => [
+        // Master switch for the email OTP step at invitation activation.
+        // OFF by default per Yash 2026-12-14: mail is not fully live yet
+        // (Render), so candidates activate with activation code + email
+        // only. Re-enable via PolicySettings `auth.activation_otp_required`
+        // (Admin policy settings) or AUTH_ACTIVATION_OTP_REQUIRED=true.
+        'required' => filter_var(env('AUTH_ACTIVATION_OTP_REQUIRED', false), FILTER_VALIDATE_BOOLEAN),
         // 6-digit code, valid 10 minutes, single-use, 5 wrong attempts max.
         'length' => (int) env('AUTH_OTP_LENGTH', 6),
         'ttl_seconds' => (int) env('AUTH_OTP_TTL_SECONDS', 600),

@@ -120,6 +120,14 @@ class PolicySettings
                 'type' => 'bool', 'config' => 'auth-security.mfa.enforce', 'default' => false,
                 'label' => 'Mandatory MFA: hard-enforce at login (block non-enrolled Admin/HR). Keep OFF until every Admin/HR user has enrolled MFA.',
             ],
+            // Email OTP at invitation activation. OFF by default per Yash
+            // 2026-12-14 (mail not fully live on Render): candidates
+            // activate with activation code + email only. Turn ON here to
+            // restore the 6-digit email OTP step, no code change needed.
+            'auth.activation_otp_required' => [
+                'type' => 'bool', 'config' => 'auth-security.otp.required', 'default' => false,
+                'label' => 'Invitation activation: require 6-digit email OTP in addition to activation code + email. Keep OFF until email delivery is fully live.',
+            ],
             // Attendance policy engine (config/attendance_policy.php).
             'attendance.min_base_shift_percent' => [
                 'type' => 'int', 'config' => 'attendance_policy.min_base_shift_percent', 'default' => 100,
@@ -509,6 +517,11 @@ class PolicySettings
     public function authMfaEnforce(): bool
     {
         return (bool) $this->get('auth.mfa_enforce');
+    }
+
+    public function authActivationOtpRequired(): bool
+    {
+        return (bool) $this->get('auth.activation_otp_required');
     }
 
     public function attendanceMinBaseShiftPercent(): int

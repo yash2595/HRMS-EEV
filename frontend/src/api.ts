@@ -335,6 +335,10 @@ export async function activateInvitation(token: string, password: string, passwo
   });
 }
 
+export async function invitationActivationConfig(): Promise<{ otp_required: boolean }> {
+  return api('/api/v1/invitations/activation-config');
+}
+
 export async function requestFirstLoginOtp(token: string): Promise<{ message: string; expires_in_seconds: number; expires_at_utc: string }> {
   await csrfCookie();
   return api('/api/v1/invitations/otp/request', {
