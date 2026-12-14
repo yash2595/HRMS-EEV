@@ -632,8 +632,8 @@ function DataPanel({ panel, data, error, errorStatus, pending, retry, role }: { 
             </header>
             {detailFields.length > 0 && (
               <dl className="data-card-grid">
-                {detailFields.map(([key, value]) => (
-                  <div className="data-card-kv" key={key}>
+                {detailFields.map(([key, value], fieldIndex) => (
+                  <div className="data-card-kv" key={`${key}:${fieldIndex}`}>
                     <dt>{key}</dt>
                     <dd>{value}</dd>
                   </div>

@@ -121,9 +121,15 @@ class WorkTaskService
     }
 
     /**
-     * @return list<array<string, mixed>>
+     * Paginated like the other list endpoints (per_page/page + meta);
+     * `data` keeps its exact previous shape (a plain list of task rows)
+     * so existing frontend parsing is unaffected. Default page size is
+     * 100 (the frontend has no pager yet); meta.total tells it when
+     * more pages exist.
+     *
+     * @return array{data: list<array<string, mixed>>, meta: array{current_page: int, per_page: int, total: int}}
      */
-    public function list(User $actor, string $scope): array
+    public function list(User $actor, string $scope, int $perPage = 100, int $page = 1): array
     {
         $employeeId = $this->actorEmployeeId($actor);
         $query = WorkTask::query()->orderBy('due_date')->orderBy('id');
@@ -135,17 +141,25 @@ class WorkTaskService
         } elseif ($scope === 'team') {
             $subtree = $this->hierarchy->subtreeEmployeeIds($employeeId);
             if ($subtree === []) {
-                return [];
+                return ['data' => [], 'meta' => ['current_page' => 1, 'per_page' => $perPage, 'total' => 0]];
             }
             $query->whereIn('assignee_employee_id', $subtree);
         } else {
             throw new HttpException(422, 'scope must be mine, assigned_by_me or team.');
         }
 
-        $tasks = $query->get();
+        $paginator = $query->paginate($perPage, ['*'], 'page', $page);
+        $tasks = collect($paginator->items());
         $this->lazyDueReminders($tasks->all());
 
-        return $tasks->map(fn (WorkTask $task): array => $this->present($task, $employeeId))->all();
+        return [
+            'data' => $this->presentMany($tasks->all()),
+            'meta' => [
+                'current_page' => $paginator->currentPage(),
+                'per_page' => $paginator->perPage(),
+                'total' => $paginator->total(),
+            ],
+        ];
     }
 
     /** @return array<string, mixed> */
@@ -156,8 +170,7 @@ class WorkTaskService
         $this->lazyDueReminders([$task]);
 
         $presented = $this->present($task, $employeeId);
-        $presented['comments'] = $task->comments()->orderBy('id')->get()
-            ->map(fn (WorkTaskComment $comment): array => $this->presentComment($comment))->all();
+        $presented['comments'] = $this->presentComments($task->comments()->orderBy('id')->get()->all());
         $presented['extension_requests'] = $this->extensionHistory(
             DeadlineExtensionRequest::SUBJECT_WORK_TASK, (int) $task->getKey());
 
@@ -421,19 +434,20 @@ class WorkTaskService
                         ->where('decider_employee_id', $employeeId)
                         ->where('status', DeadlineExtensionRequest::STATUS_PENDING_DECISION));
             })
-            ->orderBy('id')->get();
+            ->orderBy('id')->limit(200)->get();
 
+        $titles = $this->extensions->subjectTitles($extensions->all());
         foreach ($extensions as $extension) {
             if ($extension->status === DeadlineExtensionRequest::STATUS_PENDING_TL_FORWARD) {
                 $this->notifyEmployee($employeeId, 'work_task.extension.tl_forward_reminder', $extension,
                     'Extension request waiting for your recommendation',
-                    'An extension for "'.$this->extensions->subjectTitle($extension)
+                    'An extension for "'.$titles[(int) $extension->getKey()]
                         .'" is waiting for you to forward it with your recommendation.',
                     'work_task.extension.tl_forward_reminder:'.$extension->getKey().':'.$this->today());
             }
         }
 
-        return $extensions->map(fn (DeadlineExtensionRequest $extension): array => $this->presentExtension($extension))->all();
+        return $this->presentExtensions($extensions->all());
     }
 
     /**
@@ -451,9 +465,9 @@ class WorkTaskService
             ->where('status', '!=', 'declined')
             ->whereDate('created_at', '<=', $date)
             ->where('due_date', '>=', $date)
-            ->orderBy('due_date')->orderBy('id')->get();
+            ->orderBy('due_date')->orderBy('id')->limit(200)->get();
 
-        return $tasks->map(fn (WorkTask $task): array => $this->present($task, $employeeId))->all();
+        return $this->presentMany($tasks->all());
     }
 
     // ------------------------------------------------------------------
@@ -652,36 +666,111 @@ class WorkTaskService
     // Lazy due reminders / overdue flags
     // ------------------------------------------------------------------
 
-    /** @param list<WorkTask> $tasks */
+    /**
+     * Batched: TL ids and recipient user ids resolve in a constant
+     * number of queries, and reminders already sent today are detected
+     * with one notifications lookup so repeat list loads do not pay a
+     * publish (several queries) per task/recipient just to be deduped
+     * by the occurrence key.
+     *
+     * @param  list<WorkTask>  $tasks
+     */
     private function lazyDueReminders(array $tasks): void
     {
         $today = $this->today();
         $tomorrow = CarbonImmutable::parse($today)->addDay()->toDateString();
+
+        $overdue = [];
+        $dueSoon = [];
         foreach ($tasks as $task) {
             if (in_array($task->status, ['done', 'declined'], true)) {
                 continue;
             }
             $due = $task->due_date->toDateString();
             if ($due < $today) {
-                // Overdue flag to assigner, assignee and assignee's TL.
-                $recipients = [(int) $task->assignee_employee_id, (int) $task->assigner_employee_id];
-                $tlId = $this->hierarchy->teamLeadEmployeeId((int) $task->assignee_employee_id);
-                if ($tlId !== null) {
-                    $recipients[] = $tlId;
-                }
-                foreach (array_unique($recipients) as $recipientId) {
-                    $this->notifyEmployee($recipientId, 'work_task.overdue', $task,
-                        'Task overdue',
-                        '"'.$task->title.'" was due '.$due.' and is still '.$task->status.'.',
-                        'work_task.overdue:'.$task->getKey().':'.$today);
-                }
+                $overdue[] = $task;
             } elseif ($due === $today || $due === $tomorrow) {
-                $this->notifyEmployee((int) $task->assignee_employee_id, 'work_task.due_reminder', $task,
-                    $due === $today ? 'Task due today' : 'Task due tomorrow',
-                    '"'.$task->title.'" is due '.$due.'.',
-                    'work_task.due_reminder:'.$task->getKey().':'.$today);
+                $dueSoon[] = $task;
             }
         }
+        if ($overdue === [] && $dueSoon === []) {
+            return;
+        }
+
+        $tlByAssignee = $this->hierarchy->teamLeadEmployeeIdsForMany(
+            array_map(static fn (WorkTask $task): int => (int) $task->assignee_employee_id, $overdue));
+
+        /** @var list<array{employee_id: int, event: string, task: WorkTask, title: string, body: string}> $intents */
+        $intents = [];
+        foreach ($overdue as $task) {
+            $due = $task->due_date->toDateString();
+            $recipients = [(int) $task->assignee_employee_id, (int) $task->assigner_employee_id];
+            $tlId = $tlByAssignee[(int) $task->assignee_employee_id] ?? null;
+            if ($tlId !== null) {
+                $recipients[] = $tlId;
+            }
+            foreach (array_unique($recipients) as $recipientId) {
+                $intents[] = ['employee_id' => $recipientId, 'event' => 'work_task.overdue', 'task' => $task,
+                    'title' => 'Task overdue',
+                    'body' => '"'.$task->title.'" was due '.$due.' and is still '.$task->status.'.'];
+            }
+        }
+        foreach ($dueSoon as $task) {
+            $due = $task->due_date->toDateString();
+            $intents[] = ['employee_id' => (int) $task->assignee_employee_id, 'event' => 'work_task.due_reminder',
+                'task' => $task, 'title' => $due === $today ? 'Task due today' : 'Task due tomorrow',
+                'body' => '"'.$task->title.'" is due '.$due.'.'];
+        }
+
+        $userIds = $this->hierarchy->userIdsForEmployees(
+            array_map(static fn (array $intent): int => $intent['employee_id'], $intents));
+        $alreadySent = $this->remindersAlreadySentToday($intents, $userIds, $today);
+
+        foreach ($intents as $intent) {
+            $userId = $userIds[$intent['employee_id']] ?? null;
+            if ($userId === null) {
+                continue;
+            }
+            $key = $intent['event'].'|'.(int) $intent['task']->getKey().'|'.$userId;
+            if (isset($alreadySent[$key])) {
+                continue;
+            }
+            $this->notifications->publish($userId, $intent['event'], 'work_tasks',
+                'work_task', (int) $intent['task']->getKey(), $intent['title'], $intent['body'],
+                $intent['event'].':'.$intent['task']->getKey().':'.$today);
+        }
+    }
+
+    /**
+     * @param  list<array{employee_id: int, event: string, task: WorkTask, title: string, body: string}>  $intents
+     * @param  array<int, ?int>  $userIds
+     * @return array<string, true> "event|taskId|userId" already notified today
+     */
+    private function remindersAlreadySentToday(array $intents, array $userIds, string $today): array
+    {
+        $taskIds = array_values(array_unique(array_map(
+            static fn (array $intent): int => (int) $intent['task']->getKey(), $intents)));
+        $recipientUserIds = array_values(array_unique(array_filter($userIds)));
+        if ($taskIds === [] || $recipientUserIds === []
+            || ! \Illuminate\Support\Facades\Schema::hasTable('notifications')) {
+            return [];
+        }
+        $dayStartUtc = CarbonImmutable::parse($today, (string) config('app.business_timezone', 'Asia/Kolkata'))
+            ->startOfDay()->utc()->format('Y-m-d H:i:s');
+        $rows = DB::table('notifications')
+            ->where('reference_type', 'work_task')->whereIn('reference_id', $taskIds)
+            ->whereIn('notifiable_id', $recipientUserIds)
+            ->where('channel', 'in_app')->where('created_at', '>=', $dayStartUtc)
+            ->get(['reference_id', 'notifiable_id', 'data']);
+        $sent = [];
+        foreach ($rows as $row) {
+            $event = json_decode((string) $row->data, true)['event_key'] ?? null;
+            if (is_string($event)) {
+                $sent[$event.'|'.(int) $row->reference_id.'|'.(int) $row->notifiable_id] = true;
+            }
+        }
+
+        return $sent;
     }
 
     // ------------------------------------------------------------------
@@ -691,20 +780,50 @@ class WorkTaskService
     /** @return array<string, mixed> */
     public function present(WorkTask $task, ?int $viewerEmployeeId = null): array
     {
-        $today = $this->today();
-        $extensionStatus = DeadlineExtensionRequest::query()
-            ->where('subject_type', DeadlineExtensionRequest::SUBJECT_WORK_TASK)
-            ->where('subject_id', $task->getKey())
-            ->orderByDesc('id')->value('status');
+        return $this->presentMany([$task])[0];
+    }
 
+    /**
+     * Batched presentation: employee names and latest extension
+     * statuses each resolve in ONE query for the whole page (was 3
+     * queries per task).
+     *
+     * @param  list<WorkTask>  $tasks
+     * @return list<array<string, mixed>>
+     */
+    public function presentMany(array $tasks): array
+    {
+        if ($tasks === []) {
+            return [];
+        }
+        $employeeIds = [];
+        foreach ($tasks as $task) {
+            $employeeIds[] = (int) $task->assigner_employee_id;
+            $employeeIds[] = (int) $task->assignee_employee_id;
+        }
+        $names = $this->employeeNames($employeeIds);
+        $extensionStatuses = $this->latestExtensionStatuses(
+            array_map(static fn (WorkTask $task): int => (int) $task->getKey(), $tasks));
+        $today = $this->today();
+
+        return array_map(fn (WorkTask $task): array => $this->presentWith(
+            $task, $names, $extensionStatuses[(int) $task->getKey()] ?? null, $today), $tasks);
+    }
+
+    /**
+     * @param  array<int, ?string>  $names
+     * @return array<string, mixed>
+     */
+    private function presentWith(WorkTask $task, array $names, ?string $extensionStatus, string $today): array
+    {
         return [
             'id' => (int) $task->getKey(),
             'title' => $task->title,
             'description' => $task->description,
             'assigner_employee_id' => (int) $task->assigner_employee_id,
-            'assigner_name' => $this->employeeName((int) $task->assigner_employee_id),
+            'assigner_name' => $names[(int) $task->assigner_employee_id] ?? null,
             'assignee_employee_id' => (int) $task->assignee_employee_id,
-            'assignee_name' => $this->employeeName((int) $task->assignee_employee_id),
+            'assignee_name' => $names[(int) $task->assignee_employee_id] ?? null,
             'project_id' => $task->project_id !== null ? (int) $task->project_id : null,
             'due_date' => $task->due_date->toDateString(),
             'original_due_date' => $task->original_due_date->toDateString(),
@@ -724,34 +843,80 @@ class WorkTaskService
     /** @return array<string, mixed> */
     public function presentComment(WorkTaskComment $comment): array
     {
-        return [
+        return $this->presentComments([$comment])[0];
+    }
+
+    /**
+     * @param  list<WorkTaskComment>  $comments
+     * @return list<array<string, mixed>>
+     */
+    public function presentComments(array $comments): array
+    {
+        $names = $this->employeeNames(array_map(
+            static fn (WorkTaskComment $comment): int => (int) $comment->author_employee_id, $comments));
+
+        return array_map(static fn (WorkTaskComment $comment): array => [
             'id' => (int) $comment->getKey(),
             'work_task_id' => (int) $comment->work_task_id,
             'author_employee_id' => (int) $comment->author_employee_id,
-            'author_name' => $this->employeeName((int) $comment->author_employee_id),
+            'author_name' => $names[(int) $comment->author_employee_id] ?? null,
             'body' => $comment->body,
             'created_at' => $comment->created_at?->toIso8601String(),
-        ];
+        ], $comments);
     }
 
     /** @return array<string, mixed> */
     public function presentExtension(DeadlineExtensionRequest $extension): array
     {
+        return $this->presentExtensions([$extension])[0];
+    }
+
+    /**
+     * Batched: names in one query, subject titles one query per type.
+     *
+     * @param  list<DeadlineExtensionRequest>  $extensions
+     * @return list<array<string, mixed>>
+     */
+    public function presentExtensions(array $extensions): array
+    {
+        if ($extensions === []) {
+            return [];
+        }
+        $employeeIds = [];
+        foreach ($extensions as $extension) {
+            $employeeIds[] = (int) $extension->requested_by_employee_id;
+            $employeeIds[] = (int) $extension->decider_employee_id;
+            if ($extension->forwarding_tl_employee_id !== null) {
+                $employeeIds[] = (int) $extension->forwarding_tl_employee_id;
+            }
+        }
+        $names = $this->employeeNames($employeeIds);
+        $titles = $this->extensions->subjectTitles($extensions);
         $today = $this->today();
 
+        return array_map(fn (DeadlineExtensionRequest $extension): array => $this->presentExtensionWith(
+            $extension, $names, $titles[(int) $extension->getKey()] ?? 'task', $today), $extensions);
+    }
+
+    /**
+     * @param  array<int, ?string>  $names
+     * @return array<string, mixed>
+     */
+    private function presentExtensionWith(DeadlineExtensionRequest $extension, array $names, string $subjectTitle, string $today): array
+    {
         return [
             'id' => (int) $extension->getKey(),
             'subject_type' => $extension->subject_type,
             'subject_id' => (int) $extension->subject_id,
-            'subject_title' => $this->extensions->subjectTitle($extension),
+            'subject_title' => $subjectTitle,
             'requested_by_employee_id' => (int) $extension->requested_by_employee_id,
-            'requested_by_name' => $this->employeeName((int) $extension->requested_by_employee_id),
+            'requested_by_name' => $names[(int) $extension->requested_by_employee_id] ?? null,
             'decider_employee_id' => (int) $extension->decider_employee_id,
-            'decider_name' => $this->employeeName((int) $extension->decider_employee_id),
+            'decider_name' => $names[(int) $extension->decider_employee_id] ?? null,
             'forwarding_tl_employee_id' => $extension->forwarding_tl_employee_id !== null
                 ? (int) $extension->forwarding_tl_employee_id : null,
             'forwarding_tl_name' => $extension->forwarding_tl_employee_id !== null
-                ? $this->employeeName((int) $extension->forwarding_tl_employee_id) : null,
+                ? ($names[(int) $extension->forwarding_tl_employee_id] ?? null) : null,
             'status' => $extension->status,
             'original_due_date' => $extension->original_due_date->toDateString(),
             'proposed_due_date' => $extension->proposed_due_date->toDateString(),
@@ -773,11 +938,9 @@ class WorkTaskService
     /** @return list<array<string, mixed>> */
     public function extensionHistory(string $subjectType, int $subjectId): array
     {
-        return DeadlineExtensionRequest::query()
+        return $this->presentExtensions(DeadlineExtensionRequest::query()
             ->where('subject_type', $subjectType)->where('subject_id', $subjectId)
-            ->orderBy('id')->get()
-            ->map(fn (DeadlineExtensionRequest $extension): array => $this->presentExtension($extension))
-            ->all();
+            ->orderBy('id')->get()->all());
     }
 
     // ------------------------------------------------------------------
@@ -802,12 +965,53 @@ class WorkTaskService
 
     public function employeeName(int $employeeId): ?string
     {
-        $name = DB::table('employees')
-            ->leftJoin('users', 'users.id', '=', 'employees.user_id')
-            ->where('employees.id', $employeeId)
-            ->value('users.name');
+        return $this->employeeNames([$employeeId])[$employeeId] ?? null;
+    }
 
-        return is_string($name) ? $name : null;
+    /**
+     * @param  list<int>  $employeeIds
+     * @return array<int, ?string> employee id => user name
+     */
+    public function employeeNames(array $employeeIds): array
+    {
+        $employeeIds = array_values(array_unique(array_map('intval', $employeeIds)));
+        $result = array_fill_keys($employeeIds, null);
+        if ($employeeIds === []) {
+            return $result;
+        }
+        $rows = DB::table('employees')
+            ->leftJoin('users', 'users.id', '=', 'employees.user_id')
+            ->whereIn('employees.id', $employeeIds)
+            ->get(['employees.id as employee_id', 'users.name as name']);
+        foreach ($rows as $row) {
+            $result[(int) $row->employee_id] = is_string($row->name) ? $row->name : null;
+        }
+
+        return $result;
+    }
+
+    /**
+     * Latest extension status per work task, one query (rows ordered
+     * by id ascending so the last write per task wins).
+     *
+     * @param  list<int>  $taskIds
+     * @return array<int, string> task id => status
+     */
+    private function latestExtensionStatuses(array $taskIds): array
+    {
+        if ($taskIds === []) {
+            return [];
+        }
+        $rows = DeadlineExtensionRequest::query()
+            ->where('subject_type', DeadlineExtensionRequest::SUBJECT_WORK_TASK)
+            ->whereIn('subject_id', array_values(array_unique($taskIds)))
+            ->orderBy('id')->get(['subject_id', 'status']);
+        $result = [];
+        foreach ($rows as $row) {
+            $result[(int) $row->subject_id] = (string) $row->status;
+        }
+
+        return $result;
     }
 
     private function notifyEmployee(int $employeeId, string $eventKey, object $reference, string $title, string $body, ?string $occurrenceKey = null): void

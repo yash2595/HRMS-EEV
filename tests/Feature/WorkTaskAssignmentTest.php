@@ -196,6 +196,129 @@ class WorkTaskAssignmentTest extends TestCase
         $this->assertSame('rejected', $detail['extension_status']);
     }
 
+    public function test_self_assigned_task_extension_cannot_be_requested_or_self_approved(): void
+    {
+        // empA assigns a task to themselves: decider would be themselves,
+        // so the extension request itself is refused (422) — edit the
+        // due date directly instead.
+        $this->authenticateAs('empA');
+        $task = $this->postJson('/api/v1/work-tasks', [
+            'title' => 'My own task',
+            'assignee_employee_id' => $this->employeeId('empA'),
+            'due_date' => $this->date(2),
+            'priority' => 'medium',
+        ])->assertCreated()->json('data');
+
+        $this->postJson('/api/v1/work-tasks/'.$task['id'].'/extension-requests', [
+            'reason' => 'Need more time', 'progress_percent' => 50,
+            'proposed_due_date' => $this->date(6),
+        ])->assertUnprocessable();
+        $this->assertSame(0, DB::table('deadline_extension_requests')->count());
+
+        // Defence in depth: a legacy self-requested row (created before
+        // the guard) still cannot be decided by its own requester.
+        $legacyId = (int) DB::table('deadline_extension_requests')->insertGetId([
+            'subject_type' => 'work_task', 'subject_id' => $task['id'],
+            'requested_by_employee_id' => $this->employeeId('empA'),
+            'decider_employee_id' => $this->employeeId('empA'),
+            'forwarding_tl_employee_id' => null, 'status' => 'pending_decision',
+            'original_due_date' => $this->date(2), 'proposed_due_date' => $this->date(6),
+            'progress_percent' => 50, 'reason' => 'Legacy self request',
+            'created_at' => now('UTC'), 'updated_at' => now('UTC'),
+        ]);
+        $this->postJson('/api/v1/work-tasks/extension-requests/'.$legacyId.'/approve', [
+            'reason' => 'OK',
+        ])->assertForbidden();
+        $this->assertSame('pending_decision',
+            DB::table('deadline_extension_requests')->where('id', $legacyId)->value('status'));
+        $this->assertSame($this->date(2),
+            substr((string) DB::table('work_tasks')->where('id', $task['id'])->value('due_date'), 0, 10));
+    }
+
+    public function test_task_list_query_count_stays_bounded_at_volume(): void
+    {
+        // 50 tasks (mixed assigners) + extension history on half of them.
+        // Before batching, present() cost 3 queries/task (2x name +
+        // extension status) => 150+ queries for this page.
+        $rows = [];
+        for ($i = 1; $i <= 50; $i++) {
+            $rows[] = [
+                'title' => 'Bulk task '.$i, 'description' => null,
+                'assigner_employee_id' => $this->employeeId($i % 2 === 0 ? 'tlA' : 'empB'),
+                'assignee_employee_id' => $this->employeeId('empA'), 'project_id' => null,
+                'due_date' => $this->date(10), 'original_due_date' => $this->date(10),
+                'priority' => 'medium', 'status' => 'in_progress', 'progress_percent' => 10,
+                'can_decline' => 0, 'created_at' => now('UTC'), 'updated_at' => now('UTC'),
+            ];
+        }
+        DB::table('work_tasks')->insert($rows);
+        $taskIds = DB::table('work_tasks')->orderBy('id')->pluck('id')->all();
+        foreach (array_slice($taskIds, 0, 25) as $taskId) {
+            DB::table('deadline_extension_requests')->insert([
+                'subject_type' => 'work_task', 'subject_id' => $taskId,
+                'requested_by_employee_id' => $this->employeeId('empA'),
+                'decider_employee_id' => $this->employeeId('tlA'),
+                'status' => 'approved', 'original_due_date' => $this->date(8),
+                'proposed_due_date' => $this->date(10), 'progress_percent' => 50,
+                'reason' => 'Bulk', 'created_at' => now('UTC'), 'updated_at' => now('UTC'),
+            ]);
+        }
+
+        $service = app(\App\Services\WorkTasks\WorkTaskService::class);
+        $actor = $this->people['empA']['user']->fresh();
+        [$result, $queries] = $this->countQueries(fn () => $service->list($actor, 'mine'));
+        $this->assertCount(50, $result['data']);
+        $this->assertSame(50, $result['meta']['total']);
+        $this->assertSame('approved', $result['data'][0]['extension_status']);
+        $this->assertNotNull($result['data'][0]['assigner_name']);
+        // actor lookup + paginate count/select + names + statuses.
+        $this->assertLessThanOrEqual(8, $queries, "work-task list issued $queries queries for 50 tasks");
+
+        // Pagination caps the page while meta keeps the true total.
+        $page = $service->list($actor, 'mine', 10, 2);
+        $this->assertCount(10, $page['data']);
+        $this->assertSame(['current_page' => 2, 'per_page' => 10, 'total' => 50], $page['meta']);
+    }
+
+    public function test_overdue_reminders_do_not_republish_on_repeat_list_loads(): void
+    {
+        $rows = [];
+        for ($i = 1; $i <= 20; $i++) {
+            $rows[] = [
+                'title' => 'Overdue bulk '.$i, 'description' => null,
+                'assigner_employee_id' => $this->employeeId('tlA'),
+                'assignee_employee_id' => $this->employeeId('empA'), 'project_id' => null,
+                'due_date' => $this->date(-1), 'original_due_date' => $this->date(-1),
+                'priority' => 'medium', 'status' => 'in_progress', 'progress_percent' => 10,
+                'can_decline' => 0, 'created_at' => now('UTC'), 'updated_at' => now('UTC'),
+            ];
+        }
+        DB::table('work_tasks')->insert($rows);
+
+        $service = app(\App\Services\WorkTasks\WorkTaskService::class);
+        $actor = $this->people['empA']['user']->fresh();
+        $service->list($actor, 'mine'); // first load sends the reminders
+        $this->assertSame(20, $this->notificationCount('empA', 'work_task.overdue'));
+
+        // Repeat load: already-sent check is one query; no per-task
+        // publish attempts (each publish is several queries).
+        [, $queries] = $this->countQueries(fn () => $service->list($actor, 'mine'));
+        $this->assertSame(20, $this->notificationCount('empA', 'work_task.overdue'));
+        $this->assertLessThanOrEqual(12, $queries, "repeat overdue list issued $queries queries for 20 tasks");
+    }
+
+    /** @return array{0: mixed, 1: int} */
+    private function countQueries(callable $fn): array
+    {
+        $count = 0;
+        DB::listen(static function () use (&$count): void {
+            $count++;
+        });
+        $result = $fn();
+
+        return [$result, $count];
+    }
+
     // ------------------------------------------------------------------
     // Director routing
     // ------------------------------------------------------------------

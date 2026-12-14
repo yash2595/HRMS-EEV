@@ -233,6 +233,34 @@ class OvertimeCapsTest extends TestCase
         self::assertSame('submitted', $this->submit($dayId, $secondId, 180)->status);
     }
 
+    public function test_requester_cannot_approve_or_reject_their_own_overtime(): void
+    {
+        [$dayId, $sessionId] = $this->overtimeSession('2026-12-14', 120);
+        $request = $this->submit($dayId, $sessionId, 120);
+
+        // Even with a reviewer permission granted, the requester themself
+        // is refused (self-approval guard fires before reviewer scope).
+        Permission::findOrCreate('overtime.requests.review.all', 'web');
+        Role::findByName('Employee', 'web')->givePermissionTo('overtime.requests.review.all');
+        app(PermissionRegistrar::class)->forgetCachedPermissions();
+
+        foreach (['approved', 'rejected'] as $decision) {
+            try {
+                app(OvertimeRequestService::class)->decide(
+                    $this->act('emp'), (int) $request->getKey(), $decision,
+                    $decision === 'approved' ? 120 : null,
+                    $decision === 'rejected' ? 'Self rejection attempt' : null);
+                self::fail('Expected self-'.$decision.' to be refused with 403.');
+            } catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
+                self::assertSame(403, $e->getStatusCode());
+            }
+        }
+        self::assertSame('submitted',
+            DB::table('overtime_requests')->where('id', $request->getKey())->value('status'));
+        self::assertSame('pending', DB::table('approval_records')
+            ->where('request_type', 'overtime_request')->where('request_id', $request->getKey())->value('decision'));
+    }
+
     // ------------------------------------------------------------------
     // Fixtures / helpers
     // ------------------------------------------------------------------

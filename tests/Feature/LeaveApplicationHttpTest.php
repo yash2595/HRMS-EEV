@@ -133,6 +133,40 @@ class LeaveApplicationHttpTest extends TestCase
         self::assertSame(1, DB::table('audit_logs')->where('action', 'leave.cancellation.requested')->count());
     }
 
+    public function test_reviewer_cannot_approve_or_reject_their_own_leave(): void
+    {
+        // HR holds review.all AND applies for their own leave: deciding
+        // it themself must be refused (self-approval guard), leaving the
+        // application and its approval record pending.
+        [$hr, $employeeId] = $this->makeUser('HR', [
+            'leave.applications.apply', 'leave.applications.view.own',
+            'leave.applications.cancel.own', 'leave.applications.review.all',
+        ], 'leave-hr-self@example.test', 'EEV-LV-HRSELF');
+        // A second reviewer exists so the application can be assigned;
+        // the applicant still may not decide it themself.
+        $this->makeHrReviewer();
+        $this->seedBalance($employeeId, '5.000');
+        $this->authenticate($hr, 'HR');
+
+        $applicationId = (int) $this->postJson('/api/v1/leave/applications', [
+            'leave_type_id' => $this->leaveTypeId,
+            'starts_on' => $this->monday->toDateString(),
+            'ends_on' => $this->monday->addDays(2)->toDateString(),
+            'reason' => 'Family function at home town',
+        ])->assertCreated()->assertJsonPath('data.status', 'pending')->json('data.id');
+
+        $this->postJson("/api/v1/leave/applications/{$applicationId}/approve", [])
+            ->assertForbidden();
+        $this->postJson("/api/v1/leave/applications/{$applicationId}/reject", [
+            'reason' => 'Self rejection attempt',
+        ])->assertForbidden();
+
+        self::assertSame('pending',
+            DB::table('leave_applications')->where('id', $applicationId)->value('status'));
+        self::assertSame('pending', DB::table('approval_records')
+            ->where('request_type', 'leave_application')->where('request_id', $applicationId)->value('decision'));
+    }
+
     private function seedLeavePolicy(): void
     {
         $this->leaveTypeId = (int) DB::table('leave_types')->insertGetId([
@@ -213,10 +247,10 @@ class LeaveApplicationHttpTest extends TestCase
         return [$user, $employeeId];
     }
 
-    private function authenticate(User $user): void
+    private function authenticate(User $user, string $roleName = 'Employee'): void
     {
         Auth::forgetGuards();
-        $this->selectWorkspaceForTest($user, 'Employee');
+        $this->selectWorkspaceForTest($user, $roleName);
         Sanctum::actingAs($user->fresh(), [], 'web');
     }
 

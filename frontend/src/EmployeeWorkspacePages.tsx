@@ -479,8 +479,8 @@ function DataCard({ path, value, filter }: { path: string; value: unknown; filte
         </header>
         {detailFields.length > 0 && (
           <dl className="data-card-grid">
-            {detailFields.map(([label, val]) => (
-              <div className="data-card-kv" key={label}>
+            {detailFields.map(([label, val], fieldIndex) => (
+              <div className="data-card-kv" key={`${label}:${fieldIndex}`}>
                 <dt>{label}</dt>
                 <dd>{val}</dd>
               </div>

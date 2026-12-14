@@ -67,8 +67,8 @@ function AssistantResultView({ payload }: { payload: Record<string, unknown> | n
     return <div className="ai-result" aria-live="polite">
       <h3>Extracted facts — review before use</h3>
       <dl className="dashboard-metrics">
-        {fields.map(([label, val]) => (
-          <div className="dashboard-metric" key={label}><dt>{label}</dt><dd>{val}</dd></div>
+        {fields.map(([label, val], fieldIndex) => (
+          <div className="dashboard-metric" key={`${label}:${fieldIndex}`}><dt>{label}</dt><dd>{val}</dd></div>
         ))}
       </dl>
     </div>;
@@ -105,8 +105,8 @@ function AssistantResultView({ payload }: { payload: Record<string, unknown> | n
       )}
       {Object.keys(metrics).length > 0 && (
         <dl className="dashboard-metrics">
-          {cleanRecordFields(metrics).map(([label, val]) => (
-            <div className="dashboard-metric" key={label}><dt>{label}</dt><dd>{val}</dd></div>
+          {cleanRecordFields(metrics).map(([label, val], fieldIndex) => (
+            <div className="dashboard-metric" key={`${label}:${fieldIndex}`}><dt>{label}</dt><dd>{val}</dd></div>
           ))}
         </dl>
       )}
@@ -117,8 +117,8 @@ function AssistantResultView({ payload }: { payload: Record<string, unknown> | n
     <h3>Suggestion — review before use</h3>
     {status && <p className="status">{formatEnumText(status)}</p>}
     <dl className="dashboard-metrics">
-      {cleanRecordFields(payload).map(([label, val]) => (
-        <div className="dashboard-metric" key={label}><dt>{label}</dt><dd>{val}</dd></div>
+      {cleanRecordFields(payload).map(([label, val], fieldIndex) => (
+        <div className="dashboard-metric" key={`${label}:${fieldIndex}`}><dt>{label}</dt><dd>{val}</dd></div>
       ))}
     </dl>
   </div>;

@@ -44,6 +44,13 @@ class DeadlineExtensionService
         string $currentDueDate,
         array $data,
     ): DeadlineExtensionRequest {
+        if ($requesterEmployeeId === $deciderEmployeeId) {
+            // Self-assigned work: nobody may request an extension from
+            // themselves and then approve it (self-approval hole). The
+            // owner edits the due date directly instead — same rule the
+            // project-extension path already applied.
+            throw new HttpException(422, 'You assigned this work to yourself; edit its due date directly instead of requesting an extension.');
+        }
         if ($data['proposed_due_date'] <= $currentDueDate) {
             throw new HttpException(422, 'Proposed due date must be after the current due date.');
         }
@@ -163,6 +170,12 @@ class DeadlineExtensionService
         if ((int) $extension->decider_employee_id !== $actorEmployeeId) {
             throw new HttpException(403, 'Only the assigner can decide this extension request.');
         }
+        if ((int) $extension->requested_by_employee_id === $actorEmployeeId) {
+            // Defence in depth for rows created before the request-side
+            // self-assignment guard: a requester never decides their own
+            // extension (mirrors overtime/leave self-approval guards).
+            throw new HttpException(403, 'You cannot decide your own extension request.');
+        }
 
         DB::transaction(function () use ($extension, $actorEmployeeId, $approve, $reason, $applyApprovedDate): void {
             if ($approve) {
@@ -210,6 +223,42 @@ class DeadlineExtensionService
         $title = DB::table($table)->where('id', $extension->subject_id)->value($column);
 
         return is_string($title) && $title !== '' ? $title : 'task';
+    }
+
+    /**
+     * Batch form of subjectTitle(): at most one query per subject type.
+     *
+     * @param  list<DeadlineExtensionRequest>  $extensions
+     * @return array<int, string> extension id => subject title
+     */
+    public function subjectTitles(array $extensions): array
+    {
+        $tables = [
+            DeadlineExtensionRequest::SUBJECT_WORK_TASK => ['work_tasks', 'title'],
+            DeadlineExtensionRequest::SUBJECT_PROJECT_TASK => ['project_tasks', 'title'],
+            DeadlineExtensionRequest::SUBJECT_PROJECT => ['projects', 'name'],
+        ];
+        $idsByType = [];
+        foreach ($extensions as $extension) {
+            if (isset($tables[$extension->subject_type])) {
+                $idsByType[$extension->subject_type][] = (int) $extension->subject_id;
+            }
+        }
+        $titlesByType = [];
+        foreach ($idsByType as $type => $subjectIds) {
+            [$table, $column] = $tables[$type];
+            $titlesByType[$type] = DB::table($table)
+                ->whereIn('id', array_values(array_unique($subjectIds)))
+                ->pluck($column, 'id')->all();
+        }
+
+        $result = [];
+        foreach ($extensions as $extension) {
+            $title = $titlesByType[$extension->subject_type][(int) $extension->subject_id] ?? null;
+            $result[(int) $extension->getKey()] = is_string($title) && $title !== '' ? $title : 'task';
+        }
+
+        return $result;
     }
 
     private function notifyEmployee(int $employeeId, string $eventKey, DeadlineExtensionRequest $extension, string $title, string $body): void

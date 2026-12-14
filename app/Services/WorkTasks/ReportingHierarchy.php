@@ -207,6 +207,83 @@ class ReportingHierarchy
         return $userId === null ? null : (int) $userId;
     }
 
+    /**
+     * Batch form of teamLeadEmployeeId(): same precedence (first team
+     * lead by team/assignment order, else latest primary manager), two
+     * queries total regardless of how many employees are asked about.
+     *
+     * @param  list<int>  $employeeIds
+     * @return array<int, ?int> employee id => TL employee id
+     */
+    public function teamLeadEmployeeIdsForMany(array $employeeIds): array
+    {
+        $employeeIds = array_values(array_unique(array_map('intval', $employeeIds)));
+        $result = array_fill_keys($employeeIds, null);
+        if ($employeeIds === []) {
+            return $result;
+        }
+        $at = CarbonImmutable::now('UTC');
+
+        if (Schema::hasTable('team_members') && Schema::hasTable('team_lead_assignments')) {
+            $leads = DB::table('team_members as members')
+                ->join('team_lead_assignments as leadership', 'leadership.team_id', '=', 'members.team_id')
+                ->whereIn('members.employee_id', $employeeIds)
+                ->where('members.status', 'active')
+                ->where('members.effective_from', '<=', $at)
+                ->where(fn ($q) => $q->whereNull('members.effective_to')->orWhere('members.effective_to', '>', $at))
+                ->where('leadership.status', 'active')
+                ->where('leadership.effective_from', '<=', $at)
+                ->where(fn ($q) => $q->whereNull('leadership.effective_to')->orWhere('leadership.effective_to', '>', $at))
+                ->whereColumn('leadership.employee_id', '!=', 'members.employee_id')
+                ->orderBy('members.employee_id')->orderBy('members.team_id')->orderBy('leadership.id')
+                ->get(['members.employee_id as member_employee_id', 'leadership.employee_id as lead_employee_id']);
+            foreach ($leads as $lead) {
+                $memberId = (int) $lead->member_employee_id;
+                if ($result[$memberId] === null) {
+                    $result[$memberId] = (int) $lead->lead_employee_id;
+                }
+            }
+        }
+
+        $missing = array_keys(array_filter($result, static fn (?int $id): bool => $id === null));
+        if ($missing !== [] && Schema::hasTable('reporting_relationships')) {
+            $managers = DB::table('reporting_relationships')
+                ->whereIn('employee_id', $missing)
+                ->where('relationship_type', 'primary')
+                ->where('status', 'active')
+                ->where('effective_from', '<=', $at)
+                ->where(fn ($q) => $q->whereNull('effective_to')->orWhere('effective_to', '>', $at))
+                ->orderBy('employee_id')->orderByDesc('effective_from')->orderByDesc('id')
+                ->get(['employee_id', 'reports_to_employee_id']);
+            foreach ($managers as $manager) {
+                $employeeId = (int) $manager->employee_id;
+                if ($result[$employeeId] === null) {
+                    $result[$employeeId] = (int) $manager->reports_to_employee_id;
+                }
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * @param  list<int>  $employeeIds
+     * @return array<int, ?int> employee id => user id
+     */
+    public function userIdsForEmployees(array $employeeIds): array
+    {
+        $employeeIds = array_values(array_unique(array_map('intval', $employeeIds)));
+        $result = array_fill_keys($employeeIds, null);
+        if ($employeeIds === []) {
+            return $result;
+        }
+        foreach (DB::table('employees')->whereIn('id', $employeeIds)->get(['id', 'user_id']) as $row) {
+            $result[(int) $row->id] = $row->user_id === null ? null : (int) $row->user_id;
+        }
+
+        return $result;
+    }
+
     /** @return list<string> role names across all assigned roles (not workspace-scoped) */
     public function roleNamesForEmployee(int $employeeId): array
     {

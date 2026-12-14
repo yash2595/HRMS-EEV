@@ -133,8 +133,11 @@ class TcrMonthlyService
             ->when($ownEmployeeId !== null, fn ($query) => $query->where('employee_id', '!=', $ownEmployeeId))
             ->orderBy('submitted_at_utc')->orderBy('id')->get();
 
+        $summaries = $this->employeeSummaries(
+            $rows->map(static fn (TcrMonthlySubmission $row): int => (int) $row->employee_id)->all());
+
         return ['data' => $rows->map(fn (TcrMonthlySubmission $row): array => array_merge(
-            $this->employeeSummary((int) $row->employee_id),
+            $summaries[(int) $row->employee_id],
             [
                 'submission_id' => (int) $row->getKey(),
                 'month' => $row->month,
@@ -1072,11 +1075,36 @@ class TcrMonthlyService
     /** @return array{employee_id: int, employee_name: ?string, employee_number: ?string} */
     private function employeeSummary(int $employeeId): array
     {
-        $row = DB::table('employees as e')->leftJoin('users as u', 'u.id', '=', 'e.user_id')
-            ->where('e.id', $employeeId)->first(['e.employee_number', 'u.name']);
+        return $this->employeeSummaries([$employeeId])[$employeeId];
+    }
 
-        return ['employee_id' => $employeeId,
-            'employee_name' => $row?->name,
-            'employee_number' => $row?->employee_number];
+    /**
+     * Batch form: one query for any number of employees (reviewList
+     * previously paid one query per submitted row).
+     *
+     * @param  list<int>  $employeeIds
+     * @return array<int, array{employee_id: int, employee_name: ?string, employee_number: ?string}>
+     */
+    private function employeeSummaries(array $employeeIds): array
+    {
+        $employeeIds = array_values(array_unique(array_map('intval', $employeeIds)));
+        $result = [];
+        foreach ($employeeIds as $employeeId) {
+            $result[$employeeId] = ['employee_id' => $employeeId,
+                'employee_name' => null, 'employee_number' => null];
+        }
+        if ($employeeIds === []) {
+            return $result;
+        }
+        $rows = DB::table('employees as e')->leftJoin('users as u', 'u.id', '=', 'e.user_id')
+            ->whereIn('e.id', $employeeIds)
+            ->get(['e.id as employee_id', 'e.employee_number', 'u.name']);
+        foreach ($rows as $row) {
+            $result[(int) $row->employee_id] = ['employee_id' => (int) $row->employee_id,
+                'employee_name' => $row->name,
+                'employee_number' => $row->employee_number];
+        }
+
+        return $result;
     }
 }

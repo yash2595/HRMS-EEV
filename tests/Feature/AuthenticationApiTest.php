@@ -334,8 +334,22 @@ class AuthenticationApiTest extends TestCase
             ->contains(fn (string $line): bool => str_contains($line, '60 minutes')));
     }
 
+    /**
+     * Location/WFH login rules only bite inside office hours; after
+     * 18:00 IST (or on Sunday) login is location-free by design, so
+     * tests asserting location enforcement must freeze a weekday
+     * inside 09:00-18:00 IST instead of depending on wall-clock time.
+     * Wed 2026-12-09 14:00 IST. TOTP uses real time() on both sides,
+     * so MFA assertions are unaffected.
+     */
+    private function freezeInsideOfficeHours(): void
+    {
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-09T08:30:00Z'));
+    }
+
     protected function tearDown(): void
     {
+        CarbonImmutable::setTestNow();
         if ($this->mysqlSessionIds !== []) {
             DB::connection('auth_session_test')
                 ->table('sessions')
@@ -493,6 +507,7 @@ class AuthenticationApiTest extends TestCase
 
     public function test_admin_role_revocation_invalidates_location_exempt_mfa_challenge(): void
     {
+        $this->freezeInsideOfficeHours();
         $this->seed(DatabaseSeeder::class);
         [$user, $password] = $this->createActiveEmployee('admin-revoked-during-mfa@example.test');
         $adminRole = Role::findByName('Admin', 'web');
@@ -1164,6 +1179,7 @@ class AuthenticationApiTest extends TestCase
 
     public function test_valid_location_login_records_audit_without_coordinates(): void
     {
+        $this->freezeInsideOfficeHours();
         [$user, $password] = $this->createActiveEmployee();
 
         $this->postJson('/login', ['email' => $user->email, 'password' => $password])->assertOk();
@@ -1177,6 +1193,7 @@ class AuthenticationApiTest extends TestCase
 
     public function test_login_enforces_assigned_office_boundary_and_rejects_replayed_location(): void
     {
+        $this->freezeInsideOfficeHours();
         [$user, $password] = $this->createActiveEmployee();
         $credentials = ['email' => $user->email, 'password' => $password];
         $reading = ['latitude' => 19.076, 'longitude' => 72.8777, 'accuracy_meters' => 20,
@@ -1400,6 +1417,7 @@ class AuthenticationApiTest extends TestCase
 
     public function test_missing_or_invalid_location_never_creates_a_session(): void
     {
+        $this->freezeInsideOfficeHours();
         config(['auth.location.max_accuracy_meters' => 100]);
         [$user, $password] = $this->createActiveEmployee();
         $credentials = ['email' => $user->email, 'password' => $password];
@@ -1448,6 +1466,7 @@ class AuthenticationApiTest extends TestCase
     #[DataProvider('nonExemptWfhCases')]
     public function test_non_effective_wfh_cannot_bypass_location(string $status, int $startMinutes, int $endMinutes, bool $revoked): void
     {
+        $this->freezeInsideOfficeHours();
         [$user, $password] = $this->createActiveEmployee();
         $now = CarbonImmutable::now('UTC');
         DB::table('employee_wfh_requests')->insert([
@@ -1554,6 +1573,7 @@ class AuthenticationApiTest extends TestCase
 
     public function test_location_and_wfh_checks_happen_before_mfa_and_are_revalidated_at_completion(): void
     {
+        $this->freezeInsideOfficeHours();
         [$user, $password] = $this->createActiveEmployee();
         $secret = $this->configureConfirmedMfa($user);
         $credentials = ['email' => $user->email, 'password' => $password];

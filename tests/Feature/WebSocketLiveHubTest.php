@@ -44,7 +44,7 @@ final class WebSocketLiveHubTest extends TestCase
     public function test_hub_pushes_welcome_and_active_presence_on_connect(): void
     {
         $emp = $this->makeEmployeeUser('Employee', ['attendance.history.view-own'], 'ws-hub1@example.test', 'EEV-WS-01');
-        $this->seedOpenDay((int) $emp['employee_id'], 'system_active');
+        $this->seedOpenDay($emp, 'system_active');
         $hub = $this->hub();
         $connection = new FakeLiveConnection('c1', $emp['user']);
 
@@ -65,7 +65,7 @@ final class WebSocketLiveHubTest extends TestCase
     public function test_idle_flip_is_pushed_on_tick_and_steady_state_sends_nothing(): void
     {
         $emp = $this->makeEmployeeUser('Employee', ['attendance.history.view-own'], 'ws-hub2@example.test', 'EEV-WS-02');
-        $this->seedOpenDay((int) $emp['employee_id'], 'system_active');
+        $this->seedOpenDay($emp, 'system_active');
         $hub = $this->hub();
         $connection = new FakeLiveConnection('c1', $emp['user']);
         $hub->add($connection);
@@ -94,7 +94,7 @@ final class WebSocketLiveHubTest extends TestCase
     public function test_steady_state_heartbeat_resends_after_sixty_seconds(): void
     {
         $emp = $this->makeEmployeeUser('Employee', ['attendance.history.view-own'], 'ws-hub2b@example.test', 'EEV-WS-02B');
-        $this->seedOpenDay((int) $emp['employee_id'], 'system_active');
+        $this->seedOpenDay($emp, 'system_active');
         $hub = $this->hub();
         $connection = new FakeLiveConnection('c1', $emp['user']);
         $hub->add($connection);
@@ -118,7 +118,7 @@ final class WebSocketLiveHubTest extends TestCase
     {
         $emp = $this->makeEmployeeUser('Employee', ['attendance.history.view-own'], 'ws-hub3@example.test', 'EEV-WS-03');
         $admin = $this->makeEmployeeUser('Admin', ['attendance.history.view.all', 'desktop.presence.view.all', 'system.configuration.manage'], 'ws-hub-admin@example.test', 'EEV-WS-04');
-        $this->seedOpenDay((int) $emp['employee_id'], 'system_idle');
+        $this->seedOpenDay($emp, 'system_idle');
 
         // Employee: subscribe to org is refused, no snapshot leaks.
         $this->authenticate($emp['user'], 'Employee');
@@ -151,7 +151,7 @@ final class WebSocketLiveHubTest extends TestCase
         $frozen = CarbonImmutable::parse('2026-12-12 12:00:00', 'UTC');
         CarbonImmutable::setTestNow($frozen);
         $emp = $this->makeEmployeeUser('Employee', ['attendance.history.view-own'], 'ws-hub4@example.test', 'EEV-WS-05');
-        $this->seedOpenDay((int) $emp['employee_id'], 'system_idle');
+        $this->seedOpenDay($emp, 'system_idle');
         $this->authenticate($emp['user'], 'Employee');
 
         // SSE payload (same endpoint the frontend uses).
@@ -198,7 +198,7 @@ final class WebSocketLiveHubTest extends TestCase
     public function test_malformed_client_messages_get_an_error_reply_and_stay_connected(): void
     {
         $emp = $this->makeEmployeeUser('Employee', ['attendance.history.view-own'], 'ws-hub6@example.test', 'EEV-WS-07');
-        $this->seedOpenDay((int) $emp['employee_id'], 'system_active');
+        $this->seedOpenDay($emp, 'system_active');
         $hub = $this->hub();
         $connection = new FakeLiveConnection('c1', $emp['user']);
         $hub->add($connection);
@@ -258,14 +258,46 @@ final class WebSocketLiveHubTest extends TestCase
         Auth::forgetGuards();
         $this->selectWorkspaceForTest($user, $roleName);
         Sanctum::actingAs($user->fresh(), [], 'web');
+
+        // The seeded portal session is THIS browser session: point its
+        // fingerprint at the test session id, as a real login would,
+        // so single-session enforcement recognises the request.
+        $session = app('session')->driver();
+        if (! $session->isStarted()) {
+            $session->start();
+        }
+        $employeeId = DB::table('employees')->where('user_id', $user->getKey())->value('id');
+        if ($employeeId !== null) {
+            DB::table('system_access_sessions')
+                ->where('employee_id', $employeeId)->where('status', 'active')
+                ->update([
+                    'session_fingerprint' => hash('sha256', $session->getId()),
+                    'web_session_id' => $session->getId(),
+                ]);
+        }
+        $this->withSession($session->all());
+        $this->withCookie((string) config('session.cookie'), $session->getId());
+        // Stateful API: the session middleware only runs for a stateful
+        // referer, exactly like the real portal browser sends.
+        $this->withHeaders(['Origin' => 'http://localhost', 'Referer' => 'http://localhost/']);
     }
 
     /**
      * Open session for TODAY (business date): check-in 2167s ago, still
      * clocked in; stored active 1800s + idle 361s, device heartbeat now.
+     *
+     * Presence-truth rule (LiveUpdatesService): the device must be
+     * credential-valid (access_token_id + unexpired credential) AND
+     * bound to a live portal session of the same user (confirmed
+     * binding in the database cache + active system_access_sessions
+     * row with a fresh pulse). Seed all of it, exactly as a real
+     * paired companion + open portal would leave it.
+     *
+     * @param  array{user: User, employee_id: int}  $emp
      */
-    private function seedOpenDay(int $employeeId, string $deviceState): void
+    private function seedOpenDay(array $emp, string $deviceState): void
     {
+        $employeeId = (int) $emp['employee_id'];
         $today = CarbonImmutable::now((string) config('app.business_timezone', 'Asia/Kolkata'))->toDateString();
         $now = CarbonImmutable::now('UTC');
         $checkIn = $now->subSeconds(2167);
@@ -289,13 +321,43 @@ final class WebSocketLiveHubTest extends TestCase
             $checkIn->format('Y-m-d H:i:s.u'), $checkIn->addSeconds(1800)->format('Y-m-d H:i:s.u'));
         $this->seedActivityInterval($employeeId, $sessionId, $dayId, $modeId, 'system_idle',
             $checkIn->addSeconds(1800)->format('Y-m-d H:i:s.u'), $checkIn->addSeconds(2161)->format('Y-m-d H:i:s.u'));
-        DB::table('desktop_devices')->insert([
-            'employee_id' => $employeeId, 'registered_by_user_id' => 1,
+        $deviceId = (int) DB::table('desktop_devices')->insertGetId([
+            'employee_id' => $employeeId, 'registered_by_user_id' => (int) $emp['user']->getKey(),
             'client_device_uuid' => (string) Str::uuid(), 'device_name' => 'WS hub test device',
             'platform' => 'linux', 'status' => 'active',
+            'access_token_id' => 9000 + $employeeId,
+            'credential_expires_at_utc' => $now->addDay()->format('Y-m-d H:i:s.u'),
             'last_heartbeat_at_utc' => $now->format('Y-m-d H:i:s.u'),
             'last_activity_state' => $deviceState,
         ]);
+
+        // Live portal session + confirmed device binding to it.
+        $accessSessionId = (int) DB::table('system_access_sessions')->insertGetId([
+            'user_id' => (int) $emp['user']->getKey(),
+            'employee_id' => $employeeId,
+            'session_fingerprint' => hash('sha256', 'ws-hub-portal-session-'.$employeeId),
+            'web_session_id' => 'ws-hub-portal-session-'.$employeeId,
+            'logged_in_at_utc' => $now->subMinutes(30)->format('Y-m-d H:i:s.u'),
+            'logged_out_at_utc' => null,
+            'status' => 'active',
+            'created_at' => $now->subMinutes(30)->format('Y-m-d H:i:s.u'),
+            'updated_at' => $now->format('Y-m-d H:i:s.u'),
+        ]);
+        $roleId = (int) DB::table('model_has_roles')
+            ->where('model_id', (int) $emp['user']->getKey())->value('role_id');
+        \Illuminate\Support\Facades\Cache::store('database')->put(
+            'desktop:session-handoff:active-session:'.$deviceId,
+            [
+                'system_access_session_id' => $accessSessionId,
+                'employee_id' => $employeeId,
+                'user_id' => (int) $emp['user']->getKey(),
+                'workspace_role_id' => $roleId,
+                'mfa_confirmed_at_utc' => null,
+                'mfa_secret_digest' => null,
+                'confirmed' => true,
+            ],
+            $now->addHours(12),
+        );
     }
 
     private function seedActivityInterval(int $employeeId, int $sessionId, int $dayId, int $modeId, string $state, string $start, string $end): void
@@ -496,11 +558,25 @@ final class WebSocketLiveHubTest extends TestCase
             $table->string('platform');
             $table->string('app_version', 32)->nullable();
             $table->string('status')->default('pending');
+            $table->unsignedBigInteger('access_token_id')->nullable();
+            $table->dateTime('credential_expires_at_utc', 6)->nullable();
             $table->dateTime('last_heartbeat_at_utc', 6)->nullable();
             $table->string('last_activity_state')->nullable();
             $table->string('last_work_state')->nullable();
             $table->dateTime('enrolled_at_utc', 6)->nullable();
             $table->timestamps();
+        });
+        // Device->portal-session binding lives in the database cache
+        // (DesktopSessionHandoffService::activeSystemAccessSessionId).
+        Schema::create('cache', function (Blueprint $table): void {
+            $table->string('key')->primary();
+            $table->mediumText('value');
+            $table->integer('expiration');
+        });
+        Schema::create('cache_locks', function (Blueprint $table): void {
+            $table->string('key')->primary();
+            $table->string('owner');
+            $table->bigInteger('expiration')->index();
         });
     }
 }

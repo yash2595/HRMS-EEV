@@ -38,9 +38,17 @@ class WorkTaskController extends Controller
     {
         $data = $request->validate([
             'scope' => ['sometimes', Rule::in(['mine', 'assigned_by_me', 'team'])],
+            'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
+            'page' => ['sometimes', 'integer', 'min:1'],
         ]);
 
-        return response()->json(['data' => $this->tasks->list($this->actor($request), $data['scope'] ?? 'mine')]);
+        // data keeps its previous shape (plain list); meta is additive.
+        return response()->json($this->tasks->list(
+            $this->actor($request),
+            $data['scope'] ?? 'mine',
+            (int) ($data['per_page'] ?? 100),
+            (int) ($data['page'] ?? 1),
+        ));
     }
 
     public function show(Request $request, string $task): JsonResponse
