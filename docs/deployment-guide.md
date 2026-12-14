@@ -13,14 +13,19 @@ Nothing here is a guess about the hosting.
 | Laravel API + Blade | `app/`, `routes/api.php`, `routes/web.php` | `POST /login`, `/api/v1/*`, `/iclock/*` (ADMS), `GET /activate-invitation` |
 | React SPA | `frontend/` (Vite build output copied to `public/`) | The 5 role portals (Admin, Manager, Team Leader, HR, Employee) |
 | Electron desktop | `desktop/` | Windows companion: idle detection, heartbeat, activity batches, auto-pair |
-| Database | Aiven MySQL 8, database `eev_workforce` (rehearsal) | 99 migrations, 154 tables (see `docs/diagrams/table-relationship-mapping.md`) |
+| Database | Aiven MySQL 8, database `eev_workforce` (rehearsal) | 111 migration files at HEAD — verify schema with `php artisan migrate:status`, not a hard-coded table count |
 | Mail | Hostinger SMTP (`smtp.hostinger.com:465`, SMTPS) or Hostinger Mail API | Invitations, password recovery, notifications |
 
-Production hosting is **Render** (see `Dockerfile`): one Apache service runs
-Laravel and serves the SPA from the same origin, so Fortify/Sanctum session
-cookies work without CORS workarounds.
+**Final production hosting is the Hostinger VPS** — see
+`HOSTINGER-DEPLOY-NOTES.md` (repo root) for the production runbook.
+Render (`https://hrms-eev.onrender.com`, service `hrms-eev`) is
+**temporary testing only**: one Apache service runs Laravel and serves the
+SPA from the same origin, so Fortify/Sanctum session cookies work without
+CORS workarounds. `render.yaml` is the declarative blueprint target; until
+it is applied/synced, the Render dashboard Environment tab is the source of
+truth for what is actually live.
 
-## 2. Production deploy (Render)
+## 2. Temporary testing deploy (Render)
 
 ### 2.1 Prerequisites
 
@@ -49,26 +54,32 @@ deploy fails loudly instead of serving a broken app:
 | `DB_CONNECTION` | `mysql` (SQLite is rejected in production) |
 | `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD` | Aiven MySQL. Rehearsal database is `eev_workforce`. **`defaultdb` holds LIVE data — never migrate or write there.** |
 | `MYSQL_ATTR_SSL_CA` | Absolute path to the Aiven CA certificate (Render secret file, e.g. `/etc/secrets/aiven-ca.pem`). Must be readable. |
-| `SESSION_DRIVER` | `database` or `file` |
-| `SESSION_EXPIRE_ON_CLOSE` | `true` on Render (session cookie expires on browser close; L4). Defaults to `true` when `APP_ENV=production`, so setting it is belt-and-braces. Never `true` on a plain-HTTP rehearsal run that needs the session to survive a browser close. |
+| `SESSION_DRIVER` | `database` (Yash decision 2026-12-14). `file` loses every login on redeploy/restart on ephemeral hosts — the entrypoint warns loudly if it is set in production. |
+| `SESSION_LIFETIME` | `480` (minutes idle; also the `config/session.php` default, blank = unset) |
+| `SESSION_EXPIRE_ON_CLOSE` | `false` — login survives browser close (same decision; also the code default in every environment). Opt-out: `true`. Blank = unset = `false`. |
 | `SESSION_SECURE_COOKIE` | `true` forces HTTPS-only session cookies in any env (production already forces it). Never `true` on plain HTTP — the browser would refuse to send the cookie. |
-| `CACHE_STORE` | `database` or `file` |
+| `CACHE_STORE` | `database` (same reasoning as sessions) |
 | `QUEUE_CONNECTION` | `database` |
-| `MAIL_MAILER` | Anything except `log` (production refuses `log` — it can expose message contents). Paid Render + Hostinger SMTP: `MAIL_MAILER=smtp`, `MAIL_HOST=smtp.hostinger.com`, `MAIL_PORT=465`, `MAIL_SCHEME=smtps` (see `.env.example` lines 77–79). Free Render: `MAIL_MAILER=hostinger` + `HOSTINGER_MAIL_API_TOKEN`. |
-| `INVITATION_URL` | **Real public HTTPS activation page**, e.g. `https://<deployed-frontend-domain>/activate-invitation`. The invitation gate rejects non-HTTPS and non-loopback HTTP URLs (see `app/Services/Employees/EmployeeInvitationDelivery.php`). |
+| `MAIL_MAILER` | Anything except `log` (production refuses `log` — it can expose message contents). Render free (SMTP 465/587 blocked): `MAIL_MAILER=hostinger` + `HOSTINGER_MAIL_API_TOKEN` (the `render.yaml` default; token created in Hostinger hPanel). Paid Render / Hostinger VPS: `MAIL_MAILER=smtp`, `MAIL_HOST=smtp.hostinger.com`, `MAIL_PORT=465`, `MAIL_SCHEME=smtps`. See `docs/render-hostinger-mail.md`. |
+| `INVITATION_URL` / `PASSWORD_RECOVERY_URL` | **Optional** — blank derives from `APP_URL` (`/activate-invitation`, `/reset-password`). Set only for a different trusted HTTPS origin; non-HTTPS/non-loopback HTTP URLs are rejected. |
+| `TRUSTED_PROXIES` | Never `*`. Loopback (`127.0.0.1,::1`) unless a real proxy topology needs its IPs/CIDRs listed. |
+| `VITE_EEV_DESKTOP_DOWNLOAD_URL` | Build-time only (Vite embeds the installer URL); changing it needs a rebuild/redeploy. |
 | `PORT` | Numeric; Render sets it. Apache listens on it. |
 
 See `.env.example` for the full variable list and defaults.
 
-### 2.3 Go-live services: queue worker, scheduler, persistent disk, backups (REQUIRED before go-live)
+### 2.3 Queue worker, scheduler, persistent disk, backups (REQUIRED wherever this runs for real)
 
 These four were the production blockers in the Dec 2026 readiness
 review (Worker D): the code is ready, but none of these processes
-exists on Render yet. The repo now ships a `render.yaml` blueprint
-(web + worker + cron + disk) so Yash can create all three Render
-services in one apply instead of three manual setups — but **applying
-it is a Yash-must-do dashboard step** (no agent has applied it), and
-backups still need the Aiven console. Every step below is also
+exists on the free Render testing service. The repo ships a
+`render.yaml` blueprint (web + worker + cron + disk, paid `starter`
+plans) so Yash can create all three Render services in one apply
+instead of three manual setups — but **applying it is a Yash-must-do
+dashboard step** (no agent has applied it), and backups still need
+the Aiven console. On the Hostinger VPS the equivalents are a
+systemd/supervisor queue worker + the scheduler crontab — see
+`HOSTINGER-DEPLOY-NOTES.md` §6–§7. Every step below is also
 checkable with `php artisan hrms:production-check` (see §5).
 
 #### 2.3.1 Background Worker — drains the database queue
@@ -79,7 +90,7 @@ the Aiven `jobs` table.
 
 - **Via blueprint:** apply `render.yaml` (Render Dashboard -> New ->
   Blueprint -> connect this repo). It creates service
-  `eev-workforce-queue` (same Docker image + env as the web service)
+  `hrms-eev-queue` (same Docker image + env as the web service)
   with start command:
   ```sh
   php artisan queue:work --sleep=3 --tries=3
@@ -100,7 +111,7 @@ Without it, the every-minute jobs in `routes/console.php` never fire:
 `notifications:dispatch`, `automation:run`, `notices:dispatch`
 (plus `leave:accrue` monthly, `notifications:evaluate` every 5 min).
 
-- **Via blueprint:** `render.yaml` creates `eev-workforce-scheduler`
+- **Via blueprint:** `render.yaml` creates `hrms-eev-scheduler`
   with schedule `* * * * *` and command:
   ```sh
   php artisan schedule:run
@@ -120,13 +131,17 @@ local disk. Render's filesystem is ephemeral: files are lost on every
 redeploy/restart without a disk.
 
 - **Via blueprint:** `render.yaml` attaches disk
-  `eev-workforce-storage` (10 GB) mounted at
+  `hrms-eev-storage` (10 GB) mounted at
   `/var/www/html/storage/app` to the web service. (The worker/cron do
   not need the disk — they never serve uploads.)
 - **Manual:** Render Dashboard -> web service -> Disks -> Add Disk ->
   mount path `/var/www/html/storage/app`, size 10 GB.
-- **Alternative:** move document storage to S3 (set
-  `FILESYSTEM_DISK=s3` + AWS keys) instead of a disk.
+- **No S3 shortcut:** setting `FILESYSTEM_DISK=s3` does **not** move
+  employee/policy documents — they use the `private` local disk
+  (`storage/app/employee-documents`, see `config/filesystems.php`).
+  A persistent disk (Render) or backed-up `storage/app` (Hostinger)
+  is required; moving documents to object storage would be a code +
+  config change that must be verified end to end first.
 - **Verify:** `php artisan hrms:production-check` — the
   `storage-persistence` check reads `/proc/mounts` and reports whether
   `storage/app` sits on a real mount or on the ephemeral overlay disk.
@@ -152,8 +167,9 @@ restore-tested.
   ```
 - **Restore (verify once):** restore into an **isolated** database
   first (never test a restore over the only production copy), then
-  count tables (expect 157) and log in once. See the script header
-  for the exact `mysql` restore command.
+  run `php artisan migrate:status` against it and log in once (table
+  counts change as migrations land — do not hard-code one). See the
+  script header for the exact `mysql` restore command.
 
 #### 2.3.5 Render plan + SMTP (paid plan required)
 
@@ -213,8 +229,7 @@ php artisan key:generate   # only if APP_KEY is empty
 
 # 3. Database — rehearsal DB ONLY. Never run this against defaultdb.
 php artisan migrate --force
-# migrate:fresh was proven on eev_workforce (99 migrations, 157 tables
-# including Laravel's own `migrations` table). Use it only when you intend
+# migrate:fresh was proven on eev_workforce. Use it only when you intend
 # to wipe the rehearsal database:
 # php artisan migrate:fresh --force
 
@@ -276,8 +291,8 @@ manual pairing step.
   reordered. Run with `--backfill` once right after the hash-chain
   migration to chain legacy rows.
 - Frontend: `cd frontend && npm run typecheck && npm run build && npm test`
-  (vitest; 127+ tests at merge time, plus Group 7 additions).
-- Desktop: `cd desktop && npm test` (Node test runner, 116 tests at merge time).
+  (vitest).
+- Desktop: `cd desktop && npm test` (Node test runner).
 - Live smoke on Aiven (rehearsal DB only): login 200, clock-in 201 via a
   paired desktop, work-mode summary numbers, TCR 405-minute rule, leave
   balance decrement, overtime approve/reject, ADMS CSV import.
@@ -297,4 +312,6 @@ manual pairing step.
   use MySQL-only SQL.
 - **Never commit secrets** — mail/SMTP passwords live only in `.env`
   (or Render environment), never in the repo or docs.
-- Do not push to GitHub without separate explicit approval.
+- Workflow files (`.github/workflows/*`) may not be pushable by the
+  GitHub App (no `workflows` permission) — that push needs Yash's own
+  git credentials. `.env` and secrets are never committed, ever.

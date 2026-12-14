@@ -8,6 +8,7 @@ use App\Services\Employees\AdminConfigurationService;
 use App\Services\Employees\WorkspaceContext;
 use App\Support\FastPagination;
 use App\Support\VersionedCache;
+use Carbon\CarbonImmutable;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -80,16 +81,23 @@ class NotificationController extends Controller
         if (isset($filters['channel'])) {
             $query->where('channel', $filters['channel']);
         }
+        // from/to are business-timezone (IST) dates; created_at is UTC.
+        // Convert the IST day bounds to UTC instead of whereDate on the
+        // raw UTC timestamp (which leaked 00:00-05:30 IST into the
+        // previous day).
+        $timezone = (string) config('app.business_timezone', 'Asia/Kolkata');
         if (isset($filters['from'])) {
-            $query->whereDate('created_at', '>=', $filters['from']);
+            $query->where('created_at', '>=', CarbonImmutable::parse($filters['from'], $timezone)->startOfDay()->utc()->format('Y-m-d H:i:s.u'));
         }
         if (isset($filters['to'])) {
-            $query->whereDate('created_at', '<=', $filters['to']);
+            $query->where('created_at', '<', CarbonImmutable::parse($filters['to'], $timezone)->addDay()->startOfDay()->utc()->format('Y-m-d H:i:s.u'));
         }
         $page = FastPagination::paginate(
             $query,
             (int) ($filters['per_page'] ?? 20),
-            ['id', 'notifiable_id', 'category', 'data', 'channel', 'delivery_status', 'read_at', 'created_at'],
+            // Failed-mail visibility for Admin: why it failed, how many
+            // attempts, and when the next retry is due.
+            ['id', 'notifiable_id', 'category', 'data', 'channel', 'delivery_status', 'last_error_code', 'attempt_count', 'next_attempt_at_utc', 'delivered_at_utc', 'read_at', 'created_at'],
         );
 
         return response()->json(['data' => $page->items(), 'meta' => [

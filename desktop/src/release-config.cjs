@@ -1,8 +1,8 @@
 const path = require('node:path');
 
 const packageJson = require('../package.json');
-const PRODUCTION_API_ORIGIN = 'https://eev-workforce-api.onrender.com';
-const DEFAULT_DESKTOP_UPDATE_URL = 'https://github.com/yash2595/HRMS/releases/latest/download';
+const PRODUCTION_API_ORIGIN = 'https://hrms-eev.onrender.com';
+const DEFAULT_DESKTOP_UPDATE_URL = 'https://github.com/yash2595/HRMS-EEV/releases/latest/download';
 
 function httpsUrl(value, label, originOnly = false) {
   if (typeof value !== 'string' || value.trim() === '') throw new Error(`${label} is required for a Windows release build.`);
@@ -46,6 +46,9 @@ function createWindowsBuildConfiguration(env = process.env) {
       allowElevation: false,
       createDesktopShortcut: true,
       createStartMenuShortcut: true,
+      // Uninstalling must never delete the pairing credential, device
+      // identity or local activity history in the profile folder.
+      deleteAppDataOnUninstall: false,
     },
   };
 

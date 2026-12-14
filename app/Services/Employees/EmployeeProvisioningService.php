@@ -16,7 +16,9 @@ use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
 use Spatie\Permission\Models\Role as PermissionRole;
@@ -49,12 +51,15 @@ class EmployeeProvisioningService
      *     pre_onboarding_date: string,
      *     employment_type: string
      * }  $data
-     * @return array{employee: Employee, user: User, invitation: EmployeeInvitation, activation_code: string}
+     * @return array{employee: Employee, user: User, invitation: EmployeeInvitation, activation_code: string, delivery_status: string, otp_code: ?string, otp_expires_at_utc: ?string}
      */
     public function provision(User $actor, array $data, ?Closure $onProvisioned = null): array
     {
         $data = $this->validateProvisioningInput($data);
-        $this->invitationDelivery->assertAvailable();
+        // Mail unconfigured must NOT block provisioning: the employee +
+        // invitation are created and the authorized provisioner gets
+        // the manual activation code (+ OTP) with
+        // delivery_status=not_configured to share out-of-band.
 
         $invitationToken = null;
 
@@ -196,8 +201,27 @@ class EmployeeProvisioningService
         }
 
         $result['invitation']->setRelation('employee', $result['employee']);
-        Event::dispatch(new EmployeeInvitationIssued($result['invitation'], (string) $invitationToken));
+        $deliveryStatus = 'not_configured';
+        if ($this->invitationDelivery->isConfigured()) {
+            try {
+                Event::dispatch(new EmployeeInvitationIssued($result['invitation'], (string) $invitationToken));
+                $deliveryStatus = 'sent';
+            } catch (HttpResponseException) {
+                $deliveryStatus = 'failed';
+            } catch (\Throwable $exception) {
+                Log::warning('employee_provisioning.invitation_delivery_failed', [
+                    'invitation_id' => (int) $result['invitation']->getKey(),
+                    'exception_class' => $exception::class,
+                ]);
+                $deliveryStatus = 'failed';
+            }
+        }
         $result['activation_code'] = (string) $invitationToken;
+        $result['delivery_status'] = $deliveryStatus;
+        $otp = app(\App\Services\Auth\FirstLoginOtpService::class)
+            ->issueForManualSharing($result['invitation'], (int) $actor->getKey());
+        $result['otp_code'] = $otp['code'] ?? null;
+        $result['otp_expires_at_utc'] = $otp['expires_at_utc'] ?? null;
 
         return $result;
     }

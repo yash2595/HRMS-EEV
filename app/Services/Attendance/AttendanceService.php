@@ -317,6 +317,12 @@ class AttendanceService
                 'policy_window' => $recordedPolicyDecision['window_type'],
                 'policy_countable' => $recordedPolicyDecision['countable'],
                 'policy_count_reason' => $recordedPolicyDecision['count_reason'],
+                // Clock-in gate pass evidence: which desktop device
+                // satisfied the gate and how fresh its heartbeat was.
+                'desktop_device_id' => $desktopStatus['device_id'] ?? null,
+                'desktop_heartbeat_age_seconds' => $desktopStatus['heartbeat_age_seconds'] ?? null,
+                'desktop_last_heartbeat_at_utc' => $desktopStatus['last_heartbeat_at_utc'] ?? null,
+                'desktop_exemption_id' => $desktopStatus['exemption_id'] ?? null,
             ]);
 
             $result = $session->fresh(['attendanceDay', 'office']);

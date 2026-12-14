@@ -843,34 +843,74 @@ export function unwrapPolicies(payload: unknown): PolicyItem[] {
   return [];
 }
 
-export async function loadCandidate(employeeId: number): Promise<CandidateSnapshot> {
-  const defaultOrientation: Orientation = {
-    configured: false,
-    content_version: null,
-    duration_seconds: null,
-    max_playback_rate: 1,
-    position_seconds: 0,
-    verified_position_seconds: 0,
-    completed_at_utc: null,
-    acknowledged_at_utc: null,
-    content_url: null,
+// Defensive normalization: the onboarding endpoints can legitimately
+// return null sections (nothing saved yet) and the UI dereferences
+// these fields directly — a null personal/addresses/classification/
+// status/orientation must become an empty shape, never a crash.
+function asRecordOrEmpty(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+}
+
+export function normalizeOrientation(value: unknown): Orientation {
+  const raw = asRecordOrEmpty(value);
+  const numberOr = (candidate: unknown, fallback: number): number =>
+    typeof candidate === 'number' && Number.isFinite(candidate) ? candidate : fallback;
+  const stringOrNull = (candidate: unknown): string | null =>
+    typeof candidate === 'string' && candidate !== '' ? candidate : null;
+  const greetingRaw = asRecordOrEmpty(raw.greeting);
+  return {
+    configured: raw.configured === true,
+    content_version: stringOrNull(raw.content_version),
+    duration_seconds: typeof raw.duration_seconds === 'number' && Number.isFinite(raw.duration_seconds)
+      ? raw.duration_seconds : null,
+    max_playback_rate: numberOr(raw.max_playback_rate, 1),
+    position_seconds: numberOr(raw.position_seconds, 0),
+    verified_position_seconds: numberOr(raw.verified_position_seconds, 0),
+    completed_at_utc: stringOrNull(raw.completed_at_utc),
+    acknowledged_at_utc: stringOrNull(raw.acknowledged_at_utc),
+    content_url: stringOrNull(raw.content_url),
+    player_provider: raw.player_provider === 'youtube' ? 'youtube'
+      : raw.player_provider === 'private_file' ? 'private_file' : undefined,
+    playback_session_id: stringOrNull(raw.playback_session_id),
+    next_event_sequence: typeof raw.next_event_sequence === 'number' ? raw.next_event_sequence : undefined,
+    greeting: raw.greeting && typeof raw.greeting === 'object' ? {
+      candidate_name: typeof greetingRaw.candidate_name === 'string' ? greetingRaw.candidate_name : '',
+      audio_url: stringOrNull(greetingRaw.audio_url),
+      audio_missing: greetingRaw.audio_missing === true,
+      voice_configured: greetingRaw.voice_configured === true,
+    } : null,
   };
+}
+
+export async function loadCandidate(employeeId: number): Promise<CandidateSnapshot> {
   const [status, personal, addresses, classification, employment, educationRaw, documentsRaw, policiesRaw, orientation, contactsRaw] = await Promise.all([
-    data<CandidateSnapshot['status']>('/api/v1/onboarding'),
-    data<Record<string, unknown>>('/api/v1/onboarding/personal-information'),
-    data<Record<string, unknown>>('/api/v1/onboarding/addresses-and-contacts'),
-    data<Record<string, unknown>>('/api/v1/onboarding/employment-classification'),
-    data<Record<string, unknown>>('/api/v1/onboarding/employment-history'),
+    data<unknown>('/api/v1/onboarding'),
+    data<unknown>('/api/v1/onboarding/personal-information'),
+    data<unknown>('/api/v1/onboarding/addresses-and-contacts'),
+    data<unknown>('/api/v1/onboarding/employment-classification'),
+    data<unknown>('/api/v1/onboarding/employment-history'),
     api<unknown>('/api/v1/onboarding/education-records'),
     api<unknown>('/api/v1/onboarding/documents?per_page=100'),
     data<PolicyItem[] | { policies?: PolicyItem[] }>('/api/v1/onboarding/policies'),
-    data<Orientation>('/api/v1/onboarding/orientation').catch(() => defaultOrientation),
+    data<unknown>('/api/v1/onboarding/orientation').catch(() => null),
     api<unknown>(`/api/v1/employees/${employeeId}/emergency-contacts`),
   ]);
+  const statusRecord = asRecordOrEmpty(status);
   return {
-    status, personal, addresses, classification, employment,
+    status: {
+      stage: typeof statusRecord.stage === 'string' ? statusRecord.stage : '',
+      review_notes: typeof statusRecord.review_notes === 'string' ? statusRecord.review_notes : null,
+    },
+    personal: asRecordOrEmpty(personal),
+    addresses: asRecordOrEmpty(addresses),
+    classification: asRecordOrEmpty(classification),
+    employment: asRecordOrEmpty(employment),
     education: unwrapPage(educationRaw), documents: unwrapPage<DocumentItem>(documentsRaw),
-    policies: unwrapPolicies(policiesRaw), orientation, emergencyContacts: unwrapPage(contactsRaw),
+    policies: unwrapPolicies(policiesRaw),
+    orientation: normalizeOrientation(orientation),
+    emergencyContacts: unwrapPage(contactsRaw),
   };
 }
 

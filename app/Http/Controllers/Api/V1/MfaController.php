@@ -117,6 +117,15 @@ class MfaController extends Controller
             return $codes;
         }, 3);
 
+        // Recovery-code regeneration is an MFA credential change:
+        // revoke every other system access session (file-driver-proof),
+        // keeping only the current one.
+        $employeeId = $request->user()->employee()->value('id');
+        $currentAccessSessionId = $employeeId === null ? null
+            : app(SystemAccessSessionService::class)->activeSessionIdForEmployee((int) $employeeId, $request);
+        app(SystemAccessSessionService::class)
+            ->closeAllForUser($request->user(), 'Closed after MFA recovery codes regenerated.', $currentAccessSessionId);
+
         return $this->privateJson(['recovery_codes' => $codes]);
     }
 
@@ -141,6 +150,8 @@ class MfaController extends Controller
 
             return $user->fresh();
         }, 3);
+        app(\App\Services\Employees\SystemAccessSessionService::class)
+            ->closeAllForUser($user, 'Closed after MFA change.');
 
         Auth::guard('web')->logout();
         $this->sessionStore($request)->invalidate();
@@ -401,6 +412,10 @@ class MfaController extends Controller
     {
         DB::table(config('session.table', 'sessions'))->where('user_id', $user->getKey())->delete();
         $user->tokens()->delete();
+        // SESSION_DRIVER=file makes the sessions-table delete a no-op;
+        // closing system access sessions is what actually revokes.
+        app(\App\Services\Employees\SystemAccessSessionService::class)
+            ->closeAllForUser($user, 'Closed after MFA change.');
     }
 
     private function clearChallenge(Request $request): void

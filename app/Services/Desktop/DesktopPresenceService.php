@@ -32,10 +32,15 @@ class DesktopPresenceService
         $now = CarbonImmutable::now('UTC');
         $todayDate = CarbonImmutable::now((string) config('app.business_timezone', 'Asia/Kolkata'))->toDateString();
 
+        // Presence truth: only credential-valid devices (token issued and
+        // not expired) may appear as present; a revoked/expired-credential
+        // row heartbeating in the past is not a connected companion.
         $page = DesktopDevice::query()
             ->with('employee.user')
             ->whereIn('employee_id', $employees->select('employees.id'))
             ->where('status', 'active')
+            ->whereNotNull('access_token_id')
+            ->where('credential_expires_at_utc', '>', $now->format('Y-m-d H:i:s.u'))
             ->orderByRaw('last_heartbeat_at_utc IS NULL')
             ->orderByDesc('last_heartbeat_at_utc')
             ->orderBy('id')
@@ -65,11 +70,13 @@ class DesktopPresenceService
         // Read once, not once per device row (each read is a settings
         // round trip against the remote DB).
         $onlineCutoff = $now->subSeconds(app(PolicySettings::class)->desktopPresenceOnlineSeconds());
+        $futureBound = $now->addSeconds(max(0, (int) config('desktop.maximum_future_skew_seconds', 30)));
 
-        return $page->through(static function (DesktopDevice $device) use ($onlineCutoff, $todayStats): array {
+        return $page->through(static function (DesktopDevice $device) use ($onlineCutoff, $futureBound, $now, $todayStats): array {
             $connectionState = $device->last_heartbeat_at_utc === null
                 ? 'unknown'
-                : ($device->last_heartbeat_at_utc->greaterThanOrEqualTo($onlineCutoff) ? 'online' : 'offline');
+                : ($device->last_heartbeat_at_utc->greaterThanOrEqualTo($onlineCutoff)
+                    && $device->last_heartbeat_at_utc->lessThanOrEqualTo($futureBound) ? 'online' : 'offline');
 
             $workState = 'unknown';
             if ($connectionState === 'online') {
@@ -99,6 +106,11 @@ class DesktopPresenceService
                 'connection_state' => $connectionState,
                 'work_state' => $workState,
                 'last_heartbeat_at_utc' => $device->last_heartbeat_at_utc?->format('Y-m-d\TH:i:s.u\Z'),
+                'app_version' => $device->app_version,
+                'heartbeat_age_seconds' => $device->last_heartbeat_at_utc === null
+                    ? null
+                    : $now->getTimestamp() - $device->last_heartbeat_at_utc->getTimestamp(),
+                'credential_valid' => true,
                 'today_active_seconds' => $stat['active_seconds'],
                 'today_idle_seconds' => $stat['idle_seconds'],
                 'today_unverified_seconds' => $stat['unverified_seconds'],

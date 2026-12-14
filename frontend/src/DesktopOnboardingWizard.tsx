@@ -9,29 +9,28 @@
 // the installer themselves.
 import { useEffect, useRef, useState } from 'react';
 import type { DesktopConnectStatus } from './desktopConnect';
+import {
+  DESKTOP_ONBOARDING_SKIPPED_KEY,
+  isDesktopOnboardingSkipped,
+  rememberDesktopOnboardingSkipped,
+} from './desktopBrowserState';
 
-export const DESKTOP_ONBOARDING_SKIPPED_KEY = 'eev.desktop.onboarding.skipped.v1';
+export { DESKTOP_ONBOARDING_SKIPPED_KEY, isDesktopOnboardingSkipped };
 export const DESKTOP_ONBOARDING_RELEASES_URL = 'https://github.com/yash2595/HRMS-EEV/releases/latest';
-
-export function isDesktopOnboardingSkipped(): boolean {
-  try {
-    return window.localStorage.getItem(DESKTOP_ONBOARDING_SKIPPED_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
-
-function rememberDesktopOnboardingSkipped(): void {
-  try {
-    window.localStorage.setItem(DESKTOP_ONBOARDING_SKIPPED_KEY, '1');
-  } catch {
-    /* Skipping still closes the wizard when browser storage is unavailable. */
-  }
-}
 
 type DesktopOnboardingWizardProps = {
   downloadUrl: string | null;
   hasPairedDevice: boolean;
+  /**
+   * The paired device is abandoned (stale past the server auto-replace
+   * window): the user is effectively unpaired, so the wizard/connect
+   * path must show even though an active-device row still exists.
+   * (Previously App mounted the wizard for abandoned users and the
+   * wizard immediately returned null because hasPairedDevice was true.)
+   */
+  abandoned?: boolean;
+  /** Binds the skip flag to this user; another user is not skipped. */
+  userId?: number | null;
   connected: boolean;
   onRequestDownload: () => void;
   onClose: () => void;
@@ -60,6 +59,8 @@ const STEP_TITLES: Record<WizardStep, string> = {
 export function DesktopOnboardingWizard({
   downloadUrl,
   hasPairedDevice,
+  abandoned = false,
+  userId,
   connected,
   onRequestDownload,
   onClose,
@@ -80,17 +81,19 @@ export function DesktopOnboardingWizard({
   // helper itself is guarded by the `eev.desktop.installer.requested.v1`
   // localStorage flag, so even a double effect invocation cannot double-fire.
   // Never fire when a device is already paired or the desktop is connected.
+  const effectivelyUnpaired = !hasPairedDevice || abandoned;
   useEffect(() => {
-    if (downloadRequestedRef.current || hasPairedDevice || connected) return;
+    if (downloadRequestedRef.current || !effectivelyUnpaired || connected) return;
     downloadRequestedRef.current = true;
     onRequestDownload();
-  }, [onRequestDownload, hasPairedDevice, connected]);
+  }, [onRequestDownload, effectivelyUnpaired, connected]);
 
-  // Never render once a device is paired or the desktop is already connected.
-  if (hasPairedDevice || connected) return null;
+  // Never render once a usable device is paired or the desktop is
+  // already connected. An abandoned device does not count as paired.
+  if (!effectivelyUnpaired || connected) return null;
 
   const handleSkip = () => {
-    rememberDesktopOnboardingSkipped();
+    rememberDesktopOnboardingSkipped(userId);
     onClose();
   };
 

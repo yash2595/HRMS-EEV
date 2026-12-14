@@ -2,6 +2,7 @@
 
 namespace App\Services\Desktop;
 
+use App\Support\BrowserIdentity;
 use App\Support\RequestMemo;
 
 use App\Models\DesktopDevice;
@@ -78,7 +79,16 @@ class DesktopSessionHandoffService
         return max(600, (int) config('desktop.session_handoff_ttl_seconds', 600));
     }
 
-    /** @return array{connected: bool, state: string, code: ?string, message: string, last_heartbeat_at_utc: ?string, max_age_seconds: int, device_id?: ?int} */
+    /**
+     * Portal-facing desktop status. last_heartbeat_at_utc / device_id /
+     * app_version / heartbeat_age_seconds always describe the SELECTED
+     * device (the one bound to this browser session when connected,
+     * otherwise the freshest credential-valid device) — never a
+     * different ghost device's heartbeat, which made the portal claim
+     * "connected" for a companion that was not paired to it.
+     *
+     * @return array{connected: bool, state: string, code: ?string, message: string, last_heartbeat_at_utc: ?string, max_age_seconds: int, device_id: ?int, app_version: ?string, heartbeat_age_seconds: ?int, bound_to_current_session: bool}
+     */
     public function desktopReadinessStatus(User $actor, Request $request): array
     {
         $maxAge = $this->heartbeatMaxAgeSeconds();
@@ -93,6 +103,11 @@ class DesktopSessionHandoffService
                 'message' => 'Active employee profile is required before connecting EEV Workforce Desktop.',
                 'last_heartbeat_at_utc' => null,
                 'max_age_seconds' => $maxAge,
+                'device_id' => null,
+                'app_version' => null,
+                'heartbeat_age_seconds' => null,
+                'bound_to_current_session' => false,
+                'another_device_connected' => false,
             ];
         }
 
@@ -103,11 +118,13 @@ class DesktopSessionHandoffService
             ->whereNotNull('access_token_id')
             ->where('credential_expires_at_utc', '>', $now->format('Y-m-d H:i:s.u'))
             ->orderByDesc('last_heartbeat_at_utc')
-            ->get(['id', 'employee_id', 'last_heartbeat_at_utc']);
+            ->get(['id', 'employee_id', 'app_version', 'last_heartbeat_at_utc',
+                ...(RequestMemo::hasColumn('desktop_devices', 'last_confirmed_browser_fingerprint_hash')
+                    ? ['last_confirmed_browser_fingerprint_hash'] : [])]);
 
         if ($devices->isEmpty()) {
             $previousDevice = DesktopDevice::query()->where('employee_id', $employee->getKey())
-                ->orderByDesc('id')->first(['id']);
+                ->orderByDesc('id')->first(['id', 'app_version', 'last_heartbeat_at_utc']);
             $wasPreviouslyPaired = $previousDevice !== null;
 
             return [
@@ -120,14 +137,31 @@ class DesktopSessionHandoffService
                 'last_heartbeat_at_utc' => null,
                 'max_age_seconds' => $maxAge,
                 'device_id' => $previousDevice === null ? null : (int) $previousDevice->getKey(),
+                'app_version' => $previousDevice?->app_version,
+                'heartbeat_age_seconds' => null,
+                'bound_to_current_session' => false,
+                'another_device_connected' => false,
             ];
         }
 
-        $latestHeartbeat = $devices->first()?->last_heartbeat_at_utc;
-        $latestHeartbeatIso = $latestHeartbeat?->utc()->toIso8601String();
         $heartbeatCutoff = $now->subSeconds($maxAge);
+        $futureBound = $now->addSeconds(max(0, (int) config('desktop.maximum_future_skew_seconds', 30)));
         $freshDevices = $devices->filter(fn (DesktopDevice $d): bool =>
-            $d->last_heartbeat_at_utc !== null && $d->last_heartbeat_at_utc->greaterThanOrEqualTo($heartbeatCutoff));
+            $d->last_heartbeat_at_utc !== null
+            && $d->last_heartbeat_at_utc->greaterThanOrEqualTo($heartbeatCutoff)
+            && $d->last_heartbeat_at_utc->lessThanOrEqualTo($futureBound));
+
+        $describe = static fn (DesktopDevice $device, bool $bound): array => [
+            'last_heartbeat_at_utc' => $device->last_heartbeat_at_utc?->utc()->toIso8601String(),
+            'max_age_seconds' => $maxAge,
+            'device_id' => (int) $device->getKey(),
+            'app_version' => $device->app_version,
+            'heartbeat_age_seconds' => $device->last_heartbeat_at_utc === null
+                ? null
+                : $now->getTimestamp() - $device->last_heartbeat_at_utc->getTimestamp(),
+            'bound_to_current_session' => $bound,
+            'another_device_connected' => false,
+        ];
 
         if ($freshDevices->isEmpty()) {
             return [
@@ -135,9 +169,7 @@ class DesktopSessionHandoffService
                 'state' => 'stale',
                 'code' => 'DESKTOP_HEARTBEAT_STALE',
                 'message' => 'EEV Workforce Desktop is required to clock in. Open the desktop companion and wait for a fresh heartbeat.',
-                'last_heartbeat_at_utc' => $latestHeartbeatIso,
-                'max_age_seconds' => $maxAge,
-                'device_id' => (int) $devices->first()->getKey(),
+                ...$describe($devices->first(), false),
             ];
         }
 
@@ -148,14 +180,34 @@ class DesktopSessionHandoffService
             $this->activeSystemAccessSessionId($device, $actor, $now, $request) === $accessSessionId);
 
         if ($boundDevice === null) {
+            // Cross-machine truth (2026-12-14): a fresh device whose
+            // last confirmed browser identity is not THIS browser is
+            // another machine's companion. It must never read as
+            // Connected here, and clock-in blocks with the precise
+            // DESKTOP_OTHER_DEVICE_CONNECTED code + Pair action. A
+            // legacy device with no confirmed hash is unproven
+            // locality, so it also lands here until it pairs/connects
+            // from this browser once (deep-link consume confirms it).
+            $fresh = $freshDevices->first();
+            $anotherDevice = RequestMemo::hasColumn('desktop_devices', 'last_confirmed_browser_fingerprint_hash')
+                && ! $this->browserIdentityMatchesDevice($fresh, $this->currentBrowserFingerprintHash($request, (int) $employee->getKey()));
+            if ($anotherDevice) {
+                return [
+                    'connected' => false,
+                    'state' => 'another_device_connected',
+                    'code' => 'DESKTOP_OTHER_DEVICE_CONNECTED',
+                    'message' => 'Another device is connected to this account. This computer is not paired — pair this device to clock in here.',
+                    ...$describe($fresh, false),
+                    'another_device_connected' => true,
+                ];
+            }
+
             return [
                 'connected' => false,
                 'state' => 'not_connected',
                 'code' => 'DESKTOP_NOT_CONNECTED',
                 'message' => 'EEV Workforce Desktop is required to clock in. Reconnect the desktop companion to this browser session, then retry.',
-                'last_heartbeat_at_utc' => $latestHeartbeatIso,
-                'max_age_seconds' => $maxAge,
-                'device_id' => (int) $freshDevices->first()->getKey(),
+                ...$describe($fresh, false),
             ];
         }
 
@@ -164,9 +216,7 @@ class DesktopSessionHandoffService
             'state' => 'connected',
             'code' => null,
             'message' => 'EEV Workforce Desktop is connected with a recent heartbeat.',
-            'last_heartbeat_at_utc' => $latestHeartbeatIso,
-            'max_age_seconds' => $maxAge,
-            'device_id' => (int) $boundDevice->getKey(),
+            ...$describe($boundDevice, true),
         ];
     }
 
@@ -225,7 +275,7 @@ class DesktopSessionHandoffService
                 ]);
             }
 
-            return ['device_id' => null, 'exemption_id' => (int) $exemption->id];
+            return ['device_id' => null, 'exemption_id' => (int) $exemption->id, 'heartbeat_age_seconds' => null, 'last_heartbeat_at_utc' => null];
         }
 
         $device = $request->attributes->get('desktop.device');
@@ -233,7 +283,12 @@ class DesktopSessionHandoffService
             ? $this->assertDesktopDeviceReadyForAttendance($actor, $device, $request, $context)
             : $this->assertDesktopReadyForAttendance($actor, $request, $context);
 
-        return ['device_id' => (int) $ready['device_id'], 'exemption_id' => null];
+        return [
+            'device_id' => (int) $ready['device_id'],
+            'exemption_id' => null,
+            'heartbeat_age_seconds' => $ready['heartbeat_age_seconds'] ?? null,
+            'last_heartbeat_at_utc' => $ready['last_heartbeat_at_utc'] ?? null,
+        ];
     }
 
     public function activeDesktopClockInExemption(int $employeeId, ?CarbonImmutable $at = null): ?object
@@ -296,7 +351,8 @@ class DesktopSessionHandoffService
             $state = 'not_connected';
             $message = 'The paired desktop companion is no longer active. Reconnect it before starting work.';
         } elseif ($device->last_heartbeat_at_utc === null
-            || $device->last_heartbeat_at_utc->lessThan($now->subSeconds($this->heartbeatMaxAgeSeconds()))) {
+            || $device->last_heartbeat_at_utc->lessThan($now->subSeconds($this->heartbeatMaxAgeSeconds()))
+            || $device->last_heartbeat_at_utc->greaterThan($now->addSeconds(max(0, (int) config('desktop.maximum_future_skew_seconds', 30))))) {
             $code = 'DESKTOP_HEARTBEAT_STALE';
             $state = 'stale';
             $message = 'The desktop companion heartbeat is stale. Open EEV Workforce Desktop and retry.';
@@ -327,6 +383,12 @@ class DesktopSessionHandoffService
             'last_heartbeat_at_utc' => $device->last_heartbeat_at_utc?->utc()->toIso8601String(),
             'max_age_seconds' => $this->heartbeatMaxAgeSeconds(),
             'device_id' => (int) $device->getKey(),
+            'app_version' => $device->app_version,
+            'heartbeat_age_seconds' => $device->last_heartbeat_at_utc === null
+                ? null
+                : $now->getTimestamp() - $device->last_heartbeat_at_utc->getTimestamp(),
+            'bound_to_current_session' => true,
+            'another_device_connected' => false,
         ];
     }
 
@@ -358,6 +420,50 @@ class DesktopSessionHandoffService
         return $this->desktopReadinessStatus($actor, $request)['connected'];
     }
 
+    /** Browser identity hash for this request/session, if known. */
+    private function currentBrowserFingerprintHash(Request $request, ?int $employeeId = null): ?string
+    {
+        $hash = BrowserIdentity::hashFromRequest($request);
+        if ($hash !== null || $employeeId === null || ! $request->hasSession()
+            || ! RequestMemo::hasColumn('system_access_sessions', 'browser_fingerprint_hash')) {
+            return $hash;
+        }
+        $stored = DB::table('system_access_sessions')
+            ->where('employee_id', $employeeId)
+            ->where('session_fingerprint', hash('sha256', $request->session()->getId()))
+            ->where('status', 'active')->whereNull('logged_out_at_utc')
+            ->value('browser_fingerprint_hash');
+
+        return BrowserIdentity::isHash($stored) ? $stored : null;
+    }
+
+    private function browserIdentityMatchesDevice(DesktopDevice $device, ?string $browserFingerprintHash): bool
+    {
+        $confirmed = $device->getAttribute('last_confirmed_browser_fingerprint_hash');
+
+        return BrowserIdentity::isHash($confirmed)
+            && BrowserIdentity::isHash($browserFingerprintHash)
+            && hash_equals($confirmed, $browserFingerprintHash);
+    }
+
+    /**
+     * Locality gate for heartbeat-delivered binding (self-heal and
+     * pending-handoff return). Once the locality columns exist, the
+     * portal session's browser identity must match the device's last
+     * confirmed browser identity; null/mismatch fails closed and the
+     * user pairs/connects from that browser (deep-link consume is the
+     * locality proof). Pre-migration schemas keep legacy behaviour —
+     * the deploy entrypoint migrates before serving.
+     */
+    private function localityAllowsHeartbeatBinding(DesktopDevice $device, ?string $browserFingerprintHash): bool
+    {
+        if (! RequestMemo::hasColumn('desktop_devices', 'last_confirmed_browser_fingerprint_hash')) {
+            return true;
+        }
+
+        return $this->browserIdentityMatchesDevice($device, $browserFingerprintHash);
+    }
+
     public function pendingHandoffForDevice(DesktopDevice $device): ?string
     {
         $cache = Cache::store('database');
@@ -381,12 +487,25 @@ class DesktopSessionHandoffService
             $expiresAt = null;
         }
 
-        return is_string($current) && hash_equals($current, $hash)
+        if (! (is_string($current) && hash_equals($current, $hash)
             && is_array($handoff)
             && (int) ($handoff['device_id'] ?? 0) === (int) $device->getKey()
             && (int) ($handoff['employee_id'] ?? 0) === (int) $device->employee_id
-            && $expiresAt !== null && $expiresAt->greaterThan(CarbonImmutable::now('UTC'))
-            ? $code : null;
+            && $expiresAt !== null && $expiresAt->greaterThan(CarbonImmutable::now('UTC')))) {
+            return null;
+        }
+        // A handoff issued by browser B must not be delivered via
+        // heartbeat to device A on another machine (that was the
+        // cross-machine bind). It may only be consumed through the
+        // deep link opened on B. Handoffs without a browser hash are
+        // pre-locality legacy (expire within the TTL).
+        $handoffBrowserHash = $handoff['browser_fingerprint_hash'] ?? null;
+        if (BrowserIdentity::isHash($handoffBrowserHash)
+            && ! $this->localityAllowsHeartbeatBinding($device, $handoffBrowserHash)) {
+            return null;
+        }
+
+        return $code;
     }
 
     /**
@@ -425,10 +544,29 @@ class DesktopSessionHandoffService
             ->whereNull('logged_out_at_utc')
             ->where('updated_at', '>=', $now->subSeconds($lifetimeSeconds)->format('Y-m-d H:i:s.u'))
             ->orderByDesc('updated_at')
-            ->first(['id', 'logged_in_at_utc', 'session_fingerprint']);
+            ->first(['id', 'logged_in_at_utc', 'session_fingerprint',
+                ...(RequestMemo::hasColumn('system_access_sessions', 'browser_fingerprint_hash')
+                    ? ['browser_fingerprint_hash'] : [])]);
         if ($accessSession === null
             || ! $this->withinMaximumSessionDuration($accessSession->logged_in_at_utc, $now)
             || ! $this->isLiveBrowserSession((int) $actor->getKey(), (string) $accessSession->session_fingerprint, $now)) {
+            return null;
+        }
+
+        // Locality gate (2026-12-14 cross-machine incident): self-heal
+        // must NOT bind this device to a portal session from a
+        // different browser/machine. Same-browser re-login (identity
+        // hash matches the device's last confirmed hash) self-heals;
+        // anything else stays pending until the user pairs/connects
+        // from that browser and the deep link is consumed there.
+        $browserFingerprintHash = $accessSession->browser_fingerprint_hash ?? null;
+        if (! $this->localityAllowsHeartbeatBinding($device, is_string($browserFingerprintHash) ? $browserFingerprintHash : null)) {
+            Log::info('desktop.session_handoff.self_heal_blocked_cross_browser', [
+                'device_id' => (int) $device->getKey(),
+                'employee_id' => (int) $employee->getKey(),
+                'system_access_session_id' => (int) $accessSession->id,
+            ]);
+
             return null;
         }
 
@@ -478,6 +616,7 @@ class DesktopSessionHandoffService
         $issued = $cache->lock($this->deviceLockKey((int) $device->getKey()), 5)->block(3, function () use (
             $cache, $device, $employee, $accessSession, $handoffCode, $handoffHash,
             $sessionRef, $workspaceRoleId, $mfaConfirmedAt, $mfaSecretDigest, $expiresAt, $ttl,
+            $browserFingerprintHash,
         ): ?string {
             // Another heartbeat may have issued (or linked) while we waited.
             $pending = $this->pendingHandoffForDevice($device);
@@ -497,6 +636,7 @@ class DesktopSessionHandoffService
                 'workspace_role_id' => $workspaceRoleId,
                 'mfa_confirmed_at_utc' => $mfaConfirmedAt,
                 'mfa_secret_digest' => $mfaSecretDigest,
+                'browser_fingerprint_hash' => $browserFingerprintHash,
                 'expires_at_utc' => $expiresAt->format('Y-m-d\TH:i:s.u\Z'),
             ], $ttl);
             $cache->put($this->currentHandoffKey((int) $device->getKey()), $handoffHash, $ttl);
@@ -508,6 +648,7 @@ class DesktopSessionHandoffService
                 'workspace_role_id' => $workspaceRoleId,
                 'mfa_confirmed_at_utc' => $mfaConfirmedAt,
                 'mfa_secret_digest' => $mfaSecretDigest,
+                'browser_fingerprint_hash' => $browserFingerprintHash,
                 'confirmed' => false,
             ], $this->sessionBindingTtl($accessSession->logged_in_at_utc));
 
@@ -631,6 +772,10 @@ class DesktopSessionHandoffService
             throw new ConflictHttpException('The authenticated browser session has expired. Sign in again.');
         }
 
+        // Browser identity of the issuing browser: consuming this
+        // handoff via the deep link on that machine confirms it as
+        // the device's last confirmed browser (locality proof).
+        $browserFingerprintHash = $this->currentBrowserFingerprintHash($request, (int) $employee->getKey());
         $mfaProof = $request->session()->get('auth.mfa_verified');
         $mfaSecretDigest = $mfaConfirmedAt !== null && is_array($mfaProof) && is_string($mfaProof['secret_digest'] ?? null)
             ? $mfaProof['secret_digest']
@@ -653,6 +798,7 @@ class DesktopSessionHandoffService
             $ttl,
             $actor,
             $request,
+            $browserFingerprintHash,
         ): void {
             $activeSessionId = $this->accessSessions->activeSessionIdForEmployee((int) $employee->getKey(), $request);
             if ($activeSessionId === null
@@ -695,6 +841,7 @@ class DesktopSessionHandoffService
                 $systemSession,
                 $expiresAt,
                 $ttl,
+                $browserFingerprintHash,
             ): void {
                 $cache->put($this->handoffKey($handoffHash), [
                     'device_id' => (int) $device->getKey(),
@@ -704,6 +851,7 @@ class DesktopSessionHandoffService
                     'workspace_role_id' => (int) $workspaceRoleId,
                     'mfa_confirmed_at_utc' => $mfaConfirmedAt,
                     'mfa_secret_digest' => $mfaSecretDigest,
+                    'browser_fingerprint_hash' => $browserFingerprintHash,
                     'expires_at_utc' => $expiresAt->format('Y-m-d\TH:i:s.u\Z'),
                 ], $ttl);
                 $cache->put($this->currentHandoffKey((int) $device->getKey()), $handoffHash, $ttl);
@@ -717,6 +865,7 @@ class DesktopSessionHandoffService
                         'workspace_role_id' => (int) $workspaceRoleId,
                         'mfa_confirmed_at_utc' => $mfaConfirmedAt,
                         'mfa_secret_digest' => $mfaSecretDigest,
+                        'browser_fingerprint_hash' => $browserFingerprintHash,
                         'confirmed' => false,
                     ],
                     $this->sessionBindingTtl($systemSession->logged_in_at_utc),
@@ -858,6 +1007,19 @@ class DesktopSessionHandoffService
                 ...$activeBinding,
                 'confirmed' => true,
             ], $this->sessionBindingTtl($accessSession->logged_in_at_utc));
+
+            // Locality proof: the companion consumed a code issued by
+            // this browser (deep link opened on this machine, or a
+            // same-browser self-heal). Confirm that browser identity
+            // as the device's home browser for future self-heal.
+            $confirmedBrowserHash = $handoff['browser_fingerprint_hash']
+                ?? $activeBinding['browser_fingerprint_hash'] ?? null;
+            if (BrowserIdentity::isHash($confirmedBrowserHash)
+                && RequestMemo::hasColumn('desktop_devices', 'last_confirmed_browser_fingerprint_hash')) {
+                DesktopDevice::query()->whereKey($device->getKey())->update([
+                    'last_confirmed_browser_fingerprint_hash' => $confirmedBrowserHash,
+                ]);
+            }
 
             $consumeResult = [
                 'device_id' => (int) $device->getKey(),

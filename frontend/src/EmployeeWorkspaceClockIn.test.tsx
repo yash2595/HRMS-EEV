@@ -28,7 +28,11 @@ function mockApiFetch(desktopStatusData: Record<string, unknown>) {
       });
 
     if (url.includes('/api/v1/desktop/status')) {
-      return okJson({ data: desktopStatusData });
+      // Realistic status payload: a connected desktop always carries a
+      // fresh heartbeat, device id and max age (shared readiness truth).
+      return okJson({ data: desktopStatusData.connected === true
+        ? { device_id: 24, max_age_seconds: 90, last_heartbeat_at_utc: new Date().toISOString(), ...desktopStatusData }
+        : desktopStatusData });
     }
     if (url.includes('/api/v1/dashboard')) {
       return okJson({ data: { meetings: [], tasks: [] } });
@@ -64,6 +68,7 @@ describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+    window.localStorage.clear();
   });
 
   it('keeps Clock in disabled for both work modes until the desktop is ready', async () => {
@@ -142,7 +147,7 @@ describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
     });
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
-      if (url.includes('/api/v1/desktop/status')) return okJson({ data: { connected: true, state: 'connected' } });
+      if (url.includes('/api/v1/desktop/status')) return okJson({ data: { connected: true, state: 'connected', device_id: 24, max_age_seconds: 90, last_heartbeat_at_utc: new Date().toISOString() } });
       if (url.includes('/api/v1/dashboard')) return okJson({ data: { sections: {} } });
       if (url.includes('/api/v1/attendance/work-sessions') && init?.method === 'POST') {
         checkinAttempts += 1;
@@ -187,7 +192,7 @@ describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
     });
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
-      if (url.includes('/api/v1/desktop/status')) return okJson({ data: { connected: true, state: 'connected' } });
+      if (url.includes('/api/v1/desktop/status')) return okJson({ data: { connected: true, state: 'connected', device_id: 24, max_age_seconds: 90, last_heartbeat_at_utc: new Date().toISOString() } });
       if (url.includes('/api/v1/dashboard')) return okJson({ data: { sections: {} } });
       if (url.includes('/api/v1/attendance/work-sessions') && init?.method === 'POST') {
         bodies.push(typeof init?.body === 'string' ? init.body : '');
@@ -228,7 +233,7 @@ describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
     });
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
-      if (url.includes('/api/v1/desktop/status')) return okJson({ data: { connected: true, state: 'connected' } });
+      if (url.includes('/api/v1/desktop/status')) return okJson({ data: { connected: true, state: 'connected', device_id: 24, max_age_seconds: 90, last_heartbeat_at_utc: new Date().toISOString() } });
       if (url.includes('/api/v1/dashboard')) return okJson({ data: { sections: {} } });
       if (url.includes('/api/v1/attendance/work-sessions') && init?.method === 'POST') {
         attempts += 1;
@@ -278,7 +283,7 @@ describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
     });
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
-      if (url.includes('/api/v1/desktop/status')) return okJson({ data: { connected: true, state: 'connected' } });
+      if (url.includes('/api/v1/desktop/status')) return okJson({ data: { connected: true, state: 'connected', device_id: 24, max_age_seconds: 90, last_heartbeat_at_utc: new Date().toISOString() } });
       // Pin office hours around the session so the overtime logout path
       // never triggers regardless of the wall-clock time the test runs at.
       if (url.includes('/api/v1/office-hours')) return okJson({ data: { configured: true, start: '00:00', end: '23:59', timezone: 'Asia/Kolkata', is_after_hours: false } });
@@ -362,5 +367,57 @@ describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
       work_summary: [{ project_id: 3, project_task_id: 11, minutes: 45, work_done: 'Implemented the logout summary gate.' }],
     });
     expect(mockedCaptureLoginLocation).not.toHaveBeenCalled();
+  });
+  it('blocks clock-in on device mismatch even when the server boolean says connected', async () => {
+    // This browser is bound to device 99; the server reports device 24
+    // connected with a fresh heartbeat (the 15:11 IST incident shape).
+    window.localStorage.setItem('eev.desktop.companion.last_device_id.v1', '99');
+    mockApiFetch({ connected: true, state: 'connected', device_id: 24 });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <EmployeeWorkspaceDashboard name="Bhardwaj" userId={7} officeId={1} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+    await waitFor(() => {
+      expect(screen.getAllByText(/A different desktop is connected/i).length).toBeGreaterThan(0);
+    });
+    expect((screen.getByRole('button', { name: 'Clock in' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByText(/EEV Desktop connected/i)).toBeNull();
+  });
+
+  it('never prints presence Online/System active while readiness is disconnected', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const okJson = (payload: unknown) => new Response(JSON.stringify(payload), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      });
+      if (url.includes('/api/v1/desktop/status')) {
+        return okJson({ data: { connected: false, state: 'not_connected', code: 'DESKTOP_NOT_CONNECTED', message: 'Desktop not connected.' } });
+      }
+      if (url.includes('/api/v1/desktop/presence')) {
+        // Stale/other-device presence row claiming online + system work.
+        return okJson({ data: [{ device_id: 25, device_name: 'Other Laptop', connection_state: 'online', work_state: 'system_active', today_productivity_percent: 84 }] });
+      }
+      if (url.includes('/api/v1/attendance/me/days')) return okJson({ data: { data: [] } });
+      return okJson({ data: [] });
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <EmployeeWorkspaceDashboard name="Bhardwaj" userId={7} officeId={1} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+    await waitFor(() => {
+      expect(screen.getByText(/Desktop not connected/i)).toBeTruthy();
+    });
+    expect(screen.queryByText(/Other Laptop/)).toBeNull();
+    expect(screen.queryByText(/Online · System/i)).toBeNull();
+    expect(screen.queryByText(/84% observed/i)).toBeNull();
+    expect((screen.getByRole('button', { name: 'Clock in' }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

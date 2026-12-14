@@ -6,9 +6,14 @@ use App\Mail\FirstLoginOtpMail;
 use App\Models\EmployeeInvitation;
 use App\Models\User;
 use Carbon\CarbonImmutable;
+use App\Services\Employees\AuditHashChain;
+use App\Support\RequestMemo;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Validation\ValidationException;
+use Symfony\Component\Mailer\Exception\TransportExceptionInterface;
 
 /**
  * Email OTP verification for first-time login (Group 5, Dec 2026).
@@ -73,14 +78,18 @@ class FirstLoginOtpService
         $code = $this->generateCode();
         $expiresAt = $now->addSeconds($this->ttlSeconds());
 
-        DB::transaction(function () use ($invitation, $user, $code, $expiresAt, $now): void {
+        $voidedIds = DB::table('first_login_otps')
+            ->where('invitation_id', $invitation->getKey())
+            ->whereNull('used_at_utc')
+            ->pluck('id')->all();
+        $otpId = DB::transaction(function () use ($invitation, $user, $code, $expiresAt, $now): int {
             // A fresh code voids any earlier unused code for this invitation.
             DB::table('first_login_otps')
                 ->where('invitation_id', $invitation->getKey())
                 ->whereNull('used_at_utc')
                 ->update(['used_at_utc' => $now]);
 
-            DB::table('first_login_otps')->insert([
+            return (int) DB::table('first_login_otps')->insertGetId([
                 'invitation_id' => $invitation->getKey(),
                 'user_id' => $user->getKey(),
                 'email' => mb_strtolower($invitation->recipient_email),
@@ -94,11 +103,92 @@ class FirstLoginOtpService
             ]);
         }, 3);
 
-        Mail::to($invitation->recipient_email)->send(new FirstLoginOtpMail(
-            $user->name ?? $invitation->recipient_email,
-            $code,
-            $expiresAt,
-        ));
+        try {
+            Mail::to($invitation->recipient_email)->send(new FirstLoginOtpMail(
+                $user->name ?? $invitation->recipient_email,
+                $code,
+                $expiresAt,
+            ));
+        } catch (TransportExceptionInterface $exception) {
+            // A failed send must not burn the hourly quota or the resend
+            // cooldown, and must not void the previous still-usable
+            // code: remove the undelivered row, restore voided codes,
+            // and surface a structured 503 instead of a 500.
+            DB::table('first_login_otps')->where('id', $otpId)->delete();
+            if ($voidedIds !== []) {
+                DB::table('first_login_otps')->whereIn('id', $voidedIds)
+                    ->update(['used_at_utc' => null]);
+            }
+            Log::warning('first_login_otp.delivery_failed', [
+                'invitation_id' => (int) $invitation->getKey(),
+                'mailer' => (string) config('mail.default'),
+                'exception_class' => $exception::class,
+            ]);
+            throw new HttpResponseException(response()->json([
+                'code' => 'otp_delivery_failed',
+                'message' => 'The verification code could not be emailed. Try again shortly, or ask your administrator to share the activation code and OTP manually.',
+            ], 503)->header('Cache-Control', 'no-store, private'));
+        }
+
+        return ['code' => $code, 'expires_at_utc' => $expiresAt->toIso8601String()];
+    }
+
+    /**
+     * Manual-sharing issue for the authorized admin/HR issuer: when an
+     * invitation is provisioned/reissued manually (especially with mail
+     * unconfigured), the issuer also gets a fresh OTP in the same
+     * response so both codes can be shared out-of-band — activation no
+     * longer dead-ends on an email that cannot arrive. No email is sent
+     * for this code, issuance is audited (never the code itself), and
+     * only the already-authorized issuer ever sees it. Returns null
+     * when the OTP table is absent (pre-migration safety).
+     *
+     * @return array{code: string, expires_at_utc: string}|null
+     */
+    public function issueForManualSharing(EmployeeInvitation $invitation, int $issuerUserId): ?array
+    {
+        if (! RequestMemo::hasTable('first_login_otps')) {
+            return null;
+        }
+        $now = CarbonImmutable::now('UTC');
+        if ($invitation->status !== 'pending' || $invitation->expires_at->lessThanOrEqualTo($now)) {
+            return null;
+        }
+        $code = $this->generateCode();
+        $expiresAt = $now->addSeconds($this->ttlSeconds());
+        DB::transaction(function () use ($invitation, $code, $expiresAt, $now, $issuerUserId): void {
+            DB::table('first_login_otps')
+                ->where('invitation_id', $invitation->getKey())
+                ->whereNull('used_at_utc')
+                ->update(['used_at_utc' => $now]);
+            DB::table('first_login_otps')->insert([
+                'invitation_id' => $invitation->getKey(),
+                'user_id' => $invitation->user_id,
+                'email' => mb_strtolower($invitation->recipient_email),
+                'code_hash' => hash('sha256', $code),
+                'expires_at_utc' => $expiresAt,
+                'attempts' => 0,
+                'max_attempts' => $this->maxAttempts(),
+                'used_at_utc' => null,
+                // Backdated past the resend cooldown: a manually shared
+                // code was never "sent", so it must not block the
+                // employee's own email-OTP request for 60s. It still
+                // counts toward the hourly cap.
+                'created_at' => $now->subSeconds($this->resendCooldownSeconds() + 1),
+                'updated_at' => $now,
+            ]);
+            if (RequestMemo::hasTable('audit_logs')) {
+                AuditHashChain::insertChained([
+                    'actor_user_id' => $issuerUserId,
+                    'action' => 'invitation.otp_issued_manual',
+                    'entity_type' => 'employee_invitation',
+                    'entity_id' => (int) $invitation->getKey(),
+                    'before_state' => null,
+                    'after_state' => json_encode(['channel' => 'manual_sharing', 'expires_at_utc' => $expiresAt->toIso8601String()], JSON_THROW_ON_ERROR),
+                    'occurred_at_utc' => $now,
+                ]);
+            }
+        }, 3);
 
         return ['code' => $code, 'expires_at_utc' => $expiresAt->toIso8601String()];
     }

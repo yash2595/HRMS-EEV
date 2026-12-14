@@ -22,6 +22,7 @@ use App\Http\Controllers\Api\V1\DesktopActivityController;
 use App\Http\Controllers\Api\V1\DesktopDeviceController;
 use App\Http\Controllers\Api\V1\DesktopPresenceController;
 use App\Http\Controllers\Api\V1\DesktopSessionLifecycleController;
+use App\Http\Controllers\Api\V1\DesktopSyncRejectionController;
 use App\Http\Controllers\Api\V1\EmployeeDirectoryController;
 use App\Http\Controllers\Api\V1\EmployeeExitController;
 use App\Http\Controllers\Api\V1\EmployeeImportController;
@@ -198,6 +199,8 @@ Route::prefix('v1')
             ->middleware('throttle:30,1,api.v1.me.desktop-clock-in-exemptions.index')->name('api.v1.me.desktop-clock-in-exemptions.index');
         Route::post('/desktop-clock-in-exemptions', [DesktopClockInExemptionController::class, 'store'])
             ->middleware('throttle:10,1,api.v1.desktop-clock-in-exemptions.store')->name('api.v1.desktop-clock-in-exemptions.store');
+        Route::get('/admin/desktop-sync-rejections', [DesktopSyncRejectionController::class, 'index'])
+            ->middleware(['role:Admin|HR', 'throttle:30,1,api.v1.admin.desktop-sync-rejections.index'])->name('api.v1.admin.desktop-sync-rejections.index');
         Route::get('/admin/desktop-clock-in-exemptions', [DesktopClockInExemptionController::class, 'index'])
             ->middleware(['role:Admin|HR', 'throttle:30,1,api.v1.admin.desktop-clock-in-exemptions.index'])->name('api.v1.admin.desktop-clock-in-exemptions.index');
         Route::get('/admin/desktop-clock-in-exemptions/audit', [DesktopClockInExemptionController::class, 'auditLog'])

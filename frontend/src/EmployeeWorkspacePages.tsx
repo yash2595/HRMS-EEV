@@ -25,6 +25,7 @@ import {
 } from './ClockOutWorkSummary';
 import { EmployeePolicyLibrary } from './PolicyLibrary';
 import { MySessionsPanel } from './RoleWorkspacePages';
+import { useDesktopReadiness } from './desktopReadiness';
 
 type PageItem = { label: string; path: string };
 type PageData = { data?: unknown; meta?: Record<string, unknown> };
@@ -836,15 +837,10 @@ function TaskTimer({ employeeId, onChanged }: { employeeId: number; onChanged: (
   const projects = useQuery({ queryKey: ['employee-task-timer-projects'], queryFn: async () => { const page = await pagedRecords('/api/v1/projects'); return { options: projectOptionsFromResponse(page.rows), truncated: page.truncated }; } });
   const tasks = useQuery({ queryKey: ['employee-task-timer-tasks', project, employeeId], enabled: Boolean(project), queryFn: async () => { const page = await pagedRecords(`/api/v1/projects/${Number(project)}/tasks?assignee_employee_id=${employeeId}`); return { options: taskOptionsFromResponse(page.rows, employeeId), truncated: page.truncated }; } });
   const current = useQuery({ queryKey: ['employee-task-timer'], queryFn: () => api<{data?: Record<string, unknown> | null}>('/api/v1/attendance/me/task-time/current'), refetchInterval: 15_000 });
-  const desktopReadiness = useQuery({
-    queryKey: ['desktop-readiness-status'],
-    queryFn: () => api<{data?: {connected?: boolean; state?: string; message?: string}}>('/api/v1/desktop/status'),
-    enabled: employeeId > 0,
-    staleTime: 5_000,
-    refetchIntervalInBackground: false,
-    retry: false,
-  });
-  const desktopHeartbeatFresh = desktopReadiness.data?.data?.connected === true;
+  // Shared readiness truth — same resolver as App banner/topbar and the
+  // EmployeeWorkspace clock-in gate.
+  const { query: desktopReadinessQuery, readiness: desktopReadiness } = useDesktopReadiness({ enabled: employeeId > 0 });
+  const desktopHeartbeatFresh = desktopReadiness.connected;
   const active = current.data?.data;
   const currentProject = Number(active?.project_id ?? 0);
   const currentTask = Number(active?.project_task_id ?? 0);
@@ -867,7 +863,7 @@ function TaskTimer({ employeeId, onChanged }: { employeeId: number; onChanged: (
   const selectedProject = Number(project);
   const selectedTask = Number(task);
   const canSelect = selectedProject > 0 && selectedTask > 0 && !act.isPending;
-  const canStartOrResume = canSelect && !current.isPending && !current.isError && desktopReadiness.isSuccess && desktopHeartbeatFresh;
+  const canStartOrResume = canSelect && !current.isPending && !current.isError && desktopReadinessQuery.isSuccess && desktopHeartbeatFresh;
   const canCurrent = currentProject > 0 && currentTask > 0 && !act.isPending;
   const selectedProjectName = projects.data?.options.find((item) => item.id === currentProject)?.name;
   const activeTaskTitle = typeof active?.task_title === 'string'
@@ -880,7 +876,7 @@ function TaskTimer({ employeeId, onChanged }: { employeeId: number; onChanged: (
   return <section className="glass-card employee-action-form">
     <div className="att-card-header">
       <h2>Task timer</h2>
-      {desktopReadiness.isError
+      {desktopReadinessQuery.isError
         ? <span className="role-field role-status-badge status-rejected">Desktop unavailable</span>
         : !desktopHeartbeatFresh
           ? <span className="role-field role-status-badge status-pending">Desktop offline</span>
@@ -893,8 +889,10 @@ function TaskTimer({ employeeId, onChanged }: { employeeId: number; onChanged: (
       <strong className="att-stat-value">{current.isPending ? 'Loading timer…' : current.isError ? 'Current timer could not be verified.' : activeTimerSummary}</strong>
     </div>
     {current.isError && <p role="alert" className="inline-error">Timer state is unavailable; start, resume, pause and stop are disabled until it can be checked. <button onClick={() => void current.refetch()}>Retry</button></p>}
-    {desktopReadiness.isError && <p role="alert" className="inline-error">EEV Workforce Desktop status could not be verified. Start, resume and switch stay disabled until status is available. <button onClick={() => void desktopReadiness.refetch()}>Retry</button></p>}
-    {!desktopReadiness.isError && !desktopHeartbeatFresh && <p role="status" className="form-note">{desktopReadiness.data?.data?.message ?? 'To start, resume or switch a task timer, pair and connect EEV Workforce Desktop. Pause and stop remain available for a running timer.'}</p>}
+    {desktopReadinessQuery.isError && <p role="alert" className="inline-error">EEV Workforce Desktop status could not be verified. Start, resume and switch stay disabled until status is available. <button onClick={() => void desktopReadinessQuery.refetch()}>Retry</button></p>}
+    {!desktopReadinessQuery.isError && !desktopHeartbeatFresh && <p role="status" className="form-note">{desktopReadiness.reason === 'device_mismatch'
+      ? 'A different EEV desktop is connected, not the one bound to this browser. Connect this device from the desktop banner to start, resume or switch a task timer. Pause and stop remain available for a running timer.'
+      : desktopReadiness.message ?? 'To start, resume or switch a task timer, pair and connect EEV Workforce Desktop. Pause and stop remain available for a running timer.'}</p>}
     {projects.isError && <p role="alert" className="inline-error">Assigned projects could not be loaded. <button onClick={() => void projects.refetch()}>Retry</button></p>}
     <div className="att-controls-row">
       <label>Active project<select value={project} onChange={(e) => { setProject(e.target.value); setTask(''); }} disabled={projects.isPending || act.isPending}><option value="">Choose a project</option>{projects.data?.options.map((item) => <option key={item.id} value={item.id}>{item.project_code ? `${item.project_code} · ` : ''}{item.name}</option>)}</select></label>
@@ -949,6 +947,7 @@ function AttendanceControls({ employeeId, assignedOfficeId, assignedOfficeName, 
   const [summaryFieldErrors, setSummaryFieldErrors] = useState<Record<string, string[]> | null>(null);
   const [noticeError, setNoticeError] = useState(false);
   const queryClient = useQueryClient();
+  const { readiness: desktopReadiness, refetchReadiness } = useDesktopReadiness();
   const history = useQuery({ queryKey: ['employee-attendance-option-days'], queryFn: () => api<PageData>(attendanceHistoryEndpoint()) });
   const officeHoursQuery = useQuery({
     queryKey: ['office-hours'],
@@ -981,6 +980,14 @@ function AttendanceControls({ employeeId, assignedOfficeId, assignedOfficeName, 
     try {
       let outcomeNote = '';
       if (action === 'start') {
+        // Shared clock-in gate with a fresh recheck before POST (same
+        // as the dashboard): mismatch/stale/error blocks with a reason.
+        const freshReadiness = await refetchReadiness();
+        if (!freshReadiness.connected) {
+          throw new Error(freshReadiness.reason === 'device_mismatch'
+            ? 'Clock-in blocked — a different desktop is connected, not the one bound to this browser. Connect this device from the desktop banner, then clock in.'
+            : `Clock-in blocked — ${freshReadiness.message ?? 'EEV Workforce Desktop is not connected. Connect it from the desktop banner, then clock in.'}`);
+        }
         // Mirror the dashboard flow (overnight audit 2026-12-14): POST
         // without location first — outside the shift the server needs
         // none and the browser must not prompt — capture only on a 422
@@ -1007,23 +1014,13 @@ function AttendanceControls({ employeeId, assignedOfficeId, assignedOfficeName, 
         if (result.data?.id) setSessionId(String(result.data.id));
       } else if (action === 'end') {
         // The task-wise work summary is mandatory (server 422s without it
-        // and adds the entries to the day's TCR draft). Try without a
-        // location first — after office hours the server needs none — and
-        // capture one only if the server asks for it.
-        const postEnd = (loc?: Awaited<ReturnType<typeof location>>) =>
-          api<{ data?: { work_summary_outcome?: { note?: string } } }>(`/api/v1/attendance/work-sessions/${Number(sessionId)}/end`, {
-            method: 'POST',
-            body: JSON.stringify({ work_summary: workSummary ?? [], ...(loc ? { location: loc } : {}) }),
-          });
-        let result: Awaited<ReturnType<typeof postEnd>>;
-        try {
-          result = await postEnd();
-        } catch (error) {
-          const needsLocation = error instanceof ApiError && error.status === 422
-            && Array.isArray(error.errors?.location) && error.errors.location.length > 0;
-          if (!needsLocation) throw error;
-          result = await postEnd(await location());
-        }
+        // and adds the entries to the day's TCR draft). Clock-out NEVER
+        // requires location (whoever clocked in can always clock out) —
+        // no location capture or retry here.
+        const result = await api<{ data?: { work_summary_outcome?: { note?: string } } }>(`/api/v1/attendance/work-sessions/${Number(sessionId)}/end`, {
+          method: 'POST',
+          body: JSON.stringify({ work_summary: workSummary ?? [] }),
+        });
         outcomeNote = result.data?.work_summary_outcome?.note ? ` ${result.data.work_summary_outcome.note}` : '';
         setSummaryOpen(false); setSummaryError(null); setSummaryFieldErrors(null);
         // After-hours overtime logout (dashboard parity): the session just
@@ -1091,7 +1088,8 @@ function AttendanceControls({ employeeId, assignedOfficeId, assignedOfficeName, 
     {activeSessions.length === 0 ? (
       <div className="att-controls-row">
         <label>Work mode<select value={mode} onChange={(e) => setMode(e.target.value)}><option value="office">Office</option><option value="remote">Remote</option><option value="field">Field</option></select></label>
-        <button type="button" className="primary-button" disabled={busy || history.isPending || history.isError || (mode === 'office' && assignedOfficeId === null)} onClick={() => void act('start')}>Start work session</button>
+        <button type="button" className="primary-button" disabled={busy || history.isPending || history.isError || !desktopReadiness.connected || (mode === 'office' && assignedOfficeId === null)} title={!desktopReadiness.connected ? 'Connect EEV Workforce Desktop before clocking in.' : undefined} onClick={() => void act('start')}>Start work session</button>
+        {!desktopReadiness.connected && <p role="status" className="form-note">Clock-in is blocked — {desktopReadiness.reason === 'device_mismatch' ? 'a different desktop is connected, not the one bound to this browser. Connect this device from the desktop banner.' : desktopReadiness.message ?? 'EEV Workforce Desktop must be paired, open and connected before clock-in.'}</p>}
       </div>
     ) : (
       <div className="att-controls-stack">

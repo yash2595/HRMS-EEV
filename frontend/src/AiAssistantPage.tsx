@@ -22,7 +22,11 @@ function errorMessage(error: unknown): string {
   return 'The assistant could not complete the request. No business record was changed.';
 }
 
-function AssistantResultView({ payload }: { payload: Record<string, unknown> }) {
+function AssistantResultView({ payload }: { payload: Record<string, unknown> | null | undefined }) {
+  if (!payload || typeof payload !== 'object') {
+    return <div className="ai-result" aria-live="polite"><h3>Suggestion — review before use</h3>
+      <p className="status">The assistant returned no usable result. Nothing was saved.</p></div>;
+  }
   const feature = String(payload.feature ?? '');
   const status = typeof payload.status === 'string' ? payload.status : '';
 
@@ -131,7 +135,8 @@ export function AiAssistantPage() {
   const assist = useMutation({
     mutationFn: async () => api<AssistantResponse>('/api/v1/ai/assist', { method: 'POST', body: JSON.stringify(assistantRequest(feature, values)) }),
   });
-  const selected = capabilities.data?.features[feature];
+  const features = capabilities.data?.features ?? ({} as Partial<Record<AssistantFeature, Capability>>);
+  const selected = features[feature];
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -150,7 +155,7 @@ export function AiAssistantPage() {
       {!capabilities.data.runtime_configured && <p className="ai-notice" role="status">Local AI is disabled in this environment. No request will be sent until the private local runtime is enabled.</p>}
       <div className="ai-feature-grid" aria-label="Assistant features">
         {assistantFeatures.map((choice) => {
-          const permission = capabilities.data.features[choice.id];
+          const permission = features[choice.id];
           return <button key={choice.id} type="button" className={`ai-feature ${feature === choice.id ? 'active' : ''}`}
             aria-pressed={feature === choice.id} disabled={!permission?.available}
             onClick={() => { setFeature(choice.id); assist.reset(); }}>
@@ -182,7 +187,7 @@ export function AiAssistantPage() {
             <label>To (optional)<input type="date" value={values.to} onChange={(event) => setValues({ ...values, to: event.target.value })} /></label></div>
         </>}
         {assist.isError && <p className="form-error" role="alert">{errorMessage(assist.error)}</p>}
-        {assist.data && <AssistantResultView payload={assist.data.data} />}
+        {assist.data && <AssistantResultView payload={assist.data.data ?? null} />}
         <div className="ai-actions"><button className="primary-button" type="submit" disabled={!capabilities.data.runtime_configured || assist.isPending || !selected.available}>
           {assist.isPending ? 'Preparing suggestion…' : 'Generate suggestion'}
         </button><span>AI cannot approve, submit or update HRMS records.</span></div>

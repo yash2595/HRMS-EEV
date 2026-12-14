@@ -8,6 +8,7 @@ use App\Http\Requests\DesktopHeartbeatRequest;
 use App\Models\DesktopDevice;
 use App\Models\User;
 use App\Services\Desktop\DesktopDeviceService;
+use App\Support\BrowserIdentity;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -16,7 +17,10 @@ class DesktopDeviceController
 {
     public function enroll(CreateDesktopEnrollmentRequest $request, DesktopDeviceService $devices): JsonResponse
     {
-        return response()->json(['data' => $devices->createEnrollment($request->user(), $request->validated())], 201)
+        return response()->json(['data' => $devices->createEnrollment($request->user(), [
+            ...$request->validated(),
+            'browser_fingerprint_hash' => BrowserIdentity::hashFromRequest($request),
+        ])], 201)
             ->header('Cache-Control', 'no-store, private');
     }
 
@@ -37,9 +41,16 @@ class DesktopDeviceController
             'device_name' => ['sometimes', 'string', 'min:1', 'max:120'],
             'platform' => ['sometimes', 'in:windows,macos,linux'],
             'app_version' => ['sometimes', 'nullable', 'string', 'max:32'],
+            // Portal sends true after an explicit Connect click while not
+            // connected: force-replace a fresh-heartbeating ghost device.
+            // Absent/false keeps the backward-compatible 409.
+            'replace_existing' => ['sometimes', 'boolean'],
         ]);
 
-        return response()->json(['data' => $devices->autoPairEnrollment($actor, $data)], 201)
+        return response()->json(['data' => $devices->autoPairEnrollment($actor, [
+            ...$data,
+            'browser_fingerprint_hash' => BrowserIdentity::hashFromRequest($request),
+        ])], 201)
             ->header('Cache-Control', 'no-store, private');
     }
 

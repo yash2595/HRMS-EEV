@@ -3,6 +3,7 @@
 use App\Http\Middleware\AuthenticateBiometricDevice;
 use App\Http\Middleware\AuthenticateJwt;
 use App\Http\Middleware\EnsureAccountIsEligible;
+use App\Http\Middleware\EnsureBrowserIdentity;
 use App\Http\Middleware\EnsureWorkspaceContext;
 use App\Http\Middleware\ForceJsonApiResponses;
 use Illuminate\Foundation\Application;
@@ -49,6 +50,10 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->statefulApi();
         $middleware->redirectGuestsTo(fn (Request $request): ?string => $request->is('api/*') || $request->expectsJson() ? null : '/');
         $middleware->api(prepend: [ForceJsonApiResponses::class]);
+        // Stable per-browser identity cookie for desktop locality
+        // binding (2026-12-14 cross-machine incident).
+        $middleware->api(append: [EnsureBrowserIdentity::class]);
+        $middleware->web(append: [EnsureBrowserIdentity::class]);
         $middleware->alias([
             'account.eligible' => EnsureAccountIsEligible::class,
             'workspace.context' => EnsureWorkspaceContext::class,

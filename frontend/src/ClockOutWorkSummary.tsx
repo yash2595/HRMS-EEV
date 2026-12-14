@@ -244,15 +244,39 @@ export function isOvertimeSessionFor(
   if (officeHours?.is_after_hours === true) return true;
   const checkInMs = utcMs(checkInAtUtc);
   if (!Number.isFinite(checkInMs)) return false;
-  const start = officeHours?.start ?? '09:00';
-  const end = officeHours?.end ?? '18:00';
-  const local = new Date(checkInMs + 5.5 * 60 * 60 * 1000); // IST (Asia/Kolkata, no DST)
+  const parseMinutes = (value: string | undefined, fallback: number): number => {
+    const match = /^(\d{1,2}):(\d{2})/.exec(value ?? '');
+    if (!match) return fallback;
+    const minutes = Number(match[1]) * 60 + Number(match[2]);
+    return minutes >= 0 && minutes < 24 * 60 ? minutes : fallback;
+  };
+  const startMinutes = parseMinutes(officeHours?.start, 9 * 60);
+  const endMinutes = parseMinutes(officeHours?.end, 18 * 60);
+  // A 24-hour window (start === end) has no outside.
+  if (startMinutes === endMinutes) return false;
+  // Local minutes in the office timezone (not a hardcoded IST offset);
+  // fall back to Asia/Kolkata when the zone is missing/invalid.
+  let minutes: number;
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: officeHours?.timezone || 'Asia/Kolkata',
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).formatToParts(new Date(checkInMs));
+    const hour = Number(parts.find((part) => part.type === 'hour')?.value ?? '0') % 24;
+    const minute = Number(parts.find((part) => part.type === 'minute')?.value ?? '0');
+    minutes = hour * 60 + minute;
+  } catch {
+    const local = new Date(checkInMs + 5.5 * 60 * 60 * 1000);
+    minutes = local.getUTCHours() * 60 + local.getUTCMinutes();
+  }
   // No weekend shortcut: the common shift may cover all 7 days, and the
   // server flag already reports weekly-off/holiday as after-hours.
-  const minutes = local.getUTCHours() * 60 + local.getUTCMinutes();
-  const [startH, startM] = start.split(':').map(Number);
-  const [endH, endM] = end.split(':').map(Number);
-  return minutes < startH * 60 + startM || minutes >= endH * 60 + endM;
+  if (startMinutes < endMinutes) {
+    return minutes < startMinutes || minutes >= endMinutes;
+  }
+  // Overnight window (e.g. 22:00-06:00): inside wraps past midnight, so
+  // overtime is the plain daytime gap between end and start.
+  return minutes >= endMinutes && minutes < startMinutes;
 }
 
 /**

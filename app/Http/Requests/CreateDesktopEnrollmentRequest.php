@@ -26,6 +26,7 @@ class CreateDesktopEnrollmentRequest extends FormRequest
             'device_name' => ['required', 'string', 'min:1', 'max:120'],
             'platform' => ['required', 'in:windows,macos,linux'],
             'app_version' => ['nullable', 'string', 'max:32'],
+            'replace_existing' => ['sometimes', 'boolean'],
         ];
     }
 }

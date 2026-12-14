@@ -50,7 +50,7 @@ class AdminDashboardLiveService
     ) {}
 
     /** @return array<string, mixed> */
-    public function live(User $actor): array
+    public function live(User $actor, int $perPage = 200, int $page = 1): array
     {
         abort_unless($this->live->canSeeOrgSnapshot($actor), 403);
 
@@ -63,27 +63,40 @@ class AdminDashboardLiveService
             'timezone' => $timezone,
             'generated_at_utc' => $now->toIso8601String(),
             'refresh_interval_ms' => 15000,
-            'presence' => $this->presence($today, $now),
+            'presence' => $this->presence($today, $now, min(max($perPage, 1), 500), max($page, 1)),
             'late_logins' => $this->lateLogins($today, $now),
             'overtime' => $this->overtime($today),
         ];
     }
 
-    /** @return array<string, mixed> */
-    private function presence(string $today, CarbonImmutable $now): array
+    /**
+     * Presence rows are capped/paginated (default 200, max 500) with
+     * meta total; counts stay organisation-wide. Today seconds are
+     * fetched only for the returned page, and the countable-interval
+     * filter uses a window-function join instead of a per-interval
+     * correlated subquery.
+     *
+     * @return array<string, mixed>
+     */
+    private function presence(string $today, CarbonImmutable $now, int $perPage = 200, int $page = 1): array
     {
         $onlineSeconds = $this->policies->desktopPresenceOnlineSeconds();
+        $futureBound = $now->addSeconds(max(0, (int) config('desktop.maximum_future_skew_seconds', 30)));
 
         $employees = Employee::query()
-            ->with(['user', 'designation.department'])
+            ->with(['user:id,name', 'designation:id,department_id', 'designation.department:id,name'])
             ->where('status', 'active')->whereNull('archived_at')->whereNull('employment_ended_at')
-            ->orderBy('id')->get();
+            ->orderBy('id')
+            ->get(['id', 'user_id', 'designation_id', 'employee_number', 'first_name', 'last_name']);
 
         $devices = DesktopDevice::query()->where('status', 'active')
+            ->whereNotNull('access_token_id')
+            ->where('credential_expires_at_utc', '>', $now->format('Y-m-d H:i:s.u'))
             ->whereNotNull('last_heartbeat_at_utc')
             ->orderByDesc('last_heartbeat_at_utc')
             ->get(['employee_id', 'device_name', 'last_heartbeat_at_utc', 'last_activity_state'])
-            ->unique('employee_id');
+            ->unique('employee_id')
+            ->keyBy('employee_id');
 
         $openSessions = AttendanceSession::query()
             ->join('attendance_days as days', 'days.id', '=', 'attendance_sessions.attendance_day_id')
@@ -94,38 +107,18 @@ class AdminDashboardLiveService
             ->get(['attendance_sessions.employee_id', 'attendance_sessions.check_in_at_utc'])
             ->keyBy('employee_id');
 
-        $intervals = DesktopActivityInterval::query()
-            ->join('attendance_days as days', 'days.id', '=', 'desktop_activity_intervals.attendance_day_id')
-            ->where('days.work_date', $today)
-            ->whereRaw('(SELECT policy_decisions.countable FROM attendance_policy_decisions AS policy_decisions WHERE policy_decisions.desktop_activity_interval_id = desktop_activity_intervals.id ORDER BY policy_decisions.evaluated_at_utc DESC, policy_decisions.id DESC LIMIT 1) = ?', [1])
-            ->get(['desktop_activity_intervals.employee_id', 'desktop_activity_intervals.activity_state', 'desktop_activity_intervals.started_at_utc', 'desktop_activity_intervals.ended_at_utc']);
-
-        $todaySeconds = [];
-        $idleSince = [];
-        foreach ($intervals as $row) {
-            $id = (int) $row->employee_id;
-            $seconds = CarbonImmutable::parse($row->ended_at_utc)->getTimestamp()
-                - CarbonImmutable::parse($row->started_at_utc)->getTimestamp();
-            $todaySeconds[$id] ??= ['active_seconds' => 0, 'idle_seconds' => 0];
-            if ($row->activity_state === 'system_active') {
-                $todaySeconds[$id]['active_seconds'] += $seconds;
-            } elseif ($row->activity_state === 'system_idle') {
-                $todaySeconds[$id]['idle_seconds'] += $seconds;
-                $started = CarbonImmutable::parse($row->started_at_utc);
-                if (! isset($idleSince[$id]) || $started->lessThan($idleSince[$id])) {
-                    $idleSince[$id] = $started;
-                }
-            }
-        }
-
         $rows = [];
         $counts = ['active' => 0, 'idle' => 0, 'offline' => 0];
         foreach ($employees as $employee) {
             $id = (int) $employee->getKey();
-            $device = $devices->firstWhere('employee_id', $id);
+            $device = $devices->get($id);
             $session = $openSessions->get($id);
-            $fresh = $device !== null && $device->last_heartbeat_at_utc !== null
-                && CarbonImmutable::parse($device->last_heartbeat_at_utc)->addSeconds($onlineSeconds)->greaterThanOrEqualTo($now);
+            $heartbeatAt = $device?->last_heartbeat_at_utc === null
+                ? null
+                : CarbonImmutable::parse($device->last_heartbeat_at_utc)->utc();
+            $fresh = $heartbeatAt !== null
+                && $heartbeatAt->addSeconds($onlineSeconds)->greaterThanOrEqualTo($now)
+                && $heartbeatAt->lessThanOrEqualTo($futureBound);
             $presence = 'offline';
             if ($session !== null && $fresh) {
                 $presence = $device->last_activity_state === 'system_idle' ? 'idle' : 'active';
@@ -142,11 +135,10 @@ class AdminDashboardLiveService
                 'clocked_in' => $session !== null,
                 'clock_in_at_utc' => $session === null ? null : CarbonImmutable::parse($session->check_in_at_utc)->utc()->toIso8601String(),
                 'device_name' => $device?->device_name,
-                'last_heartbeat_at_utc' => $device?->last_heartbeat_at_utc === null ? null : CarbonImmutable::parse($device->last_heartbeat_at_utc)->utc()->toIso8601String(),
-                'idle_since_utc' => $presence === 'idle' && isset($idleSince[$id])
-                    ? $idleSince[$id]->utc()->toIso8601String() : null,
-                'today_active_seconds' => (int) ($todaySeconds[$id]['active_seconds'] ?? 0),
-                'today_idle_seconds' => (int) ($todaySeconds[$id]['idle_seconds'] ?? 0),
+                'last_heartbeat_at_utc' => $heartbeatAt?->toIso8601String(),
+                'idle_since_utc' => null,
+                'today_active_seconds' => 0,
+                'today_idle_seconds' => 0,
             ];
         }
 
@@ -155,7 +147,57 @@ class AdminDashboardLiveService
         usort($rows, static fn (array $a, array $b): int => ($order[$a['presence']] <=> $order[$b['presence']])
             ?: strcasecmp((string) $a['full_name'], (string) $b['full_name']));
 
-        return ['counts' => $counts, 'employees' => $rows];
+        $total = count($rows);
+        $pageRows = array_slice($rows, ($page - 1) * $perPage, $perPage);
+        $pageEmployeeIds = array_column($pageRows, 'employee_id');
+
+        if ($pageEmployeeIds !== []) {
+            $latestDecisions = DB::table('attendance_policy_decisions')
+                ->select('desktop_activity_interval_id', 'countable')
+                ->selectRaw('ROW_NUMBER() OVER (PARTITION BY desktop_activity_interval_id ORDER BY evaluated_at_utc DESC, id DESC) AS rn');
+            $intervals = DesktopActivityInterval::query()
+                ->join('attendance_days as days', 'days.id', '=', 'desktop_activity_intervals.attendance_day_id')
+                ->joinSub($latestDecisions, 'latest_decisions', function ($join): void {
+                    $join->on('latest_decisions.desktop_activity_interval_id', '=', 'desktop_activity_intervals.id')
+                        ->where('latest_decisions.rn', 1)
+                        ->where('latest_decisions.countable', 1);
+                })
+                ->where('days.work_date', $today)
+                ->whereIn('desktop_activity_intervals.employee_id', $pageEmployeeIds)
+                ->get(['desktop_activity_intervals.employee_id', 'desktop_activity_intervals.activity_state', 'desktop_activity_intervals.started_at_utc', 'desktop_activity_intervals.ended_at_utc']);
+
+            $todaySeconds = [];
+            $idleSince = [];
+            foreach ($intervals as $row) {
+                $id = (int) $row->employee_id;
+                $seconds = CarbonImmutable::parse($row->ended_at_utc)->getTimestamp()
+                    - CarbonImmutable::parse($row->started_at_utc)->getTimestamp();
+                $todaySeconds[$id] ??= ['active_seconds' => 0, 'idle_seconds' => 0];
+                if ($row->activity_state === 'system_active') {
+                    $todaySeconds[$id]['active_seconds'] += $seconds;
+                } elseif ($row->activity_state === 'system_idle') {
+                    $todaySeconds[$id]['idle_seconds'] += $seconds;
+                    $started = CarbonImmutable::parse($row->started_at_utc);
+                    if (! isset($idleSince[$id]) || $started->lessThan($idleSince[$id])) {
+                        $idleSince[$id] = $started;
+                    }
+                }
+            }
+            foreach ($pageRows as &$row) {
+                $id = $row['employee_id'];
+                $row['today_active_seconds'] = (int) ($todaySeconds[$id]['active_seconds'] ?? 0);
+                $row['today_idle_seconds'] = (int) ($todaySeconds[$id]['idle_seconds'] ?? 0);
+                $row['idle_since_utc'] = $row['presence'] === 'idle' && isset($idleSince[$id])
+                    ? $idleSince[$id]->utc()->toIso8601String() : null;
+            }
+            unset($row);
+        }
+
+        return [
+            'counts' => $counts,
+            'employees' => array_values($pageRows),
+            'meta' => ['total' => $total, 'per_page' => $perPage, 'current_page' => $page],
+        ];
     }
 
     /** @return array<string, mixed> */
@@ -166,18 +208,28 @@ class AdminDashboardLiveService
             ->where('work_date', $today)
             ->orderBy('employee_id')->get();
 
+        // Batch: one sessions query + one breaks query for all of
+        // today's days instead of two queries per employee.
+        $dayIds = $days->pluck('id')->all();
+        $sessionsByDay = $dayIds === [] ? collect() : AttendanceSession::query()
+            ->whereIn('attendance_day_id', $dayIds)
+            ->where('status', 'active')
+            ->whereNotNull('check_in_at_utc')
+            ->orderBy('check_in_at_utc')
+            ->get(['attendance_day_id', 'check_in_at_utc', 'check_out_at_utc'])
+            ->groupBy('attendance_day_id');
+        $breaksByDay = $dayIds === [] ? collect() : DB::table('attendance_break_sessions')
+            ->whereIn('attendance_day_id', $dayIds)->where('status', 'ended')
+            ->get(['attendance_day_id', 'started_at_utc', 'ended_at_utc'])
+            ->groupBy('attendance_day_id');
+
         $rows = [];
         foreach ($days as $day) {
             $employee = $day->employee;
             if (! $employee instanceof Employee || $employee->status !== 'active') {
                 continue;
             }
-            $sessions = AttendanceSession::query()
-                ->where('attendance_day_id', $day->getKey())
-                ->where('status', 'active')
-                ->whereNotNull('check_in_at_utc')
-                ->orderBy('check_in_at_utc')
-                ->get(['check_in_at_utc', 'check_out_at_utc']);
+            $sessions = $sessionsByDay->get($day->getKey(), collect());
             if ($sessions->isEmpty()) {
                 continue;
             }
@@ -189,9 +241,7 @@ class AdminDashboardLiveService
             if ($schedule === null || (bool) ($schedule['is_weekly_off'] ?? false) || ! isset($schedule['start_at_utc'])) {
                 continue;
             }
-            $breaks = DB::table('attendance_break_sessions')
-                ->where('attendance_day_id', $day->getKey())->where('status', 'ended')
-                ->get(['started_at_utc', 'ended_at_utc'])
+            $breaks = $breaksByDay->get($day->getKey(), collect())
                 ->map(fn ($row): array => ['started_at_utc' => $row->started_at_utc, 'ended_at_utc' => $row->ended_at_utc])
                 ->all();
             $calc = $this->summary->calculate(

@@ -53,6 +53,20 @@ function render(status) {
   deviceControls.hidden = !status.paired;
   if (linkSection) linkSection.hidden = Boolean(status.paired);
   document.querySelector('#open-portal').hidden = !status.paired || status.sessionBound || !status.portalUrl;
+  // Unpaired devices get the portal button too: pairing starts in the
+  // portal, so hiding it until paired left employees with no next step.
+  const openPortalPair = document.querySelector('#open-portal-pair');
+  if (openPortalPair) openPortalPair.hidden = Boolean(status.paired) || !status.portalUrl;
+  const unpairedReasonEl = document.querySelector('#unpaired-reason');
+  if (unpairedReasonEl) unpairedReasonEl.textContent = status.paired ? '' : (status.unpairedReason ?? '');
+  const buildProfileEl = document.querySelector('#build-profile');
+  if (buildProfileEl) {
+    buildProfileEl.textContent = [
+      status.buildMode ? `Build: ${status.buildMode}` : null,
+      status.profileDirectory ? `Profile: ${status.profileDirectory}` : null,
+      status.appVersion ? `v${status.appVersion}` : null,
+    ].filter(Boolean).join(' · ');
+  }
   document.querySelector('#pause-collection').textContent = status.collectionPaused ? 'Resume collection' : 'Pause collection';
   const locationControls = document.querySelector('#location-controls');
   const locationConsent = document.querySelector('#share-office-location');
@@ -207,6 +221,7 @@ applyLinkButton.addEventListener('click', async () => {
   });
 });
 document.querySelector('#open-portal').addEventListener('click', () => run(() => window.workModeDesktop.openPortal()));
+document.querySelector('#open-portal-pair')?.addEventListener('click', () => run(() => window.workModeDesktop.openPortal()));
 document.querySelector('#sync-now').addEventListener('click', () => run(() => window.workModeDesktop.syncNow()));
 document.querySelector('#pause-collection').addEventListener('click', () => run(() => window.workModeDesktop.setPaused(!currentStatus?.collectionPaused)));
 document.querySelector('#share-office-location').addEventListener('change', (event) => {

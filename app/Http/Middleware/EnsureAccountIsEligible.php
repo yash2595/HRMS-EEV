@@ -92,6 +92,7 @@ class EnsureAccountIsEligible
             $session->regenerateToken();
 
             return response()->json([
+                'code' => 'session_replaced',
                 'message' => 'This account was signed in on another device. Sign in again to use the current session.',
             ], 401);
         }

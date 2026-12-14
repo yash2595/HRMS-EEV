@@ -33,7 +33,7 @@ function installFetchMock(handlers: {
     if (url.includes('/api/v1/desktop/status')) {
       const connected = statusSequence[Math.min(statusCalls, statusSequence.length - 1)];
       statusCalls += 1;
-      return jsonResponse({ data: { connected, state: connected ? 'connected' : 'not_connected' } });
+      return jsonResponse({ data: { connected, state: connected ? 'connected' : 'not_connected', device_id: 24, max_age_seconds: 90, last_heartbeat_at_utc: new Date().toISOString() } });
     }
     return jsonResponse({ data: [] });
   });
@@ -69,6 +69,13 @@ describe('useDesktopConnect', () => {
 
     // One auto-pair POST, then the deep link opened — no copy-paste step.
     expect(autoPairCallCount()).toBe(1);
+    // Connect while not connected must force-replace a ghost pairing:
+    // payload carries replace_existing=true (server revokes + audits).
+    const calls = (globalThis.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls;
+    const autoPairCall = calls.find((call) => String(call[0]).includes('/api/v1/desktop/enrollments/auto-pair'));
+    const init = autoPairCall?.[1] as { method?: string; body?: string } | undefined;
+    expect(init?.method).toBe('POST');
+    expect(JSON.parse(init?.body ?? '{}')).toEqual({ platform: 'windows', replace_existing: true });
     expect(navigate).toHaveBeenCalledTimes(1);
     expect(navigate).toHaveBeenCalledWith(LAUNCH_URL);
     expect(result.current.status).toBe('launched');

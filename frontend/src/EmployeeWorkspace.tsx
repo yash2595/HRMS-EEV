@@ -11,6 +11,7 @@ import {
   type LogoutWorkSummaryEntry,
 } from './ClockOutWorkSummary';
 import { useLiveUpdates } from './liveUpdates';
+import { presenceRowForReadiness, useDesktopReadiness, type DesktopReadiness } from './desktopReadiness';
 import { shiftTargetSeconds } from './workdayTimer';
 import {
   DonutChart,
@@ -84,10 +85,31 @@ function asString(value: unknown): string | null {
 }
 
 /** Human-readable clock-in block reason per server error_code (from /api/v1/desktop/status and the 409 response). */
-function desktopClockInBlockHelp(code: string | null | undefined): { title: string; next: string } | null {
+function desktopClockInBlockHelp(code: string | null | undefined, readiness?: DesktopReadiness): { title: string; next: string } | null {
+  // Client-side readiness failures first: they are the exact reason the
+  // shared resolver blocked clock-in even when the server boolean said
+  // connected (mismatch / stale heartbeat / stale cached status).
+  switch (readiness?.reason) {
+    case 'another_device':
+      return { title: 'Another device is connected', next: 'This computer is not paired. Use “Pair this device” in the desktop banner to pair this computer, then clock in here.' };
+    case 'device_mismatch':
+      return { title: 'A different desktop is connected', next: 'The connected EEV desktop is not the one bound to this browser. Use “Connect EEV Desktop” in the desktop banner to link this device, then clock in.' };
+    case 'heartbeat_stale':
+      return { title: 'Desktop heartbeat is stale', next: 'Keep EEV Workforce Desktop open and wait a few seconds for a fresh heartbeat, then clock in.' };
+    case 'stale_data':
+      return { title: 'Desktop status is stale', next: 'The last desktop status check is too old to trust. Wait for it to refresh (or reload the page), then clock in.' };
+    case 'status_error':
+      return { title: 'Desktop status could not be verified', next: 'The portal could not reach the desktop status service. Check your connection and try again — clock-in stays blocked until the desktop is verified.' };
+    case 'checking':
+      return { title: 'Checking desktop connection', next: 'Wait a moment while the portal verifies your EEV desktop, then clock in.' };
+    default:
+      break;
+  }
   switch (code) {
     case 'DESKTOP_NOT_PAIRED':
       return { title: 'Desktop not paired', next: 'Install EEV Workforce Desktop and pair it once (use “Pair this desktop” in the desktop banner), then open it.' };
+    case 'DESKTOP_OTHER_DEVICE_CONNECTED':
+      return { title: 'Another device is connected', next: 'This computer is not paired. Use “Pair this device” in the desktop banner to pair this computer, then clock in here.' };
     case 'DESKTOP_NOT_CONNECTED':
       return { title: 'Desktop not connected', next: 'Open EEV Workforce Desktop so it can link to this signed-in portal session, then wait for it to connect.' };
     case 'DESKTOP_HEARTBEAT_STALE':
@@ -209,18 +231,15 @@ export function EmployeeWorkspaceDashboard({
     retry: false,
   });
 
-  const desktopReadinessQuery = useQuery({
-    queryKey: ['desktop-readiness-status'],
-    queryFn: () => api<{ data?: { connected?: boolean; state?: string; code?: string | null; message?: string } }>('/api/v1/desktop/status'),
-    staleTime: 5_000,
-    refetchInterval: 5_000,
-    refetchOnWindowFocus: true,
-    retry: false,
-  });
-  const desktopReady = desktopReadinessQuery.data?.data?.connected === true;
-  const desktopReadinessCode = desktopReadinessQuery.data?.data?.code ?? null;
-  const desktopBlock = desktopReady ? null : desktopClockInBlockHelp(desktopReadinessCode);
-  const desktopReadinessMessage = desktopReadinessQuery.data?.data?.message ?? 'EEV Workforce Desktop must be installed, paired, open, and connected before you can clock in.';
+  // Shared readiness truth — identical resolver to the App banner/topbar
+  // and the TaskTimer, so the clock-in gate can never disagree with them.
+  const { readiness: desktopReadiness, refetchReadiness } = useDesktopReadiness();
+  const desktopReady = desktopReadiness.connected;
+  const desktopReadinessCode = desktopReadiness.code ?? null;
+  const desktopBlock = desktopReady ? null : desktopClockInBlockHelp(desktopReadinessCode, desktopReadiness);
+  const desktopReadinessMessage = desktopBlock
+    ? `${desktopBlock.title}. ${desktopBlock.next}`
+    : desktopReadiness.message ?? 'EEV Workforce Desktop must be installed, paired, open, and connected before you can clock in.';
 
   // Org-wide office hours: after hours, an open session is overtime work.
   const officeHoursQuery = useQuery({
@@ -279,7 +298,7 @@ export function EmployeeWorkspaceDashboard({
 
   const presenceQuery = useQuery({
     queryKey: ['employee-dashboard-desktop-presence', userId, workspaceId],
-    queryFn: () => api<{ data?: { device_name?: string; connection_state?: string; work_state?: string; today_active_seconds?: number; today_idle_seconds?: number; today_productivity_percent?: number | null; last_heartbeat_at_utc?: string | null }[] }>('/api/v1/desktop/presence?per_page=5'),
+    queryFn: () => api<{ data?: { device_id?: number | null; device_name?: string; connection_state?: string; work_state?: string; today_active_seconds?: number; today_idle_seconds?: number; today_productivity_percent?: number | null; last_heartbeat_at_utc?: string | null }[] }>('/api/v1/desktop/presence?per_page=5'),
     refetchInterval: 15_000,
     refetchIntervalInBackground: false,
     retry: false,
@@ -531,6 +550,17 @@ export function EmployeeWorkspaceDashboard({
       workSummary?: LogoutWorkSummaryEntry[];
     }) => {
       if (kind === 'checkin') {
+        // Fresh readiness recheck immediately before POST: the cached
+        // status that enabled the button may already be stale, and a
+        // mismatch/stale heartbeat must block with a clear reason
+        // instead of a server 409 (or worse, a wrong-device clock-in).
+        const freshReadiness = await refetchReadiness();
+        if (!freshReadiness.connected) {
+          const block = desktopClockInBlockHelp(freshReadiness.code, freshReadiness);
+          throw new Error(block
+            ? `Clock-in blocked — ${block.title}. ${block.next}`
+            : 'Clock-in blocked — EEV Workforce Desktop is not connected. Connect it from the desktop banner, then clock in.');
+        }
         let cachedLocation: Awaited<ReturnType<typeof getGeoLocation>> | undefined;
         const submitClockIn = async () => {
           const postClockIn = (loc?: Awaited<ReturnType<typeof getGeoLocation>>) =>
@@ -618,17 +648,16 @@ export function EmployeeWorkspaceDashboard({
         // The task-wise work summary is mandatory: the server 422s
         // (WORK_SUMMARY_REQUIRED) without it and adds the entries to the
         // day's TCR draft on success.
-        const postCheckout = (loc?: Awaited<ReturnType<typeof getGeoLocation>>) =>
-          api(`/api/v1/attendance/work-sessions/${activeSession.id}/end`, {
+        // Clock-out NEVER requires location (whoever clocked in can
+        // always clock out) — no location capture or retry here.
+        return {
+          payload: await api(`/api/v1/attendance/work-sessions/${activeSession.id}/end`, {
             method: 'POST',
-            body: JSON.stringify({ work_summary: workSummary ?? [], ...(loc ? { location: loc } : {}) }),
-          });
-        try {
-          return { payload: await postCheckout(), activityStarted: null, activityError: null };
-        } catch (error) {
-          if (!isLocationValidationError(error)) throw error;
-          return { payload: await postCheckout(await getGeoLocation()), activityStarted: null, activityError: null };
-        }
+            body: JSON.stringify({ work_summary: workSummary ?? [] }),
+          }),
+          activityStarted: null,
+          activityError: null,
+        };
       }
       if (kind === 'break-start') {
         return { payload: await api(`/api/v1/attendance/work-sessions/${activeSession.id}/breaks`, {
@@ -916,7 +945,10 @@ export function EmployeeWorkspaceDashboard({
     return Number.isFinite(fromLive) ? Math.round(fromLive) : null;
   })();
   const breakdownProductivityPct = countedProductivityPct ?? liveProductivityPct;
-  const presenceDevice = presenceQuery.data?.data?.[0];
+  // Only the presence row for the verified readiness device may be
+  // shown; never a raw first-row fallback (Online/System active while
+  // the status says disconnected was the Dec 2026 contradiction).
+  const presenceDevice = presenceRowForReadiness(presenceQuery.data?.data, desktopReadiness);
 
   // Productive Hours (audit #12): Login − Idle − Break. Prefer the server's
   // named fields when present; otherwise compute from the same buckets, so
@@ -1349,17 +1381,17 @@ export function EmployeeWorkspaceDashboard({
               : 'Non-System Work selected: EEV tracking will NOT run; this time is recorded as manual Non-System Work. Switch to System Work to track.'}
           </small>
           <div className="ch" style={{ marginTop: 12, fontSize: 12, borderRadius: 14 }}>
-            {presenceDevice || desktopReady ? (
+            {desktopReady ? (
               <div>
-                {/* Same connected source as the banner (desktop/status): the
-                    presence list's first device can be a stale/other device
-                    and contradicted the banner with "Offline · Unknown". */}
-                <b>Desktop ({presenceDevice?.device_name ?? 'EEV Workforce Desktop'})</b>: {desktopReady
-                  ? <>Connected · {activeSession ? formatEnumText(activityMode.toLowerCase()) : 'Ready to clock in'}</>
-                  : <>{formatEnumText(String(presenceDevice?.connection_state ?? 'unknown'))} · {formatEnumText(String(presenceDevice?.work_state ?? 'unknown'))}</>}
+                <b>Desktop ({presenceDevice?.device_name ?? 'EEV Workforce Desktop'})</b>: Connected · {activeSession ? formatEnumText(activityMode.toLowerCase()) : 'Ready to clock in'}
+                {presenceDevice?.work_state ? <> · {formatEnumText(presenceDevice.work_state)}</> : null}
                 {liveProductivityPct !== null ? <span style={{ color: '#5ee0a0', fontWeight: 700 }}> · {liveProductivityPct}% observed input</span> : null}
               </div>
-            ) : 'EEV Workforce Desktop must be installed, paired, open, and connected before either work mode can clock in.'}
+            ) : (
+              <div>
+                <b>Desktop not connected</b>: {desktopBlock ? `${desktopBlock.title}. ${desktopBlock.next}` : 'EEV Workforce Desktop must be installed, paired, open, and connected before either work mode can clock in.'}
+              </div>
+            )}
             <small style={{ display: 'block', marginTop: 6 }}>Both tracked and manual activity require an active paired EEV desktop with a fresh server heartbeat.</small>
           </div>
         </section>

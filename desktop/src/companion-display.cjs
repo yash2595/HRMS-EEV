@@ -46,7 +46,9 @@ function connectionPresentation(status = {}) {
           : handoffRetrying ? 'The HRMS is reachable, but the secure portal link did not finish. Keep the portal and EEV open; EEV will retry automatically. Work time starts only after the link and System Work authorization are confirmed.'
           : waitingForSignIn ? 'Sign in to the EEV portal with the same employee account that paired this computer. Keep the portal and companion open; they connect automatically. Then clock in and select System Work to start tracking.'
           : notClockedIn ? 'This computer is paired and linked to your portal session, but you are not clocked in to System Work, so nothing is being recorded. Next step: in the portal select System Work (and Office or Remote/WFH), then click “Clock in” — tracking starts automatically within about 10 seconds. Already clocked in? Check you are not on break or in Non-System Work, then refresh the portal.'
-            : 'Pair this device with your HRMS portal account below.';
+            : (typeof status.unpairedReason === 'string' && status.unpairedReason
+              ? status.unpairedReason
+              : 'This computer is not paired. Click “Open portal to pair”, sign in to the HRMS portal, and pair this desktop; tracking starts only after pairing, portal sign-in and System Work clock-in.');
   const pill = status.suspended ? 'System suspended'
     : status.screenLocked ? 'Screen locked'
       : tracking ? (status.state === 'idle' ? 'Idle (No input)' : 'Active (Input observed)')

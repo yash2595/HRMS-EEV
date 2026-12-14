@@ -49,7 +49,7 @@ class DeliverNotificationEmail implements ShouldQueue
             $data = json_decode($row->data, true, flags: JSON_THROW_ON_ERROR);
             $ruleEnabled = DB::table('notification_rules')->where('event_key', $data['event_key'] ?? '')
                 ->where('status', 'active')->where('enabled', true)->whereJsonContains('channels', 'email')->exists();
-            if (! $user?->canCompleteAuthentication() || ! $publisher->smtpConfigured() || ! $ruleEnabled
+            if (! $user?->canCompleteAuthentication() || ! $publisher->mailConfigured() || ! $ruleEnabled
                 || ! $this->stillRelevant($row, $data, $publisher)) {
                 DB::table('notifications')->where('id', $row->id)->update([
                     'delivery_status' => 'suppressed', 'last_error_code' => 'recipient_or_mail_unavailable', 'updated_at' => now('UTC'),

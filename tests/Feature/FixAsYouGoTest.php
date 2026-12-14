@@ -269,7 +269,7 @@ class FixAsYouGoTest extends TestCase
             $result->throw();
             $values = [];
             foreach (explode("\n", $result->output()) as $line) {
-                if (preg_match('/^\s*(expire_on_close|secure)\s+\.+ (.+?)\s*$/', $line, $m) === 1) {
+                if (preg_match('/^\s*(expire_on_close|secure|lifetime)\s+\.+ (.+?)\s*$/', $line, $m) === 1) {
                     $values[$m[1]] = trim($m[2]);
                 }
             }
@@ -277,19 +277,30 @@ class FixAsYouGoTest extends TestCase
             return $values;
         };
 
-        // Local rehearsal default: session survives browser close.
-        $local = $show(['APP_ENV' => 'local', 'SESSION_EXPIRE_ON_CLOSE' => '']);
+        // Hermetic vs the local .env: every session env key is passed
+        // explicitly (blank = unset) so developer .env values can never
+        // leak into these assertions.
+        $blank = ['SESSION_EXPIRE_ON_CLOSE' => '', 'SESSION_LIFETIME' => '', 'SESSION_SECURE_COOKIE' => ''];
+
+        // Local default: session survives browser close, 480-min lifetime.
+        $local = $show(['APP_ENV' => 'local'] + $blank);
         $this->assertSame('false', $local['expire_on_close'] ?? null);
         $this->assertSame('false', $local['secure'] ?? null);
+        $this->assertSame('480', $local['lifetime'] ?? null);
 
-        // Production default: expires on close + secure cookie.
-        $prod = $show(['APP_ENV' => 'production']);
-        $this->assertSame('true', $prod['expire_on_close'] ?? null);
+        // Production with blank env (2026-12-14 decision): expire_on_close
+        // false (survives browser close), secure cookie true, 480-min
+        // lifetime — a blank dashboard/.env entry counts as unset.
+        $prod = $show(['APP_ENV' => 'production'] + $blank);
+        $this->assertSame('false', $prod['expire_on_close'] ?? null);
         $this->assertSame('true', $prod['secure'] ?? null);
+        $this->assertSame('480', $prod['lifetime'] ?? null);
 
         // Explicit env always wins, even in production.
-        $optOut = $show(['APP_ENV' => 'production', 'SESSION_EXPIRE_ON_CLOSE' => 'false']);
-        $this->assertSame('false', $optOut['expire_on_close'] ?? null);
+        $optOut = $show(['APP_ENV' => 'production', 'SESSION_EXPIRE_ON_CLOSE' => 'true', 'SESSION_LIFETIME' => '60', 'SESSION_SECURE_COOKIE' => '']);
+        $this->assertSame('true', $optOut['expire_on_close'] ?? null);
+        $this->assertSame('60', $optOut['lifetime'] ?? null);
+        $this->assertSame('true', $optOut['secure'] ?? null);
     }
 
     // ---------------------------------------------------------------- H5

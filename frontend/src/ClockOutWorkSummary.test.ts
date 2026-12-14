@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   composeOvertimeReport,
+  isOvertimeSessionFor,
   logoutSummaryBlockers,
   logoutSummaryIsValid,
   mapServerRowErrors,
@@ -167,5 +168,30 @@ describe('server error mapping', () => {
     expect(mapped.rowErrors).toEqual({ 0: ['Too many minutes.'], 1: ['Note rejected.'] });
     expect(mapped.general).toEqual(['Summary invalid.']);
     expect(mapServerRowErrors(null)).toEqual({ rowErrors: {}, general: [] });
+  });
+});
+
+describe('isOvertimeSessionFor overnight wrap + timezone', () => {
+  const nightShift = { start: '22:00', end: '06:00', timezone: 'Asia/Kolkata', is_after_hours: false };
+  it('treats the wrapped window as inside, not always-overtime', () => {
+    // 23:30 IST = 18:00 UTC, 02:00 IST = 20:30 UTC previous day: inside.
+    expect(isOvertimeSessionFor('2026-12-14T18:00:00Z', nightShift)).toBe(false);
+    expect(isOvertimeSessionFor('2026-12-14T20:30:00Z', nightShift)).toBe(false);
+    // 12:00 IST = 06:30 UTC: outside the night window.
+    expect(isOvertimeSessionFor('2026-12-14T06:30:00Z', nightShift)).toBe(true);
+    // Exactly at end 06:00 IST = 00:30 UTC: outside.
+    expect(isOvertimeSessionFor('2026-12-14T00:30:00Z', nightShift)).toBe(true);
+  });
+  it('uses the office timezone instead of a hardcoded IST offset', () => {
+    const dubai = { start: '09:00', end: '18:00', timezone: 'Asia/Dubai', is_after_hours: false };
+    // 05:30 UTC = 09:30 Dubai (inside) but 11:00 IST would also be inside;
+    // 14:30 UTC = 18:30 Dubai (outside) while IST 20:00 also outside —
+    // use 04:00 UTC = 08:00 Dubai (outside) vs 09:30 IST (inside).
+    expect(isOvertimeSessionFor('2026-12-14T04:00:00Z', dubai)).toBe(true);
+    expect(isOvertimeSessionFor('2026-12-14T04:00:00Z', { ...dubai, timezone: 'Asia/Kolkata' })).toBe(false);
+  });
+  it('a 24-hour window has no outside', () => {
+    expect(isOvertimeSessionFor('2026-12-14T00:00:00Z',
+      { start: '09:00', end: '09:00', timezone: 'Asia/Kolkata', is_after_hours: false })).toBe(false);
   });
 });

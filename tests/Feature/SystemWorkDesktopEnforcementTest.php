@@ -188,6 +188,7 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             $table->unsignedBigInteger('user_id')->nullable();
             $table->unsignedBigInteger('employee_id');
             $table->string('session_fingerprint')->nullable();
+            $table->char('browser_fingerprint_hash', 64)->nullable();
             $table->string('web_session_id')->nullable();
             $table->timestamp('logged_in_at_utc')->nullable();
             $table->timestamp('logged_out_at_utc')->nullable();
@@ -604,6 +605,7 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             $table->unsignedBigInteger('offline_work_mode_interval_id')->nullable();
             $table->unsignedBigInteger('active_employee_id')->nullable();
             $table->string('active_client_device_uuid')->nullable();
+            $table->char('last_confirmed_browser_fingerprint_hash', 64)->nullable();
             $table->string('status')->default('active');
             $table->timestamps();
         });
@@ -906,21 +908,26 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             'work_mode' => 'remote', 'activity_mode' => 'NON_SYSTEM_WORK', 'location' => $location,
         ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_HEARTBEAT_STALE');
 
-        // 3. Fresh heartbeat but no active bound browser session -> BLOCKED (409 DESKTOP_NOT_CONNECTED)
+        // 3. Fresh heartbeat but no bound browser session and no
+        // confirmed browser identity (unproven locality, 2026-12-14
+        // cross-machine rule) -> BLOCKED (409
+        // DESKTOP_OTHER_DEVICE_CONNECTED; Pair this device action).
         DB::table('desktop_devices')->where('id', $deviceId)->update([
             'last_heartbeat_at_utc' => $now->subSeconds(10)->format('Y-m-d H:i:s.u'),
         ]);
         $this->getJson('/api/v1/desktop/status')
             ->assertOk()
             ->assertJsonPath('data.connected', false)
-            ->assertJsonPath('data.state', 'not_connected')
-            ->assertJsonPath('data.code', 'DESKTOP_NOT_CONNECTED');
+            ->assertJsonPath('data.state', 'another_device_connected')
+            ->assertJsonPath('data.code', 'DESKTOP_OTHER_DEVICE_CONNECTED')
+            ->assertJsonPath('data.another_device_connected', true)
+            ->assertJsonPath('data.bound_to_current_session', false);
         $this->postJson('/api/v1/attendance/work-sessions', [
             'work_mode' => 'remote', 'activity_mode' => 'SYSTEM_WORK', 'location' => $location,
-        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_NOT_CONNECTED');
+        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_OTHER_DEVICE_CONNECTED');
         $this->postJson('/api/v1/attendance/work-sessions', [
             'work_mode' => 'remote', 'activity_mode' => 'NON_SYSTEM_WORK', 'location' => $location,
-        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_NOT_CONNECTED');
+        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_OTHER_DEVICE_CONNECTED');
 
         // Blocked API attempts must not create either an attendance day or a session.
         $this->assertSame(0, DB::table('attendance_sessions')->count());
@@ -946,7 +953,7 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         // 5. Bypass attempt: switching from Non-System Work to SYSTEM_WORK without bound desktop -> BLOCKED (409)
         $this->postJson("/api/v1/attendance/work-sessions/{$sessionId}/work-mode", [
             'mode' => 'SYSTEM_WORK',
-        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_NOT_CONNECTED');
+        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_OTHER_DEVICE_CONNECTED');
 
         // 6. Clock-out always works even with desktop disconnected
         app(\Illuminate\Cache\RateLimiter::class)->clear(sha1((string) $empUser->getKey()));
@@ -1005,15 +1012,15 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         $this->postJson('/api/v1/attendance/work-sessions', [
             'work_mode' => 'remote', 'activity_mode' => 'SYSTEM_WORK', 'location' => $location,
             'desktop_connected' => true,
-        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_NOT_CONNECTED');
+        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_OTHER_DEVICE_CONNECTED');
         $this->postJson('/api/v1/attendance/work-sessions', [
             'work_mode' => 'remote', 'activity_mode' => 'NON_SYSTEM_WORK', 'location' => $location,
             'mode' => 'NON_SYSTEM_WORK',
-        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_NOT_CONNECTED');
+        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_OTHER_DEVICE_CONNECTED');
         $this->postJson('/api/v1/attendance/work-sessions', [
             'work_mode' => 'remote', 'activity_mode' => 'SYSTEM_WORK', 'location' => $location,
             'status' => 'active',
-        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_NOT_CONNECTED');
+        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_OTHER_DEVICE_CONNECTED');
         $this->postJson('/api/v1/attendance/work-sessions', [
             'work_mode' => 'remote', 'activity_mode' => 'SYSTEM_WORK', 'location' => $location,
             'desktop_device_id' => $otherDeviceId,
@@ -1022,22 +1029,22 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             'event_id' => (string) Str::uuid(), 'desktop_connected' => true,
             'mode' => 'SYSTEM_WORK', 'status' => 'active',
         ])
-            ->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_NOT_CONNECTED');
+            ->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_OTHER_DEVICE_CONNECTED');
         $this->postJson('/api/v1/projects/1/tasks/1/task-time/start', [
             'event_id' => (string) Str::uuid(), 'desktop_device_id' => $otherDeviceId,
         ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_USER_MISMATCH');
         $this->postJson("/api/v1/attendance/work-sessions/{$sessionId}/breaks", [])
-            ->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_NOT_CONNECTED');
+            ->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_OTHER_DEVICE_CONNECTED');
         $this->postJson("/api/v1/attendance/work-sessions/{$sessionId}/work-mode", ['mode' => 'SYSTEM_WORK'])
-            ->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_NOT_CONNECTED');
+            ->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_OTHER_DEVICE_CONNECTED');
         $this->postJson("/api/v1/attendance/work-sessions/{$sessionId}/work-mode", [
             'mode' => 'NON_SYSTEM_WORK', 'non_system_category' => 'meeting', 'description' => 'Team meeting',
-        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_NOT_CONNECTED');
+        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_OTHER_DEVICE_CONNECTED');
         $this->postJson('/api/v1/projects/1/tasks/1/task-time/resume', ['event_id' => (string) Str::uuid()])
-            ->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_NOT_CONNECTED');
+            ->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_OTHER_DEVICE_CONNECTED');
         $this->postJson('/api/v1/projects/1/tasks/1/task-time/switch', [
             'event_id' => (string) Str::uuid(), 'next_project_id' => 2, 'next_task_id' => 2,
-        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_NOT_CONNECTED');
+        ])->assertStatus(409)->assertJsonPath('error_code', 'DESKTOP_OTHER_DEVICE_CONNECTED');
         foreach ($workRowCountsBeforeSpoof as $table => $count) {
             $this->assertSame($count, DB::table($table)->count(), "A denied start request must not write to {$table}.");
         }
@@ -1190,7 +1197,7 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             $handoffSvc->clearDeviceBindingForDevice($deviceId);
             $unboundStatus = $handoffSvc->desktopReadinessStatus($empUser->fresh(), $boundRequest);
             $this->assertFalse($unboundStatus['connected']);
-            $this->assertSame('DESKTOP_NOT_CONNECTED', $unboundStatus['code']);
+            $this->assertSame('DESKTOP_OTHER_DEVICE_CONNECTED', $unboundStatus['code']); // unproven locality (no confirmed browser hash)
             \Illuminate\Support\Facades\Cache::store('database')->put($bindingKey, [...$binding, 'confirmed' => true], $freshNow->addHour());
 
             // (window + 1s) -> stale
@@ -1201,7 +1208,7 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             $this->assertFalse($staleStatus['connected']);
             $this->assertSame('DESKTOP_HEARTBEAT_STALE', $staleStatus['code']);
 
-            // Heartbeat bound to a different browser session -> DESKTOP_NOT_CONNECTED
+            // Heartbeat bound to a different browser session -> DESKTOP_OTHER_DEVICE_CONNECTED
             DB::table('desktop_devices')->where('id', $deviceId)->update([
                 'last_heartbeat_at_utc' => $freshNow->subSeconds($window - 1)->format('Y-m-d H:i:s.u'),
             ]);
@@ -1215,7 +1222,7 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             ], $freshNow->addHour());
             $diffSessionStatus = $handoffSvc->desktopReadinessStatus($empUser->fresh(), $boundRequest);
             $this->assertFalse($diffSessionStatus['connected']);
-            $this->assertSame('DESKTOP_NOT_CONNECTED', $diffSessionStatus['code']);
+            $this->assertSame('DESKTOP_OTHER_DEVICE_CONNECTED', $diffSessionStatus['code']);
         } finally {
             CarbonImmutable::setTestNow();
             DB::table('system_access_sessions')->where('id', $accessSessionId)->delete();
@@ -2160,9 +2167,14 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         ]);
         DB::table('employee_onboarding_records')->insert(['employee_id' => $employeeId, 'status' => 'approved']);
         $now = CarbonImmutable::now('UTC');
+        // Same-browser fixture (2026-12-14 locality): session browser
+        // identity matches the device's last confirmed hash, so
+        // self-heal is the legitimate same-browser path.
+        $browserHash = hash('sha256', str_repeat('a', 64));
         $accessSessionId = DB::table('system_access_sessions')->insertGetId([
             'user_id' => $user->id, 'employee_id' => $employeeId,
             'session_fingerprint' => hash('sha256', 'binding-session-'.$suffix),
+            'browser_fingerprint_hash' => $browserHash,
             'status' => 'active',
             'logged_in_at_utc' => $now->subMinutes(10)->format('Y-m-d H:i:s.u'),
             'created_at' => $now->format('Y-m-d H:i:s.u'),
@@ -2171,6 +2183,7 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         $deviceId = DB::table('desktop_devices')->insertGetId([
             'employee_id' => $employeeId, 'device_name' => 'Win', 'status' => 'active',
             'access_token_id' => 202,
+            'last_confirmed_browser_fingerprint_hash' => $browserHash,
             'credential_expires_at_utc' => $now->addDays(30)->format('Y-m-d H:i:s.u'),
             'last_heartbeat_at_utc' => $now->format('Y-m-d H:i:s.u'),
         ]);

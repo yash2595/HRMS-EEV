@@ -3,6 +3,8 @@
 namespace App\Services\Employees;
 
 use App\Models\Employee;
+use App\Support\BrowserIdentity;
+use App\Support\RequestMemo;
 use App\Models\LoginActivity;
 use App\Models\User;
 use App\Services\Attendance\WorkModeService;
@@ -24,8 +26,12 @@ class SystemAccessSessionService
 
         $fingerprint = hash('sha256', $request->session()->getId());
         $webSessionId = $request->session()->getId();
+        // Stable per-browser identity hash (desktop locality binding):
+        // survives re-login in the same browser, differs on another
+        // machine. Hash only; null when the cookie is absent.
+        $browserFingerprintHash = BrowserIdentity::hashFromRequest($request);
         $now = CarbonImmutable::now('UTC');
-        $result = DB::transaction(function () use ($user, $fingerprint, $webSessionId, $now): array {
+        $result = DB::transaction(function () use ($user, $fingerprint, $webSessionId, $browserFingerprintHash, $now): array {
             $employee = Employee::query()
                 ->where('user_id', $user->getKey())
                 ->where('status', 'active')
@@ -76,11 +82,20 @@ class SystemAccessSessionService
                 );
             }
 
+            if ($existing !== null && $browserFingerprintHash !== null
+                && RequestMemo::hasColumn('system_access_sessions', 'browser_fingerprint_hash')) {
+                DB::table('system_access_sessions')->where('id', $existing->id)
+                    ->update(['browser_fingerprint_hash' => $browserFingerprintHash]);
+            }
+
             $accessSessionId = $existing !== null
                 ? (int) $existing->id
                 : (int) DB::table('system_access_sessions')->insertGetId([
                     'employee_id' => $employee->getKey(),
                     'session_fingerprint' => $fingerprint,
+                    ...(RequestMemo::hasColumn('system_access_sessions', 'browser_fingerprint_hash')
+                        ? ['browser_fingerprint_hash' => $browserFingerprintHash]
+                        : []),
                     // Raw web session id (sessions table key) so "revoke
                     // this session" can delete exactly that browser row.
                     'web_session_id' => $webSessionId,
@@ -125,6 +140,56 @@ class SystemAccessSessionService
         $schedule = app(\App\Services\Attendance\AttendanceScheduleContextResolver::class)->forInstant($employee, $now);
         DB::afterCommit(fn () => app(\App\Services\Attendance\AttendanceReconciliationService::class)->refreshFromSource(
             $user, (int) $employee->getKey(), (string) $schedule['work_date']));
+    }
+
+    /**
+     * Close every active system access session for the user (password
+     * reset / MFA change). Deleting rows from the Laravel `sessions`
+     * table does nothing under SESSION_DRIVER=file, so revocation must
+     * bite here: EnsureAccountIsEligible and the desktop binding both
+     * key off system_access_sessions. Desktop handoff bindings for the
+     * closed sessions are cleared too. Returns closed session ids.
+     *
+     * @return list<int>
+     */
+    public function closeAllForUser(User $user, string $reason, ?int $exceptAccessSessionId = null): array
+    {
+        $employee = Employee::query()->where('user_id', $user->getKey())->first(['id']);
+        if ($employee === null) {
+            return [];
+        }
+        $now = CarbonImmutable::now('UTC');
+        $sessionIds = DB::table('system_access_sessions')
+            ->where('employee_id', $employee->getKey())
+            ->where('status', 'active')
+            ->whereNull('logged_out_at_utc')
+            ->when($exceptAccessSessionId !== null, fn ($query) => $query->where('id', '!=', $exceptAccessSessionId))
+            ->pluck('id')
+            ->map(fn ($id): int => (int) $id)
+            ->all();
+        if ($sessionIds === []) {
+            return [];
+        }
+        DB::table('system_access_sessions')
+            ->whereIn('id', $sessionIds)
+            ->where('status', 'active')
+            ->whereNull('logged_out_at_utc')
+            ->update([
+                'logged_out_at_utc' => $now,
+                'status' => 'closed',
+                ...(RequestMemo::hasColumn('system_access_sessions', 'closure_reason')
+                    ? ['closure_reason' => mb_substr($reason, 0, 255)]
+                    : []),
+                'updated_at' => $now,
+            ]);
+        try {
+            app(\App\Services\Desktop\DesktopSessionHandoffService::class)
+                ->revokeEmployeeHandoffs((int) $employee->getKey(), $sessionIds);
+        } catch (\Throwable) {
+            // Sessions are closed regardless; binding TTL is the backstop.
+        }
+
+        return $sessionIds;
     }
 
     public function recordLogout(User $user, Request $request): ?string
@@ -279,12 +344,21 @@ class SystemAccessSessionService
         }
 
         $now = CarbonImmutable::now('UTC');
+        $browserFingerprintHash = BrowserIdentity::hashFromRequest($request);
         DB::table('system_access_sessions')
             ->where('id', $sessionId)
             ->where('employee_id', $employee->getKey())
             ->where('status', 'active')
             ->whereNull('logged_out_at_utc')
-            ->update(['updated_at' => $now->format('Y-m-d H:i:s.u')]);
+            ->update([
+                'updated_at' => $now->format('Y-m-d H:i:s.u'),
+                // Backfill the browser identity for sessions created
+                // before the locality cookie existed.
+                ...($browserFingerprintHash !== null
+                    && RequestMemo::hasColumn('system_access_sessions', 'browser_fingerprint_hash')
+                    ? ['browser_fingerprint_hash' => $browserFingerprintHash]
+                    : []),
+            ]);
 
         $stillActive = DB::table('system_access_sessions')
             ->where('id', $sessionId)

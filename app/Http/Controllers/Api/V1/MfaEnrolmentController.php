@@ -140,6 +140,8 @@ class MfaEnrolmentController extends Controller
             return $locked->fresh();
         }, 3);
 
+        app(\App\Services\Employees\SystemAccessSessionService::class)
+            ->closeAllForUser($user, 'Closed after MFA enrolment confirmed.');
         $request->session()->forget(self::SESSION_KEY);
 
         return $this->privateJson([

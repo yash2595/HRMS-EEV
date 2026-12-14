@@ -221,6 +221,32 @@ class WorkModeService
             return false;
         }
 
+        // Re-pair mid-session: if the employee now has a DIFFERENT
+        // credential-valid device with a fresh heartbeat, the session
+        // has effectively moved to it (revoke + re-pair while clocked
+        // in). Adopt it and do not flap the session into a
+        // desktop-disconnected gap for the revoked ghost. The bound
+        // heartbeat path also updates desktop_device_id; this covers
+        // the scheduler/read path racing ahead of that heartbeat.
+        $replacementDeviceId = DB::table('desktop_devices')
+            ->where('employee_id', $employeeId)
+            ->where('status', 'active')
+            ->whereNotNull('access_token_id')
+            ->where('credential_expires_at_utc', '>', $now->format('Y-m-d H:i:s.u'))
+            ->where('id', '!=', (int) $identity->desktop_device_id)
+            ->whereNotNull('last_heartbeat_at_utc')
+            ->where('last_heartbeat_at_utc', '>=', $now->subSeconds($maxAge)->format('Y-m-d H:i:s.u'))
+            ->where('last_heartbeat_at_utc', '<=', $now->addSeconds(max(0, (int) config('desktop.maximum_future_skew_seconds', 30)))->format('Y-m-d H:i:s.u'))
+            ->orderByDesc('last_heartbeat_at_utc')
+            ->value('id');
+        if ($replacementDeviceId !== null) {
+            AttendanceSession::query()->whereKey($identity->getKey())
+                ->where('desktop_device_id', $identity->desktop_device_id)
+                ->update(['desktop_device_id' => (int) $replacementDeviceId]);
+
+            return false;
+        }
+
         $device = $identity->desktop_device_id === null ? null : DB::table('desktop_devices')
             ->where('id', $identity->desktop_device_id)
             ->first(['status', 'last_heartbeat_at_utc', 'credential_expires_at_utc', 'revoked_at_utc']);
@@ -238,7 +264,9 @@ class WorkModeService
         $deviceRevoked = ($device === null && $identity->desktop_device_id !== null) || ($device !== null && ($device->status !== 'active'
             || $device->credential_expires_at_utc === null
             || CarbonImmutable::parse((string) $device->credential_expires_at_utc, 'UTC')->lessThanOrEqualTo($now)));
-        $heartbeatExpired = $latestHb === null || $latestHb->addSeconds($maxAge + $grace)->lessThanOrEqualTo($now);
+        $heartbeatExpired = $latestHb === null
+            || $latestHb->addSeconds($maxAge + $grace)->lessThanOrEqualTo($now)
+            || $latestHb->greaterThan($now->addSeconds(max(0, (int) config('desktop.maximum_future_skew_seconds', 30))));
         if (! $deviceRevoked && ! $heartbeatExpired) {
             return false;
         }

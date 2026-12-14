@@ -36,7 +36,7 @@ export function AttendanceReconciliationDashboard({ role }: { role?: string } = 
   const params = new URLSearchParams({ from, to, per_page: '50', page: String(page) });
   if (status) params.set('status', status);
   if (employeeId.trim()) params.set('employee_id', employeeId.trim());
-  const reconciliations = useQuery({ queryKey: ['attendance-reconciliations', from, to, status, page],
+  const reconciliations = useQuery({ queryKey: ['attendance-reconciliations', from, to, status, employeeId.trim(), page],
     queryFn: () => api<Page>(`/api/v1/attendance/reconciliations?${params.toString()}`) });
   const alerts = useQuery({ queryKey: ['attendance-reconciliation-alerts', from, to],
     queryFn: () => api<Rows>(`/api/v1/attendance/discrepancies?from=${from}&to=${to}&per_page=100`) });

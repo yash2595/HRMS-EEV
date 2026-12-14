@@ -1,3 +1,5 @@
+import { markWasSignedIn } from './desktopBrowserState';
+
 export type Workspace = { id: number; name: string; permissions: string[] };
 export type CurrentUser = {
   id: number;
@@ -45,6 +47,10 @@ export type AuthenticationResponse = {
   challenge_id?: string;
   expires_at?: string;
   desktop_companion?: DesktopHandoff;
+  // MFA grace mode (Admin/HR without MFA enrolled): login still succeeds,
+  // the portal must nag visibly to enrol — never block on these fields.
+  mfa_required?: boolean;
+  mfa_enrol_url?: string;
 };
 
 export type LoginRequirements = {
@@ -67,6 +73,8 @@ export type ApiValidationErrors = Record<string, string[]>;
 const inFlightGetRequests = new Map<string, Promise<unknown>>();
 let sessionExpiryCheck: Promise<void> | null = null;
 
+export type SessionExpiredDetail = { code?: string; message?: string };
+
 function clearInFlightGetRequests(): void {
   inFlightGetRequests.clear();
 }
@@ -77,8 +85,18 @@ function confirmSessionExpiry(): void {
   sessionExpiryCheck = fetch('/api/v1/me', {
     credentials: 'same-origin',
     headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
-  }).then((response) => {
-    if (response.status === 401) window.dispatchEvent(new Event('eev:session-expired'));
+  }).then(async (response) => {
+    if (response.status !== 401) return;
+    // The 401 body distinguishes WHY: code 'session_replaced' means the
+    // account signed in on another device (one-login rule) and the UI
+    // must say exactly that, not a generic expiry line.
+    const payload: unknown = await response.json().catch(() => null);
+    const detail: SessionExpiredDetail = {};
+    if (payload && typeof payload === 'object') {
+      if ('code' in payload && typeof payload.code === 'string') detail.code = payload.code;
+      if ('message' in payload && typeof payload.message === 'string') detail.message = payload.message;
+    }
+    window.dispatchEvent(new CustomEvent<SessionExpiredDetail>('eev:session-expired', { detail }));
   }).catch(() => undefined).finally(() => {
     sessionExpiryCheck = null;
   });
@@ -249,10 +267,13 @@ export async function csrfCookie(signal?: AbortSignal): Promise<void> {
 export async function signIn(identity: string, password: string, location?: LoginLocation): Promise<AuthenticationResponse> {
   clearInFlightGetRequests();
   await csrfCookie();
-  return api('/login', {
+  const response = await api<AuthenticationResponse>('/login', {
     method: 'POST',
     body: JSON.stringify({ email: identity, password, ...(location ? { location } : {}) }),
   });
+  // An MFA challenge is not a signed-in session yet.
+  if (response.code !== 'mfa_required') markWasSignedIn();
+  return response;
 }
 
 export async function checkLoginRequirements(requirementsToken: string): Promise<LoginRequirements> {
@@ -266,10 +287,12 @@ export async function checkLoginRequirements(requirementsToken: string): Promise
 export async function verifyMfa(challengeId: string, proof: { code: string } | { recovery_code: string }): Promise<AuthenticationResponse> {
   clearInFlightGetRequests();
   await csrfCookie();
-  return api('/two-factor-challenge', {
+  const response = await api<AuthenticationResponse>('/two-factor-challenge', {
     method: 'POST',
     body: JSON.stringify({ challenge_id: challengeId, ...proof }),
   });
+  markWasSignedIn();
+  return response;
 }
 
 export async function onboardingStatus(): Promise<OnboardingStatus> {
@@ -330,6 +353,7 @@ export async function ownDesktopDevices(): Promise<DesktopDevice[]> {
 export type MyWebSession = {
   id: number; type: 'web'; status: string; logged_in_at_utc: string; logged_out_at_utc?: string | null;
   ip_address?: string | null; browser_information?: string | null; device_information?: string | null; is_current: boolean;
+  closure_reason?: string | null;
 };
 
 export type MyApiToken = {
@@ -345,6 +369,11 @@ export async function mySessions(): Promise<MySessions> {
 
 export async function revokeMyWebSession(id: number): Promise<void> {
   await api(`/api/v1/me/sessions/${id}/revoke`, { method: 'POST' });
+}
+
+/** Sign out every OTHER web session ("log out everywhere else"). */
+export async function revokeAllMySessions(): Promise<void> {
+  await api('/api/v1/me/sessions/revoke-all', { method: 'POST' });
 }
 
 export async function revokeMyApiToken(id: number): Promise<void> {
@@ -418,7 +447,9 @@ function safeDesktopProtocolUrl(value: string | undefined, path: string, paramet
 }
 
 export async function currentUser(): Promise<CurrentUser> {
-  return (await api<{ data: CurrentUser }>('/api/v1/me')).data;
+  const user = (await api<{ data: CurrentUser }>('/api/v1/me')).data;
+  markWasSignedIn();
+  return user;
 }
 
 export async function switchWorkspace(workspaceId: number): Promise<Workspace> {

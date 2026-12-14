@@ -37,9 +37,11 @@ ENV APP_ENV=production \
     APP_DEBUG=false \
     LOG_CHANNEL=stderr \
     DB_PERSISTENT=true \
-    SESSION_DRIVER=file \
+    SESSION_DRIVER=database \
+    SESSION_LIFETIME=480 \
+    SESSION_EXPIRE_ON_CLOSE=false \
     SESSION_SECURE_COOKIE=true \
-    CACHE_STORE=file \
+    CACHE_STORE=database \
     QUEUE_CONNECTION=database \
     PORT=10000
 

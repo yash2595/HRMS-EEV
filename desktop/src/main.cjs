@@ -5,7 +5,7 @@ const { app, BrowserWindow, ipcMain, Menu, nativeImage, net, powerMonitor, safeS
 const { autoUpdater } = require('electron-updater');
 const { ActivityEngine } = require('./activity-engine.cjs');
 const { ActivityStore } = require('./activity-store.cjs');
-const { businessDayBounds } = require('./business-day.cjs');
+const { DEFAULT_BUSINESS_TIME_ZONE, businessDayBounds } = require('./business-day.cjs');
 const { DEFAULT_IDLE_THRESHOLD_SECONDS, classifyInactivity, estimateClassificationTransitionMs } = require('./activity-classifier.cjs');
 const { CredentialStore } = require('./credential-store.cjs');
 const { DesktopApiClient } = require('./desktop-api-client.cjs');
@@ -24,6 +24,8 @@ const { shouldContinueForNewSession } = require('./session-shutdown.cjs');
 const { updateInstallBlockReason } = require('./update-install-gate.cjs');
 const { enableSignInStartup } = require('./windows-startup.cjs');
 const { configureUserDataPath } = require('./user-data-path.cjs');
+const { migrateSiblingProfile } = require('./profile-migration.cjs');
+const { rotateCredentialAtomic } = require('./credential-rotation.cjs');
 
 const packagedMetadata = app.isPackaged
   ? JSON.parse(fs.readFileSync(path.join(app.getAppPath(), 'package.json'), 'utf8'))
@@ -77,7 +79,10 @@ let handoffRetrying = false;
 let lastMessage = '';
 let idleThresholdSeconds = DEFAULT_IDLE_THRESHOLD_SECONDS;
 let idleThresholdConfirmed = false;
-let businessTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+// Default to the company business timezone until the server supplies its
+// configured zone on heartbeat — never the laptop's system timezone.
+let businessTimeZone = DEFAULT_BUSINESS_TIME_ZONE;
+let businessTimeZoneConfirmed = false;
 let currentBusinessDayBounds = businessDayBounds(new Date(), businessTimeZone);
 let sampleIntervalSeconds = 2;
 let configuredApiBaseUrl = '';
@@ -93,6 +98,11 @@ let allowQuit = false;
 let pendingUpdateInstall = false;
 let updateState = { status: 'unavailable', version: null, percent: null };
 let reviewBuild = false;
+let buildMode = 'development';
+let profileDirectoryName = null;
+let credentialLoadStatus = null;
+let unpairedReason = null;
+let profileMigration = null;
 let reviewBuildStatus = 'review';
 let leaseExpiryTimer;
 let sessionGeneration = 0;
@@ -171,6 +181,27 @@ function refreshBusinessDayBounds(now = new Date()) {
   }
 }
 
+function credentialLoadReason(load, migration) {
+  const backupNote = load?.backupPath
+    ? ' The unreadable credential file was preserved as desktop-credentials.bin.bak and was not overwritten.'
+    : '';
+  const migrationNote = migration?.migrated
+    ? ` A pairing was imported from the “${migration.sourceProfile}” profile, but it could not be used in this profile.`
+    : ' No paired EEV profile was found on this computer to import.';
+  switch (load?.status) {
+    case 'corrupt':
+      return `The saved pairing credential in this profile is corrupt, so this computer is Not paired.${backupNote} Next step: click “Open portal to pair”, sign in, and pair this desktop again.`;
+    case 'decrypt_failed':
+      return `The saved pairing credential could not be decrypted with this Windows user account, so this computer is Not paired.${backupNote} Sign in to Windows with the account that paired this desktop, or click “Open portal to pair” and pair again.`;
+    case 'version_mismatch':
+      return `The saved pairing credential uses an unsupported format version, so this computer is Not paired.${backupNote} Next step: click “Open portal to pair”, sign in, and pair this desktop again.`;
+    case 'encryption_unavailable':
+      return 'Windows credential encryption is unavailable, so the saved pairing cannot be read and this computer shows Not paired. Check Windows credential storage, then restart EEV.';
+    default:
+      return `No saved pairing credential was found in this profile (“${profileDirectoryName ?? 'EEV Workforce'}”), so this computer is Not paired.${migrationNote} Next step: click “Open portal to pair”, sign in to the HRMS portal, and pair this desktop.`;
+  }
+}
+
 function snapshot() {
   refreshBusinessDayBounds();
   const status = engine?.status() ?? { tracking: false, eligible: false, suspended: false, screenLocked: false, state: null };
@@ -182,6 +213,15 @@ function snapshot() {
     // employee (or support) cannot tell an old installer from the current
     // one when totals/status look stale (2026-12-14 v6-vs-v7 confusion).
     appVersion: typeof app.getVersion === 'function' ? app.getVersion() : null,
+    // Build mode + profile folder NAME only (never the full user path), so
+    // support can tell production from a review profile at a glance.
+    buildMode,
+    profileDirectory: profileDirectoryName,
+    credentialLoadStatus,
+    unpairedReason: credentials?.accessToken ? null : unpairedReason,
+    profileMigration: profileMigration
+      ? { migrated: profileMigration.migrated, sourceProfile: profileMigration.sourceProfile, copiedFiles: profileMigration.copiedFiles }
+      : null,
     paired: Boolean(credentials?.accessToken),
     credentialEncryptionAvailable: credentialStore?.available() === true,
     deviceUuid,
@@ -225,15 +265,17 @@ function publish() {
   updateTray();
 }
 
-function saveCredentials() {
-  if (credentials) credentialStore.save(credentials);
+function saveCredentials(value = credentials) {
+  if (value) credentialStore.save(value);
 }
 
 function saveSettings() {
   if (!settingsPath) return;
   fs.writeFileSync(settingsPath, JSON.stringify({
     sampleIntervalSeconds,
-    businessTimeZone,
+    // Persist the business timezone only once the server has supplied it;
+    // saving the startup default would freeze a guess as if confirmed.
+    ...(businessTimeZoneConfirmed ? { businessTimeZone, businessTimeZoneConfirmed: true } : {}),
     ...(configuredApiBaseUrl ? { apiBaseUrl: configuredApiBaseUrl } : {}),
   }), { mode: 0o600 });
 }
@@ -492,7 +534,7 @@ function requestQuit(reason = 'application_exit', { clearSession = false } = {})
   return shutdownPromise;
 }
 
-function clearLocalAuthorization() {
+function clearLocalAuthorization(reason) {
   engine?.setEligibility({ authorized: false, connected: false, workMode: 'unknown' });
   locationSharingEnabled = false;
   locationSampleRequired = false;
@@ -500,7 +542,20 @@ function clearLocalAuthorization() {
   locationCaptureStatus = 'not_requested';
   credentials = null;
   credentialStore.clear();
-  lastMessage = 'Desktop credentials were cleared. Local activity history is preserved.';
+  credentialLoadStatus = 'missing';
+  unpairedReason = reason
+    || 'Desktop credentials were cleared, so this computer is Not paired. Local activity history is preserved. Next step: click “Open portal to pair”, sign in to the HRMS portal, and pair this desktop again.';
+  lastMessage = unpairedReason;
+  publish();
+}
+
+// Revoked/rejected authorization (2026-12-14): NEVER quit the app. The
+// window stays open showing Not paired with the exact reason and the
+// re-pair next step, so the employee can pair again immediately instead
+// of the companion silently disappearing.
+function handleAuthorizationRevoked() {
+  clearLocalAuthorization('The HRMS revoked or rejected this desktop authorization, so this computer is now Not paired. Local activity history is preserved and unsynced records stay on this computer. Next step: click “Open portal to pair”, sign in with your employee account, and pair this desktop again.');
+  showWindow();
   publish();
 }
 
@@ -626,6 +681,8 @@ function pairingFailureMessage(result = {}) {
 async function pairFromDeepLink(intent) {
   const result = await pairingLifecycle.pair(intent.pairingCode, intent.clientDeviceUuid);
   if (result.status === 'paired') {
+    unpairedReason = null;
+    credentialLoadStatus = 'loaded';
     deviceUuid = intent.clientDeviceUuid;
     setNetworkState('online');
     lastMessage = 'Desktop paired securely. Sign in to the EEV portal with the same employee account; the session connects automatically.';
@@ -633,7 +690,10 @@ async function pairFromDeepLink(intent) {
   } else if (result.status === 'already_paired') lastMessage = 'This desktop is already paired. Revoke it before pairing another account.';
   else if (result.status === 'verification_unavailable') lastMessage = 'The server could not verify this desktop credential. Check the network and try pairing again; the saved credential was preserved.';
   else if (result.status === 'encryption_unavailable') lastMessage = 'Operating-system credential encryption is unavailable. Pairing was not completed.';
-  else lastMessage = pairingFailureMessage(result);
+  else {
+    lastMessage = pairingFailureMessage(result);
+    if (!credentials?.accessToken) unpairedReason = lastMessage;
+  }
   publish();
   return result;
 }
@@ -687,8 +747,7 @@ async function flushPending({ maxBatches = MAX_BATCHES_PER_SYNC, timeoutMs = ACT
           }, timeoutMs),
           rotate: rotateCredential,
           onRevoked: async () => {
-            clearLocalAuthorization();
-            void requestQuit('desktop_authorization_revoked', { clearSession: true });
+            handleAuthorizationRevoked();
           },
         });
       } catch (error) {
@@ -732,13 +791,15 @@ async function flushPending({ maxBatches = MAX_BATCHES_PER_SYNC, timeoutMs = ACT
 
 async function rotateCredential() {
   if (!credentialStore.available()) throw new Error('Operating-system credential encryption is unavailable.');
-  const rotated = await api().rotate(credentials.accessToken);
-  if (typeof rotated?.access_token !== 'string' || typeof rotated?.expires_at_utc !== 'string') {
-    throw new Error('The server did not return a valid rotated credential.');
-  }
-  credentials.accessToken = rotated.access_token;
-  credentials.credentialExpiresAtUtc = rotated.expires_at_utc;
-  saveCredentials();
+  // Atomic: the new token enters memory only after the encrypted save
+  // succeeds; a save failure keeps the old token and the caller's retry
+  // state tries again on the next heartbeat cycle.
+  await rotateCredentialAtomic({
+    rotate: (token) => api().rotate(token),
+    getCredentials: () => credentials,
+    setCredentials: (value) => { credentials = value; },
+    saveCredentials,
+  });
 }
 
 async function rotateIfRequired() {
@@ -787,8 +848,7 @@ async function heartbeatNow() {
       ),
       rotate: rotateCredential,
       onRevoked: async () => {
-        clearLocalAuthorization();
-        void requestQuit('desktop_authorization_revoked', { clearSession: true });
+        handleAuthorizationRevoked();
       },
     });
     let handoffResult;
@@ -824,8 +884,9 @@ async function heartbeatNow() {
           || endMs - startMs < 20 * 60 * 60 * 1000 || endMs - startMs > 28 * 60 * 60 * 1000) {
           throw new Error('Invalid business-day bounds.');
         }
-        const timezoneChanged = businessTimeZone !== response.business_timezone;
+        const timezoneChanged = businessTimeZone !== response.business_timezone || !businessTimeZoneConfirmed;
         businessTimeZone = response.business_timezone;
+        businessTimeZoneConfirmed = true;
         currentBusinessDayBounds = { startUtc: new Date(startMs).toISOString(), endUtc: new Date(endMs).toISOString() };
         if (timezoneChanged) saveSettings();
         if (Date.now() >= Date.parse(currentBusinessDayBounds.endUtc)) currentBusinessDayBounds = calculatedBounds;
@@ -911,9 +972,13 @@ async function heartbeatNow() {
     const failure = Number.isInteger(error?.status)
       ? `HTTP ${error.status}`
       : error?.name === 'TimeoutError' ? 'request timed out' : 'network request failed';
-    lastMessage = engine?.eligibility
-      ? `HRMS heartbeat failed (${failure}). EEV keeps recording locally and will sync automatically when the connection returns.`
-      : `HRMS heartbeat failed (${failure}). EEV will retry automatically; unsynced activity remains saved on this computer.`;
+    // If auth recovery just revoked this device, keep the exact
+    // Not-paired reason instead of overwriting it with a generic failure.
+    lastMessage = !credentials?.accessToken && unpairedReason
+      ? unpairedReason
+      : engine?.eligibility
+        ? `HRMS heartbeat failed (${failure}). EEV keeps recording locally and will sync automatically when the connection returns.`
+        : `HRMS heartbeat failed (${failure}). EEV will retry automatically; unsynced activity remains saved on this computer.`;
     // Auth revocation is handled inside heartbeatWithAuthRecovery (one
     // rotate + one retry first); reaching here with 401/403 means that
     // recovery already ran, so do not wipe/quit a second time.
@@ -960,8 +1025,7 @@ function scheduleSync(delayMs = INITIAL_SYNC_RETRY_MS) {
       scheduleSync(INITIAL_SYNC_RETRY_MS);
     } catch (error) {
       if (error?.status === 401 || error?.status === 403) {
-        clearLocalAuthorization();
-        void requestQuit('desktop_authorization_revoked', { clearSession: true });
+        handleAuthorizationRevoked();
         return;
       }
       const delay = jitteredBackoff(syncRetryCapMs, INITIAL_SYNC_RETRY_MS, MAX_SYNC_RETRY_MS);
@@ -1035,10 +1099,10 @@ function registerIpc() {
       engine.checkpoint('employee_revoked_tracking');
       await flushPending();
       await api().revoke(credentials.accessToken);
-      clearLocalAuthorization();
+      clearLocalAuthorization('You revoked this desktop device, so this computer is now Not paired. Local activity history is preserved. Next step to use it again: click “Open portal to pair”, sign in, and pair this desktop.');
       return snapshot();
     } catch (error) {
-      if (error?.status === 401 || error?.status === 403) clearLocalAuthorization();
+      if (error?.status === 401 || error?.status === 403) handleAuthorizationRevoked();
       throw new Error('The device could not be revoked right now. Local activity remains preserved.');
     }
   });
@@ -1134,9 +1198,7 @@ function registerIpc() {
     } else {
       const error = syncResult.error;
       if (error?.status === 401 || error?.status === 403) {
-        clearLocalAuthorization();
-        void requestQuit('desktop_authorization_revoked', { clearSession: true });
-        lastMessage = 'The HRMS rejected this desktop authorization. Pair the desktop again to resume syncing.';
+        handleAuthorizationRevoked();
       } else {
         lastMessage = `Sync could not finish because ${requestFailureReason(error)}. Saved activity stays on this computer and will retry automatically.`;
         scheduleHeartbeat(INITIAL_HEARTBEAT_RETRY_MS);
@@ -1176,15 +1238,41 @@ function registerIpc() {
 if (protocolRegistration.primary) {
   app.whenReady().then(() => {
     if (app.isPackaged) {
-      const buildMode = packagedMetadata?.eevBuildMode;
+      buildMode = packagedMetadata?.eevBuildMode || 'production';
       reviewBuild = buildMode === 'review' || buildMode === 'cloud-review';
       reviewBuildStatus = buildMode === 'cloud-review' ? 'cloud-review' : 'review';
       if (reviewBuild) updateState = { status: reviewBuildStatus, version: null, percent: null };
     }
     enableSignInStartup(app);
     const userData = app.getPath('userData');
-    store = new ActivityStore(path.join(userData, 'work-mode-activity.sqlite'));
+    profileDirectoryName = path.basename(userData);
+    // Import a sibling EEV profile's pairing BEFORE opening the activity
+    // store / creating a device UUID: a fresh build-mode profile must not
+    // mint a new identity while the old paired profile still exists.
+    try { profileMigration = migrateSiblingProfile({ userDataPath: userData }); } catch { profileMigration = null; }
     credentialStore = new CredentialStore({ safeStorage, filePath: path.join(userData, 'desktop-credentials.bin') });
+    let credentialLoad = credentialStore.loadWithStatus();
+    if (!credentialLoad.credentials
+      && ['corrupt', 'decrypt_failed', 'version_mismatch'].includes(credentialLoad.status)) {
+      // The unreadable file was preserved as .bak, freeing the slot: try
+      // importing a sibling profile in this same startup.
+      try {
+        const retryMigration = migrateSiblingProfile({ userDataPath: userData });
+        if (retryMigration.migrated) {
+          profileMigration = retryMigration;
+          credentialLoad = credentialStore.loadWithStatus();
+        }
+      } catch {}
+    }
+    credentials = credentialLoad.credentials;
+    credentialLoadStatus = credentialLoad.status;
+    if (!credentials?.accessToken) {
+      unpairedReason = credentialLoadReason(credentialLoad, profileMigration);
+      lastMessage = unpairedReason;
+    } else if (profileMigration?.migrated) {
+      lastMessage = `Imported the existing pairing from the “${profileMigration.sourceProfile}” profile on this computer (copied ${profileMigration.copiedFiles.length} file(s); the original profile was left untouched). Sign in to the portal with the same employee account to connect.`;
+    }
+    store = new ActivityStore(path.join(userData, 'work-mode-activity.sqlite'));
     deviceUuidPath = path.join(userData, 'client-device-id.txt');
     deviceUuid = loadOrCreateDeviceUuid(deviceUuidPath);
     settingsPath = path.join(userData, 'desktop-settings.json');
@@ -1194,10 +1282,13 @@ if (protocolRegistration.primary) {
         sampleIntervalSeconds = Math.min(settings.sampleIntervalSeconds, 5);
       }
       if (typeof settings.apiBaseUrl === 'string' && settings.apiBaseUrl.trim()) configuredApiBaseUrl = settings.apiBaseUrl.trim();
-      if (typeof settings.businessTimeZone === 'string') {
+      // Only a timezone previously supplied by the server is trusted from
+      // settings; older builds saved the laptop's system zone here.
+      if (settings.businessTimeZoneConfirmed === true && typeof settings.businessTimeZone === 'string') {
         try {
           currentBusinessDayBounds = businessDayBounds(new Date(), settings.businessTimeZone);
           businessTimeZone = settings.businessTimeZone;
+          businessTimeZoneConfirmed = true;
         } catch {}
       }
     } catch {}
@@ -1208,7 +1299,6 @@ if (protocolRegistration.primary) {
       store,
       connectivityState: () => networkState === 'online' ? 'connected' : networkState,
     });
-    credentials = credentialStore.load();
     if (typeof credentials?.clientDeviceUuid === 'string' && DEVICE_UUID.test(credentials.clientDeviceUuid)) {
       deviceUuid = saveDeviceUuid(deviceUuidPath, credentials.clientDeviceUuid);
     }

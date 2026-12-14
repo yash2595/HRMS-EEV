@@ -4,12 +4,15 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Models\User;
+use App\Services\Employees\SystemAccessSessionService;
+use App\Support\SmtpConfiguration;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rules\Password as PasswordRule;
@@ -27,8 +30,16 @@ class PasswordRecoveryController extends Controller
         if ($user?->canRecoverPassword()) {
             try {
                 Password::broker()->sendResetLink(['email' => $email]);
-            } catch (TransportExceptionInterface) {
+            } catch (TransportExceptionInterface $exception) {
                 Password::broker()->deleteToken($user);
+                // Generic response stays (no account enumeration), but the
+                // failure is no longer silent: log transport + hashed
+                // email only — never the address or any token.
+                Log::warning('password_recovery.delivery_failed', [
+                    'mailer' => (string) config('mail.default'),
+                    'exception_class' => $exception::class,
+                    'email_hash' => hash('sha256', $email),
+                ]);
             }
         }
 
@@ -73,6 +84,14 @@ class PasswordRecoveryController extends Controller
             return response()->json(['message' => 'The recovery link is invalid or expired.'], 422);
         }
 
+        // File-driver-proof revocation: close system access sessions
+        // too, not just the Laravel sessions table rows.
+        $resetUserForSessions = User::query()->where('email', $email)->first();
+        if ($resetUserForSessions !== null) {
+            app(SystemAccessSessionService::class)
+                ->closeAllForUser($resetUserForSessions, 'Closed after password reset.');
+        }
+
         // M5: a successful password reset is audited (sessions + tokens
         // were already invalidated inside the reset callback above).
         try {
@@ -96,15 +115,26 @@ class PasswordRecoveryController extends Controller
     private function assertDeliveryConfigured(): void
     {
         $url = config('app.password_recovery_url');
-        $scheme = is_string($url) ? parse_url($url, PHP_URL_SCHEME) : null;
-        $host = is_string($url) ? parse_url($url, PHP_URL_HOST) : null;
+        $parts = is_string($url) ? parse_url($url) : false;
+        $scheme = is_array($parts) ? strtolower((string) ($parts['scheme'] ?? '')) : null;
+        $host = is_array($parts) ? strtolower(trim((string) ($parts['host'] ?? ''), '[]')) : null;
 
+        // Mirror the invitation-delivery checks: an explicit recovery URL
+        // carrying credentials, a query string or a fragment is rejected
+        // (the reset token is appended by the mailer; a pre-baked query
+        // would leak/confuse it), http is loopback-only (incl. ::1), and
+        // the mailer must actually be able to deliver — hostinger token
+        // present, SMTP host/user/pass complete, failover with a real
+        // sub-mailer. Misconfiguration is a loud 503, not a silent 200
+        // that tells the user a mail is coming when none can send.
         if (
-            ! is_string($url)
+            ! is_array($parts)
             || ! in_array($scheme, ['https', 'http'], true)
-            || ! is_string($host)
-            || ($scheme === 'http' && ! in_array($host, ['localhost', '127.0.0.1'], true))
-            || in_array(config('mail.default'), ['log', 'array'], true)
+            || $host === null || $host === ''
+            || isset($parts['user']) || isset($parts['pass'])
+            || isset($parts['query']) || isset($parts['fragment'])
+            || ($scheme === 'http' && ! in_array($host, ['localhost', '127.0.0.1', '::1'], true))
+            || ! SmtpConfiguration::mailConfiguredFromConfig()
         ) {
             abort(503, 'Password recovery is temporarily unavailable.');
         }

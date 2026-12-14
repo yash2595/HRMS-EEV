@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { activateInvitation, ApiError, api, createDesktopEnrollment, currentUser, mySessions, pauseCurrentTaskTimerOnTabExit, requestFirstLoginOtp, resetPassword, revokeDesktopDevice, revokeMyApiToken, revokeMyWebSession, safeDesktopDownloadUrl, safeDesktopLaunchUrl, safeDesktopPairUrl, safeDesktopShutdownUrl, signIn, switchWorkspace, verifyMfa } from './api';
+import { activateInvitation, ApiError, api, createDesktopEnrollment, currentUser, mySessions, pauseCurrentTaskTimerOnTabExit, requestFirstLoginOtp, resetPassword, revokeAllMySessions, revokeDesktopDevice, revokeMyApiToken, revokeMyWebSession, safeDesktopDownloadUrl, safeDesktopLaunchUrl, safeDesktopPairUrl, safeDesktopShutdownUrl, signIn, switchWorkspace, verifyMfa } from './api';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -280,5 +280,32 @@ describe('central API client', () => {
       code: 'invitation_delivery_failed',
       data: { employee_id: 14, invitation_id: 42 },
     });
+  });
+  it('dispatches session_replaced detail from the /me 401 body', async () => {
+    vi.stubGlobal('document', { cookie: '' });
+    const windowMock = { dispatchEvent: vi.fn() };
+    vi.stubGlobal('window', windowMock);
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: false, status: 401, json: async () => ({ message: 'Unauthorized.' }) })
+      .mockResolvedValueOnce({
+        ok: false, status: 401,
+        json: async () => ({ code: 'session_replaced', message: 'Signed in elsewhere.' }),
+      });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(api('/api/v1/private')).rejects.toBeInstanceOf(ApiError);
+    await vi.waitFor(() => expect(windowMock.dispatchEvent).toHaveBeenCalledOnce());
+    const event = windowMock.dispatchEvent.mock.calls[0][0] as CustomEvent;
+    expect(event.type).toBe('eev:session-expired');
+    expect(event.detail).toEqual({ code: 'session_replaced', message: 'Signed in elsewhere.' });
+  });
+
+  it('revokes all other sessions through the revoke-all route', async () => {
+    vi.stubGlobal('document', { cookie: '' });
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: {} }) });
+    vi.stubGlobal('fetch', fetchMock);
+    await revokeAllMySessions();
+    expect(fetchMock).toHaveBeenCalledWith('/api/v1/me/sessions/revoke-all',
+      expect.objectContaining({ method: 'POST' }));
   });
 });

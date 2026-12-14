@@ -34,7 +34,7 @@ class DesktopDeviceService
         private readonly BusinessDayWindow $businessDayWindow,
     ) {}
 
-    /** @param array{client_device_uuid: string, device_name: string, platform: string, app_version?: string|null} $data
+    /** @param array{client_device_uuid: string, device_name: string, platform: string, app_version?: string|null, replace_existing?: bool} $data
      * @return array{device_id: int, pairing_code: string, expires_at_utc: string}
      */
     public function createEnrollment(User $actor, array $data): array
@@ -72,9 +72,24 @@ class DesktopDeviceService
             }
 
             $existing = $samePhysicalDevice;
+            $replaceExisting = ($data['replace_existing'] ?? false) === true;
 
             if ($existing?->status === 'active') {
-                throw new ConflictHttpException('This desktop is already enrolled. Revoke it before pairing again.');
+                if (! $replaceExisting) {
+                    throw new ConflictHttpException('This desktop is already enrolled. Revoke it before pairing again.');
+                }
+                // Explicit user-clicked Connect on a companion that shows
+                // unpaired while this (same-UUID) device row is still
+                // active: revoke it fully and pair fresh instead of a
+                // permanent 409 the user can never clear from the portal.
+                $this->revokeDeviceForReplacement($existing, $user, $now, 'replaced_by_new_pairing');
+                $this->audit->record($user, 'desktop.device.replaced', 'desktop_device', (int) $existing->getKey(), ['status' => 'active'], [
+                    'status' => 'revoked',
+                    'revocation_reason' => 'replaced_by_new_pairing',
+                    'employee_id' => (int) $employee->getKey(),
+                    'revoked_by_user_id' => (int) $user->getKey(),
+                ]);
+                $existing = null;
             }
 
             if ($existing !== null && $existing->enrollment_expires_at_utc?->greaterThan($now)) {
@@ -96,22 +111,26 @@ class DesktopDeviceService
                 // place so the replacement pairing can proceed. A device
                 // with a fresh heartbeat keeps the 409 below.
                 $lastHeartbeat = $otherEmployeeDevice->last_heartbeat_at_utc;
-                if ($lastHeartbeat === null || $lastHeartbeat->lessThanOrEqualTo($now->subMinutes(10))) {
-                    $staleDeviceId = (int) $otherEmployeeDevice->getKey();
-                    $staleLastHeartbeat = $lastHeartbeat?->format('Y-m-d\TH:i:s.u\Z');
-                    $otherEmployeeDevice->forceFill([
+                $isStale = $lastHeartbeat === null || $lastHeartbeat->lessThanOrEqualTo($now->subMinutes(10));
+                if ($isStale || $replaceExisting) {
+                    // Stale auto-replace, or explicit force-replace: the
+                    // portal sends replace_existing=true after the user
+                    // clicks Connect while not connected, so a fresh-
+                    // heartbeating ghost (old profile/install still
+                    // running) no longer blocks re-pairing the visible
+                    // companion forever. Without the flag a fresh device
+                    // still 409s below. Either way the old device gets
+                    // the FULL revoke cleanup (token expired, lease and
+                    // handoff binding cleared), not just a status flip.
+                    $reason = $isStale ? 'stale_device_replaced' : 'replaced_by_new_pairing';
+                    $replacedDeviceId = (int) $otherEmployeeDevice->getKey();
+                    $replacedLastHeartbeat = $lastHeartbeat?->format('Y-m-d\TH:i:s.u\Z');
+                    $this->revokeDeviceForReplacement($otherEmployeeDevice, $user, $now, $reason);
+                    $this->audit->record($user, $isStale ? 'desktop.device.stale_revoked' : 'desktop.device.replaced', 'desktop_device', $replacedDeviceId, ['status' => 'active'], [
                         'status' => 'revoked',
-                        'enrollment_token_hash' => null,
-                        'enrollment_expires_at_utc' => null,
-                        'revoked_at_utc' => $now->format('Y-m-d H:i:s.u'),
-                        'revoked_by_user_id' => $user->getKey(),
-                        'revocation_reason' => 'stale_device_replaced',
-                    ])->save();
-                    $this->audit->record($user, 'desktop.device.stale_revoked', 'desktop_device', $staleDeviceId, ['status' => 'active'], [
-                        'status' => 'revoked',
-                        'revocation_reason' => 'stale_device_replaced',
+                        'revocation_reason' => $reason,
                         'employee_id' => (int) $employee->getKey(),
-                        'last_heartbeat_at_utc' => $staleLastHeartbeat,
+                        'last_heartbeat_at_utc' => $replacedLastHeartbeat,
                         'revoked_by_user_id' => (int) $user->getKey(),
                     ]);
                     $otherEmployeeDevice = null;
@@ -147,6 +166,12 @@ class DesktopDeviceService
                     'platform' => $data['platform'],
                     'app_version' => $data['app_version'] ?? null,
                     'status' => 'pending',
+                    // Browser that initiated pairing; confirmed as the
+                    // device's home browser when the companion consumes
+                    // the pairing deep link on that machine.
+                    ...(\App\Support\BrowserIdentity::isHash($data['browser_fingerprint_hash'] ?? null)
+                        && \App\Support\RequestMemo::hasColumn('desktop_devices', 'last_confirmed_browser_fingerprint_hash')
+                        ? ['last_confirmed_browser_fingerprint_hash' => $data['browser_fingerprint_hash']] : []),
                     'enrollment_token_hash' => hash('sha256', $pairingCode),
                     'enrollment_expires_at_utc' => $expiresAt->format('Y-m-d H:i:s.u'),
                 ])->save();
@@ -157,6 +182,9 @@ class DesktopDeviceService
                     'device_name' => trim($data['device_name']),
                     'platform' => $data['platform'],
                     'app_version' => $data['app_version'] ?? null,
+                    ...(\App\Support\BrowserIdentity::isHash($data['browser_fingerprint_hash'] ?? null)
+                        && \App\Support\RequestMemo::hasColumn('desktop_devices', 'last_confirmed_browser_fingerprint_hash')
+                        ? ['last_confirmed_browser_fingerprint_hash' => $data['browser_fingerprint_hash']] : []),
                     'enrollment_token_hash' => hash('sha256', $pairingCode),
                     'enrollment_expires_at_utc' => $expiresAt->format('Y-m-d H:i:s.u'),
                 ])->save();
@@ -194,7 +222,7 @@ class DesktopDeviceService
      * Reuses createEnrollment, so the one-active-device rule, eligibility
      * checks and audit trail are identical to manual pairing.
      *
-     * @param array{device_name?: string, platform?: string, app_version?: string|null} $data
+     * @param array{device_name?: string, platform?: string, app_version?: string|null, replace_existing?: bool} $data
      * @return array{device_id: int, pairing_code: string, client_device_uuid: string, expires_at_utc: string, launch_url: string}
      */
     public function autoPairEnrollment(User $actor, array $data): array
@@ -207,6 +235,8 @@ class DesktopDeviceService
             'device_name' => $deviceName !== '' ? mb_substr($deviceName, 0, 120) : 'EEV Workforce Desktop',
             'platform' => $platform,
             'app_version' => $data['app_version'] ?? null,
+            'replace_existing' => ($data['replace_existing'] ?? false) === true,
+            'browser_fingerprint_hash' => $data['browser_fingerprint_hash'] ?? null,
         ]);
 
         return $enrollment + [
@@ -385,7 +415,21 @@ class DesktopDeviceService
                     'activity_state' => 'unknown',
                     'idle_threshold_seconds' => app(IdleControlSetting::class)->effectiveThresholdSeconds(),
                     'authorized_for_collection' => false,
-                    ...$this->authorizationPresentation('NO_PORTAL_SESSION'),
+                    // One collecting device per attendance session: if
+                    // the open session belongs to another device, say
+                    // so instead of a generic no-session reason.
+                    ...$this->authorizationPresentation(
+                        AttendanceSession::query()
+                            ->where('employee_id', $employee->getKey())
+                            ->where('status', 'active')
+                            ->whereNotNull('check_in_at_utc')
+                            ->whereNull('check_out_at_utc')
+                            ->whereNotNull('desktop_device_id')
+                            ->where('desktop_device_id', '!=', $locked->getKey())
+                            ->exists()
+                            ? 'OTHER_DEVICE_CONNECTED'
+                            : 'NO_PORTAL_SESSION'
+                    ),
                     'attendance_session_id' => null,
                     'session_work_mode' => null,
                     'activity_mode' => null,
@@ -404,6 +448,19 @@ class DesktopDeviceService
             // very heartbeat can authorize collection again. The gap time
             // stays classified Non System Work unless buffered intervals
             // later sync over it and reconcile it.
+            // Re-pair mid-session: a bound heartbeat from a DIFFERENT
+            // active device than the one recorded at clock-in moves the
+            // open session onto the new device, so the heartbeat-loss
+            // gap check stops watching the revoked ghost and flapping
+            // the session into desktop-disconnected gaps.
+            AttendanceSession::query()
+                ->where('employee_id', $employee->getKey())
+                ->where('status', 'active')
+                ->whereNotNull('check_in_at_utc')
+                ->whereNull('check_out_at_utc')
+                ->whereNotNull('desktop_device_id')
+                ->where('desktop_device_id', '!=', $locked->getKey())
+                ->update(['desktop_device_id' => $locked->getKey()]);
             app(\App\Services\Attendance\WorkModeService::class)
                 ->resumeSystemWorkAfterDesktopReconnect($employee, $user, $now);
             $context = $this->currentWorkContext($employee, $now);
@@ -658,7 +715,8 @@ class DesktopDeviceService
     {
         [$message, $nextAction] = match ($reasonCode) {
             'AUTHORIZED' => ['System Work collection is authorized.', 'No action needed; tracking is running.'],
-            'NO_PORTAL_SESSION' => ['EEV is paired but no portal session is linked yet.', 'Sign in to the portal with the same employee account and keep it open; EEV links automatically, then clock in.'],
+            'NO_PORTAL_SESSION' => ['EEV is paired but no portal session is linked yet.', 'Sign in to the portal on THIS computer with the same employee account and click Connect EEV Desktop; then clock in.'],
+            'OTHER_DEVICE_CONNECTED' => ['Another device is connected for this account, so this computer is not collecting.', 'Pair/connect EEV on the computer you are working on from the portal banner; only one device collects at a time.'],
             'NO_ACTIVE_SESSION' => ['Portal is linked, but you are not clocked in, so tracking is paused.', 'In the portal select System Work and Office or Remote/WFH, then click Clock in; tracking starts within about 10 seconds.'],
             'MULTIPLE_ACTIVE_SESSIONS' => ['More than one open work session exists, so tracking cannot start safely.', 'Contact HR to close the extra session, then clock in again.'],
             'SESSION_NOT_OPEN' => ['Your work session is not open for tracking.', 'Clock out if a session is shown, then clock in again with System Work selected.'],
@@ -731,6 +789,33 @@ class DesktopDeviceService
             'access_token' => $issued->plainTextToken,
             'expires_at_utc' => $expiresAt->format('Y-m-d\TH:i:s.u\Z'),
         ];
+    }
+
+    /**
+     * Full revoke cleanup for a device being replaced by a new pairing:
+     * expire its access token, clear lease fields and the cached handoff
+     * binding, and mark it revoked with the given reason. Caller holds
+     * the enrollment transaction locks and writes the audit row.
+     */
+    private function revokeDeviceForReplacement(DesktopDevice $device, User $user, CarbonImmutable $now, string $reason): void
+    {
+        $token = $device->accessToken()->lockForUpdate()->first();
+        if ($token !== null) {
+            $token->expires_at = $now;
+            $token->save();
+            $device->credential_expires_at_utc = $now->format('Y-m-d H:i:s.u');
+        }
+        $device->forceFill([
+            'status' => 'revoked',
+            'enrollment_token_hash' => null,
+            'enrollment_expires_at_utc' => null,
+            'revoked_at_utc' => $now->format('Y-m-d H:i:s.u'),
+            'revoked_by_user_id' => $user->getKey(),
+            'revocation_reason' => $reason,
+        ]);
+        $this->clearLease($device);
+        $this->sessionHandoffs->clearDeviceBindingForDevice((int) $device->getKey());
+        $device->save();
     }
 
     private function revoke(User $actor, DesktopDevice $device, ?int $expectedTokenId = null): void

@@ -40,9 +40,12 @@ class EmployeeProvisioningController extends Controller
                 'employment_type' => $employee->employment_type,
                 'invitation_id' => (int) $invitation->getKey(),
                 'invitation_status' => $invitation->status,
-                'invitation_delivery_status' => 'sent',
+                'invitation_delivery_status' => $result['delivery_status'] ?? 'sent',
+                'delivery_status' => $result['delivery_status'] ?? 'sent',
                 'invitation_expires_at' => $invitation->expires_at,
                 'activation_code' => $result['activation_code'],
+                'otp_code' => $result['otp_code'] ?? null,
+                'otp_expires_at_utc' => $result['otp_expires_at_utc'] ?? null,
             ],
         ], 201)->header('Cache-Control', 'no-store, private')->header('Pragma', 'no-cache');
     }

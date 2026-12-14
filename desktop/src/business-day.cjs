@@ -28,7 +28,12 @@ function utcAtLocalMidnight(year, month, day, timeZone) {
   return new Date(candidateUtc).toISOString();
 }
 
-function businessDayBounds(now = new Date(), timeZone = 'UTC') {
+// Company business timezone until the server supplies its configured zone
+// on heartbeat. Never default to the employee machine's system timezone:
+// a laptop set to another zone would shift "today" totals (2026-12-14).
+const DEFAULT_BUSINESS_TIME_ZONE = 'Asia/Kolkata';
+
+function businessDayBounds(now = new Date(), timeZone = DEFAULT_BUSINESS_TIME_ZONE) {
   const date = now instanceof Date ? now : new Date(now);
   if (!Number.isFinite(date.getTime())) throw new TypeError('A valid business-day date is required.');
   const current = partsAt(date, timeZone);
@@ -39,4 +44,4 @@ function businessDayBounds(now = new Date(), timeZone = 'UTC') {
   return { startUtc, endUtc };
 }
 
-module.exports = { businessDayBounds };
+module.exports = { DEFAULT_BUSINESS_TIME_ZONE, businessDayBounds };

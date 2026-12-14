@@ -5,15 +5,38 @@ namespace App\Services\Employees;
 use App\Support\RequestMemo;
 
 use App\Models\User;
+use App\Support\SmtpConfiguration;
 use App\Support\VersionedCache;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
 class NotificationPublisher
 {
     public function publish(int $recipientId, string $eventKey, string $category, string $referenceType, int $referenceId, string $title, string $body, ?string $occurrenceKey = null, ?string $requiredPermission = null, ?array $context = null): bool
+    {
+        // A notification failure must never roll back the business
+        // transaction that triggered it (leave approval, TCR submit,
+        // clock-out...). Idempotency keys make a later retry safe, so
+        // swallow + log here centrally instead of at every caller.
+        try {
+            return $this->publishInternal($recipientId, $eventKey, $category, $referenceType, $referenceId, $title, $body, $occurrenceKey, $requiredPermission, $context);
+        } catch (\Throwable $exception) {
+            Log::warning('notification.publish_failed', [
+                'recipient_id' => $recipientId,
+                'event_key' => $eventKey,
+                'reference_type' => $referenceType,
+                'reference_id' => $referenceId,
+                'exception_class' => $exception::class,
+            ]);
+
+            return false;
+        }
+    }
+
+    private function publishInternal(int $recipientId, string $eventKey, string $category, string $referenceType, int $referenceId, string $title, string $body, ?string $occurrenceKey = null, ?string $requiredPermission = null, ?array $context = null): bool
     {
         $recipient = User::query()->find($recipientId);
         if (! $recipient?->canCompleteAuthentication()) {
@@ -54,7 +77,7 @@ class NotificationPublisher
             VersionedCache::bump('notif_ver:'.$recipientId);
         }
 
-        if (! in_array('email', $channels, true) || ! $this->smtpConfigured()) {
+        if (! in_array('email', $channels, true) || ! $this->mailConfigured()) {
             return $inAppInserted === 1;
         }
         $emailPreference = $preferences->get('email');
@@ -218,13 +241,21 @@ class NotificationPublisher
         return null;
     }
 
+    /**
+     * Hostinger-aware mail readiness: true for hostinger with an API
+     * token, complete SMTP, or a failover with a delivering sub-mailer.
+     * (Previously SMTP-only, so on the Hostinger mailer no email
+     * notification rows were ever created.)
+     */
+    public function mailConfigured(): bool
+    {
+        return SmtpConfiguration::mailConfiguredFromConfig();
+    }
+
+    /** @deprecated Use mailConfigured(); kept for existing callers. */
     public function smtpConfigured(): bool
     {
-        return config('mail.default') === 'smtp'
-            && filled(config('mail.mailers.smtp.host'))
-            && filled(config('mail.mailers.smtp.username'))
-            && filled(config('mail.mailers.smtp.password'))
-            && filled(config('mail.from.address'));
+        return $this->mailConfigured();
     }
 
     private function emailDeliveryTime(?object $preference, int $delayMinutes): ?\DateTimeInterface

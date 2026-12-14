@@ -1,6 +1,6 @@
 {
   "name": "eev-workforce-desktop",
-  "version": "0.1.18",
+  "version": "0.1.19",
   "private": true,
   "description": "Local Windows feasibility companion for work-mode activity intervals",
   "main": "src/main.cjs",
@@ -42,7 +42,8 @@
       "perMachine": false,
       "allowElevation": false,
       "createDesktopShortcut": true,
-      "createStartMenuShortcut": true
+      "createStartMenuShortcut": true,
+      "deleteAppDataOnUninstall": false
     }
   },
   "dependencies": {

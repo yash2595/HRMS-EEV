@@ -609,8 +609,27 @@ class WorkspaceDashboardService
     }
 
     /** @param ?callable(): array<string, mixed> $memoizedApprovals @return array<string, mixed> */
+    /**
+     * Business-date range as UTC bounds [fromUtc, toExclusiveUtc):
+     * $from/$to are IST business dates, created_at/*_at_utc columns are
+     * UTC. Naive "$from 00:00:00" comparisons leaked the first 5.5 IST
+     * hours into the previous day.
+     *
+     * @return array{0: string, 1: string}
+     */
+    private function businessRangeUtc(string $from, string $to): array
+    {
+        $timezone = (string) config('app.business_timezone', 'Asia/Kolkata');
+
+        return [
+            CarbonImmutable::parse($from, $timezone)->startOfDay()->utc()->format('Y-m-d H:i:s.u'),
+            CarbonImmutable::parse($to, $timezone)->addDay()->startOfDay()->utc()->format('Y-m-d H:i:s.u'),
+        ];
+    }
+
     private function dependentSections(User $actor, string $workspace, string $from, string $to, ?callable $memoizedApprovals = null): array
     {
+        [$rangeFromUtc, $rangeToExclusiveUtc] = $this->businessRangeUtc($from, $to);
         $employees = $this->dashboardEmployeeScope($actor, $workspace);
         $employeeId = $workspace === 'Employee' ? $this->scope->activeEmployeeId($actor) : null;
         if (in_array($workspace, ['Team Leader', 'Manager', 'HR', 'Admin'], true)) {
@@ -667,12 +686,11 @@ class WorkspaceDashboardService
         if ($needMeetings || $needPerformance || $needAssets) {
             $depScalarQuery = DB::query();
             if ($needMeetings) {
-                $meetingEndExclusive = CarbonImmutable::parse($to, 'UTC')->addDay()->toDateString();
                 $meetingBase = DB::table('meeting_participants as participants')
                     ->join('meetings', 'meetings.id', '=', 'participants.meeting_id')
                     ->join('calendar_events as events', 'events.id', '=', 'meetings.calendar_event_id')
-                    ->where('events.starts_at_utc', '>=', $from.' 00:00:00')
-                    ->where('events.starts_at_utc', '<', $meetingEndExclusive.' 00:00:00')
+                    ->where('events.starts_at_utc', '>=', $rangeFromUtc)
+                    ->where('events.starts_at_utc', '<', $rangeToExclusiveUtc)
                     ->where('events.status', '!=', 'cancelled')
                     ->when($employeeId !== null, fn ($query) => $query->where('participants.employee_id', $employeeId),
                         fn ($query) => $query->whereIn('participants.employee_id', (clone $employees)->select('employees.id')));
@@ -682,7 +700,7 @@ class WorkspaceDashboardService
             }
             if ($needPerformance) {
                 $depScalarQuery->selectSub(
-                    DB::table('performance_reviews')->whereBetween('created_at', [$from.' 00:00:00', $to.' 23:59:59'])
+                    DB::table('performance_reviews')->where('created_at', '>=', $rangeFromUtc)->where('created_at', '<', $rangeToExclusiveUtc)
                         ->when($employeeId !== null, fn ($query) => $query->where('employee_id', $employeeId),
                             fn ($query) => $query->whereIn('employee_id', (clone $employees)->select('employees.id')))
                         ->selectRaw('COUNT(*)'),
@@ -747,7 +765,7 @@ class WorkspaceDashboardService
             'Admin' => 'incentives.approve',
             default => null,
         };
-        $incentiveQuery = DB::table('incentive_requests')->whereBetween('created_at', [$from.' 00:00:00', $to.' 23:59:59']);
+        $incentiveQuery = DB::table('incentive_requests')->where('created_at', '>=', $rangeFromUtc)->where('created_at', '<', $rangeToExclusiveUtc);
         if (in_array($workspace, ['Manager', 'Team Leader'], true)) {
             $incentiveQuery->where('requested_by_user_id', $actor->getKey());
         } else {
@@ -757,7 +775,7 @@ class WorkspaceDashboardService
             ? $this->ready(['status_counts' => $this->groupedCounts($incentiveQuery, 'status')])
             : $this->unavailable('permission_required');
 
-        $exitQuery = DB::table('employee_exit_records')->whereBetween('created_at', [$from.' 00:00:00', $to.' 23:59:59'])
+        $exitQuery = DB::table('employee_exit_records')->where('created_at', '>=', $rangeFromUtc)->where('created_at', '<', $rangeToExclusiveUtc)
             ->whereIn('employee_id', (clone $employees)->select('employees.id'));
         $exits = $this->unavailable('permission_required');
         if (in_array($workspace, ['HR', 'Admin'], true) && $this->scope->hasPermission($actor, 'employee-exits.manage')) {
@@ -778,7 +796,7 @@ class WorkspaceDashboardService
 
         if (in_array($workspace, ['HR', 'Admin'], true) && $this->scope->hasPermission($actor, 'employees.import.confirm')) {
             $importCounts = $this->groupedCounts(
-                DB::table('employee_import_batches')->whereBetween('created_at', [$from.' 00:00:00', $to.' 23:59:59']),
+                DB::table('employee_import_batches')->where('created_at', '>=', $rangeFromUtc)->where('created_at', '<', $rangeToExclusiveUtc),
                 'status',
             );
             $imports = $this->ready([

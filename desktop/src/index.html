@@ -12,6 +12,7 @@
     <header class="hero">
       <div>
         <p class="eyebrow">EEV Workforce Desktop Companion · <span id="app-version"></span></p>
+        <p class="hint" id="build-profile"></p>
         <h1>Real-Time Activity &amp; Presence</h1>
         <p class="intro">Transparent Windows keyboard &amp; mouse input classification during server-authorized System Work. No keystrokes, screenshots, or file contents are ever captured.</p>
       </div>
@@ -73,6 +74,8 @@
     <section id="pairing" class="settings" aria-labelledby="pairing-heading">
       <h2 id="pairing-heading">Secure device pairing</h2>
       <p class="hint">Device reference: <code id="device-uuid">Loading…</code></p>
+      <p id="unpaired-reason" class="hint" role="status"></p>
+      <button id="open-portal-pair" type="button">Open portal to pair</button>
       <p id="encryption-warning" class="error" hidden>Windows credential encryption is unavailable. Pairing is disabled.</p>
     </section>
 

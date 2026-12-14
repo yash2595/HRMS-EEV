@@ -16,6 +16,21 @@ class EmployeeInvitationDelivery
 {
     public function assertAvailable(): void
     {
+        $issues = $this->configurationIssues();
+        if ($issues !== []) {
+            throw new HttpException(503, 'Invitation delivery is not configured: '.implode('; ', $issues).'. No employee record was created.');
+        }
+    }
+
+    /** Manual activation-code path: is email delivery usable at all? */
+    public function isConfigured(): bool
+    {
+        return $this->configurationIssues() === [];
+    }
+
+    /** @return list<string> */
+    public function configurationIssues(): array
+    {
         $url = config('app.invitation_url');
         $parts = is_string($url) ? parse_url($url) : false;
         $isTrustedUrl = is_array($parts)
@@ -65,9 +80,7 @@ class EmployeeInvitationDelivery
             $issues[] = 'register the employee invitation email listener';
         }
 
-        if ($issues !== []) {
-            throw new HttpException(503, 'Invitation delivery is not configured: '.implode('; ', $issues).'. No employee record was created.');
-        }
+        return $issues;
     }
 
     /**
@@ -94,9 +107,24 @@ class EmployeeInvitationDelivery
             && ! isset($parts['fragment']);
     }
 
-    public function send(EmployeeInvitationIssued $event): void
+    /**
+     * @return string 'sent' or 'not_configured'. Transport failure still
+     * throws the structured 503 carrying the activation code for the
+     * authorized issuer. Not-configured no longer throws: provisioning/
+     * reissue must still return the manual activation code with
+     * delivery_status=not_configured instead of creating nothing.
+     */
+    public function send(EmployeeInvitationIssued $event): string
     {
-        $this->assertAvailable();
+        if (! $this->isConfigured()) {
+            Log::warning('employee_invitation.delivery_not_configured', [
+                'invitation_id' => (int) $event->invitation->id,
+                'employee_id' => (int) $event->invitation->employee_id,
+                'mailer' => (string) config('mail.default'),
+            ]);
+
+            return 'not_configured';
+        }
         $baseUrl = (string) config('app.invitation_url');
         $separator = str_ends_with($baseUrl, '?') || str_ends_with($baseUrl, '&')
             ? ''
@@ -143,5 +171,7 @@ class EmployeeInvitationDelivery
                 ],
             ], 503)->header('Cache-Control', 'no-store, private')->header('Pragma', 'no-cache'));
         }
+
+        return 'sent';
     }
 }

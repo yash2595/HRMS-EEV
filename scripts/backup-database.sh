@@ -20,8 +20,9 @@
 #     --ssl-ca="$MYSQL_ATTR_SSL_CA" <new-database> < backup-file.sql
 #
 # Verify a restore once before relying on it: after restoring into the
-# isolated database, run `php artisan migrate:status` against it (or
-# simply count tables: expect 157) and log in once.
+# isolated database, run `php artisan migrate:status` against it and
+# log in once. (Table counts change as migrations land — never
+# hard-code an expected count.)
 set -eu
 
 DB_HOST="${DB_HOST:?Set DB_HOST}"

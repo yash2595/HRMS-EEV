@@ -16,7 +16,7 @@ function mockFetch(wfhApproved: boolean) {
   });
   return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
     const url = typeof input === 'string' ? input : input.toString();
-    if (url.includes('/api/v1/desktop/status')) return okJson({ data: { connected: true, state: 'connected' } });
+    if (url.includes('/api/v1/desktop/status')) return okJson({ data: { connected: true, state: 'connected', device_id: 24, max_age_seconds: 90, last_heartbeat_at_utc: new Date().toISOString() } });
     if (url.includes('/api/v1/wfh-requests')) {
       return okJson({ data: wfhApproved ? [{
         id: 1, status: 'approved',

@@ -13,6 +13,7 @@ const DOWNLOAD_URL = 'https://example.com/EEV-Workforce-Setup.exe';
 function renderWizard(overrides: {
   downloadUrl?: string | null;
   hasPairedDevice?: boolean;
+  abandoned?: boolean;
   connected?: boolean;
   onConnect?: () => void;
   connectStatus?: DesktopConnectStatus;
@@ -26,6 +27,7 @@ function renderWizard(overrides: {
     <DesktopOnboardingWizard
       downloadUrl={'downloadUrl' in overrides ? (overrides.downloadUrl ?? null) : DOWNLOAD_URL}
       hasPairedDevice={overrides.hasPairedDevice ?? false}
+      abandoned={overrides.abandoned ?? false}
       connected={overrides.connected ?? false}
       onRequestDownload={onRequestDownload}
       onClose={onClose}
@@ -162,5 +164,18 @@ describe('DesktopOnboardingWizard', () => {
     expect(screen.getByText(/A desktop is already paired to this account/i)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(screen.getByText(/SmartScreen/i)).toBeTruthy();
+  });
+  it('shows the wizard for an abandoned paired device instead of returning null', () => {
+    // Regression: App mounted the wizard for abandoned users while
+    // hasPairedDevice=true made the wizard render nothing at all.
+    const { onRequestDownload } = renderWizard({ hasPairedDevice: true, abandoned: true });
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(screen.getByText(/Download EEV Tracker/i)).toBeTruthy();
+    expect(onRequestDownload).toHaveBeenCalledTimes(1);
+  });
+
+  it('still hides for a usable paired device', () => {
+    renderWizard({ hasPairedDevice: true, abandoned: false });
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 });

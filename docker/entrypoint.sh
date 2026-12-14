@@ -31,6 +31,20 @@ case "${SESSION_DRIVER:-}" in
         exit 1
         ;;
 esac
+# Loud warning, not a hard fail: SESSION_DRIVER=file on an ephemeral /
+# multi-instance production host loses every login session on each
+# redeploy/restart (employees logged out mid-shift). The production
+# default is database (Dockerfile / render.yaml); file is only a
+# deliberate single-host choice with a persistent disk.
+if [ "${SESSION_DRIVER:-}" = "file" ]; then
+    echo "======================================================================" >&2
+    echo "[eev] WARNING: SESSION_DRIVER=file in production." >&2
+    echo "[eev] Login sessions live on local disk and are LOST on every" >&2
+    echo "[eev] redeploy/restart unless storage/framework/sessions is on a" >&2
+    echo "[eev] persistent disk. Set SESSION_DRIVER=database (and" >&2
+    echo "[eev] CACHE_STORE=database) in the service environment." >&2
+    echo "======================================================================" >&2
+fi
 case "${CACHE_STORE:-}" in
     database|file) ;;
     *)
@@ -90,9 +104,6 @@ if [ "${1:-}" = "apache2-foreground" ]; then
     php artisan config:cache --no-interaction
     php artisan route:cache --no-interaction
     chown -R www-data:www-data bootstrap/cache storage/framework
-    if [ "${SESSION_DRIVER:-}" = "database" ] || [ "${CACHE_STORE:-}" = "database" ]; then
-        echo "[eev] Notice: SESSION_DRIVER=${SESSION_DRIVER:-unset} CACHE_STORE=${CACHE_STORE:-unset}; set both to 'file' in Render environment to avoid remote DB round-trips per request." >&2
-    fi
     echo "[eev] Starting Apache on port ${PORT}..."
 fi
 

@@ -44,11 +44,15 @@ class CentralApprovalService
         if (isset($filters['status'])) {
             $query->where('status', $filters['status']);
         }
+        // Same IST->UTC conversion as counts(): from/to are business
+        // dates, submitted_at_utc is UTC. The queue previously treated
+        // them as UTC days, so queue and counts disagreed by 5.5 hours.
+        $timezone = (string) config('app.business_timezone', 'Asia/Kolkata');
         if (isset($filters['from'])) {
-            $query->where('submitted_at_utc', '>=', $filters['from'].' 00:00:00');
+            $query->where('submitted_at_utc', '>=', CarbonImmutable::parse((string) $filters['from'], $timezone)->startOfDay()->utc());
         }
         if (isset($filters['to'])) {
-            $query->where('submitted_at_utc', '<', CarbonImmutable::parse($filters['to'], 'UTC')->addDay()->format('Y-m-d').' 00:00:00');
+            $query->where('submitted_at_utc', '<', CarbonImmutable::parse((string) $filters['to'], $timezone)->addDay()->startOfDay()->utc());
         }
 
         $page = $query->orderByDesc('submitted_at_utc')->orderByDesc('request_id')

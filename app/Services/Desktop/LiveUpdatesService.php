@@ -49,11 +49,32 @@ class LiveUpdatesService
                     $todayStats['idle_seconds'] += $seconds;
                 }
             }
+            // Presence truth: credential-valid device only, heartbeat
+            // inside [now-onlineWindow, now+skew], AND bound to a live
+            // portal session of this user. An unbound ghost heartbeating
+            // from an old profile must not make the own-portal presence
+            // claim system_active.
             $device = DesktopDevice::query()->where('employee_id', $employeeId)->where('status', 'active')
-                ->orderByDesc('last_heartbeat_at_utc')->first(['last_heartbeat_at_utc', 'last_activity_state']);
+                ->whereNotNull('access_token_id')
+                ->where('credential_expires_at_utc', '>', $now->format('Y-m-d H:i:s.u'))
+                ->orderByDesc('last_heartbeat_at_utc')
+                ->first(['id', 'employee_id', 'app_version', 'last_heartbeat_at_utc', 'last_activity_state']);
             $onlineSeconds = app(PolicySettings::class)->desktopPresenceOnlineSeconds();
-            if ($device !== null && $device->last_heartbeat_at_utc !== null
-                && CarbonImmutable::parse($device->last_heartbeat_at_utc)->addSeconds($onlineSeconds)->greaterThanOrEqualTo($now)) {
+            $heartbeatAt = $device?->last_heartbeat_at_utc === null
+                ? null
+                : CarbonImmutable::parse($device->last_heartbeat_at_utc)->utc();
+            $bound = false;
+            if ($device !== null) {
+                try {
+                    $bound = app(DesktopSessionHandoffService::class)
+                        ->activeSystemAccessSessionId($device, $actor, $now) !== null;
+                } catch (\Throwable) {
+                    $bound = false;
+                }
+            }
+            if ($device !== null && $heartbeatAt !== null && $bound
+                && $heartbeatAt->addSeconds($onlineSeconds)->greaterThanOrEqualTo($now)
+                && $heartbeatAt->lessThanOrEqualTo($now->addSeconds(max(0, (int) config('desktop.maximum_future_skew_seconds', 30))))) {
                 $lastActivityState = $device->last_activity_state;
                 $presence = $lastActivityState === 'system_idle' ? 'idle' : 'active';
             }
@@ -78,6 +99,12 @@ class LiveUpdatesService
             'employee_id' => $employeeId,
             'presence' => $presence,
             'last_activity_state' => $lastActivityState,
+            'device_id' => isset($device) && $device !== null ? (int) $device->getKey() : null,
+            'app_version' => $device->app_version ?? null,
+            'last_heartbeat_at_utc' => isset($heartbeatAt) && $heartbeatAt !== null ? $heartbeatAt->toIso8601String() : null,
+            'heartbeat_age_seconds' => isset($heartbeatAt) && $heartbeatAt !== null
+                ? $now->getTimestamp() - $heartbeatAt->getTimestamp() : null,
+            'bound_to_current_session' => $bound ?? false,
             'clocked_in' => $openSession !== null,
             'session_id' => $openSession === null ? null : (int) $openSession->getKey(),
             'clock_in_at_utc' => $openSession === null ? null : CarbonImmutable::parse($openSession->check_in_at_utc)->utc()->toIso8601String(),
@@ -106,13 +133,17 @@ class LiveUpdatesService
         $onlineSeconds = app(PolicySettings::class)->desktopPresenceOnlineSeconds();
 
         $devices = DesktopDevice::query()->where('status', 'active')
+            ->whereNotNull('access_token_id')
+            ->where('credential_expires_at_utc', '>', $now->format('Y-m-d H:i:s.u'))
             ->whereNotNull('last_heartbeat_at_utc')
             ->get(['employee_id', 'last_heartbeat_at_utc', 'last_activity_state']);
         $active = $idle = $offline = 0;
         $idleEmployees = [];
         $onlineIds = [];
         foreach ($devices as $device) {
-            $online = CarbonImmutable::parse($device->last_heartbeat_at_utc)->addSeconds($onlineSeconds)->greaterThanOrEqualTo($now);
+            $heartbeatAt = CarbonImmutable::parse($device->last_heartbeat_at_utc)->utc();
+            $online = $heartbeatAt->addSeconds($onlineSeconds)->greaterThanOrEqualTo($now)
+                && $heartbeatAt->lessThanOrEqualTo($now->addSeconds(max(0, (int) config('desktop.maximum_future_skew_seconds', 30))));
             if (! $online) {
                 $offline++;
                 continue;
@@ -129,7 +160,10 @@ class LiveUpdatesService
         // only when the caller can see the org (this is the admin snapshot).
         $employeesWithoutDevice = DB::table('employees')
             ->where('status', 'active')->whereNull('archived_at')->whereNull('employment_ended_at')
-            ->whereNotIn('id', DesktopDevice::query()->where('status', 'active')->select('employee_id'))
+            ->whereNotIn('id', DesktopDevice::query()->where('status', 'active')
+                ->whereNotNull('access_token_id')
+                ->where('credential_expires_at_utc', '>', $now->format('Y-m-d H:i:s.u'))
+                ->select('employee_id'))
             ->count();
         $offline += (int) $employeesWithoutDevice;
 

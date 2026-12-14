@@ -14,7 +14,9 @@ use App\Support\FastPagination;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rule;
 
 class EmployeeInvitationController extends Controller
@@ -97,12 +99,9 @@ class EmployeeInvitationController extends Controller
             $expiry = isset($data['expires_at'])
                 ? CarbonImmutable::parse($data['expires_at'])->utc()
                 : CarbonImmutable::now('UTC')->addMinutes($configuredExpiry > 0 ? min(1440, $configuredExpiry) : 1440);
-            $issued = $invitations->issue($issuer, (int) $data['employee_id'], $expiry);
-            $delivery->assertAvailable();
-            event(new EmployeeInvitationIssued($issued['invitation'], $issued['token']));
-
-            return $issued;
+            return $invitations->issue($issuer, (int) $data['employee_id'], $expiry);
         }, 3);
+        $manual = $this->deliverAndIssueOtp($issued, $issuer, $delivery);
 
         return response()->json([
             'message' => 'Invitation created.',
@@ -111,6 +110,10 @@ class EmployeeInvitationController extends Controller
                 'status' => $issued['invitation']->status,
                 'expires_at' => $issued['invitation']->expires_at,
                 'activation_code' => $issued['token'],
+                'delivery_status' => $manual['delivery_status'],
+                'invitation_delivery_status' => $manual['delivery_status'],
+                'otp_code' => $manual['otp_code'],
+                'otp_expires_at_utc' => $manual['otp_expires_at_utc'],
             ],
         ], 201)->header('Cache-Control', 'no-store, private')->header('Pragma', 'no-cache');
     }
@@ -135,16 +138,58 @@ class EmployeeInvitationController extends Controller
             $expiry = isset($data['expires_at'])
                 ? CarbonImmutable::parse($data['expires_at'])->utc()
                 : CarbonImmutable::now('UTC')->addMinutes($configuredExpiry > 0 ? min(1440, $configuredExpiry) : 1440);
-            $issued = $invitations->reissue($issuer, $invitation, $expiry);
-            $delivery->assertAvailable();
-            event(new EmployeeInvitationIssued($issued['invitation'], $issued['token']));
-
-            return $issued;
+            return $invitations->reissue($issuer, $invitation, $expiry);
         }, 3);
+        $manual = $this->deliverAndIssueOtp($issued, $issuer, $delivery);
 
         return response()->json([
             'message' => 'Invitation reissued.',
-            'data' => ['id' => $issued['invitation']->id, 'status' => $issued['invitation']->status, 'expires_at' => $issued['invitation']->expires_at, 'activation_code' => $issued['token']],
+            'data' => [
+                'id' => $issued['invitation']->id,
+                'status' => $issued['invitation']->status,
+                'expires_at' => $issued['invitation']->expires_at,
+                'activation_code' => $issued['token'],
+                'delivery_status' => $manual['delivery_status'],
+                'invitation_delivery_status' => $manual['delivery_status'],
+                'otp_code' => $manual['otp_code'],
+                'otp_expires_at_utc' => $manual['otp_expires_at_utc'],
+            ],
         ], 201)->header('Cache-Control', 'no-store, private')->header('Pragma', 'no-cache');
+    }
+
+    /**
+     * After the invitation row is committed: try email delivery when
+     * configured, and always issue a manual OTP for the authorized
+     * issuer. Mail unconfigured/failed never hides the activation
+     * code — delivery_status says exactly what happened.
+     *
+     * @param array{invitation: EmployeeInvitation, token: string} $issued
+     * @return array{delivery_status: string, otp_code: ?string, otp_expires_at_utc: ?string}
+     */
+    private function deliverAndIssueOtp(array $issued, User $issuer, EmployeeInvitationDelivery $delivery): array
+    {
+        $deliveryStatus = 'not_configured';
+        if ($delivery->isConfigured()) {
+            try {
+                event(new EmployeeInvitationIssued($issued['invitation'], $issued['token']));
+                $deliveryStatus = 'sent';
+            } catch (HttpResponseException) {
+                $deliveryStatus = 'failed';
+            } catch (\Throwable $exception) {
+                Log::warning('employee_invitation.delivery_failed', [
+                    'invitation_id' => (int) $issued['invitation']->getKey(),
+                    'exception_class' => $exception::class,
+                ]);
+                $deliveryStatus = 'failed';
+            }
+        }
+        $otp = app(\App\Services\Auth\FirstLoginOtpService::class)
+            ->issueForManualSharing($issued['invitation'], (int) $issuer->getKey());
+
+        return [
+            'delivery_status' => $deliveryStatus,
+            'otp_code' => $otp['code'] ?? null,
+            'otp_expires_at_utc' => $otp['expires_at_utc'] ?? null,
+        ];
     }
 }

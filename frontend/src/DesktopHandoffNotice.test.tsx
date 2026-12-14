@@ -30,7 +30,7 @@ function installFetchMock(handlers: {
     if (url.includes('/api/v1/desktop/status')) {
       const connected = statusSequence[Math.min(statusCalls, statusSequence.length - 1)];
       statusCalls += 1;
-      return jsonResponse({ data: { connected, state: connected ? 'connected' : 'not_connected' } });
+      return jsonResponse({ data: { connected, state: connected ? 'connected' : 'not_connected', device_id: 24, max_age_seconds: 90, last_heartbeat_at_utc: new Date().toISOString() } });
     }
     return jsonResponse({ data: [] });
   });
@@ -87,6 +87,15 @@ describe('DesktopHandoffNotice one-click connect', () => {
 
     await waitFor(() => expect(screen.getByText('Desktop connected')).toBeTruthy());
     expect(screen.queryByRole('button', { name: 'Connect EEV Desktop' })).toBeNull();
+  });
+
+  it('shows another-device banner with Pair this device, never Connected', () => {
+    installFetchMock({});
+    const navigate = vi.fn();
+    render(<Harness navigate={navigate} handoff={{ status: 'device_selection_required', devices: [{ id: 24, name: 'Other PC (Device 24)' }] }} readinessState="another_device_connected" />);
+    expect(screen.getByText(/Another device is connected to this account\. This computer is not paired/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Pair this device' })).toBeTruthy();
+    expect(screen.queryByText('Desktop connected')).toBeNull();
   });
 
   it('copy fallback hands the link over when the deep link does not open', async () => {
@@ -170,8 +179,12 @@ describe('DesktopHandoffNotice one-click connect', () => {
     expect((button as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it('still requires picking a device when the paired device is not abandoned', () => {
-    const devices = [{ id: 24, name: 'EEV Workforce Windows Desktop (Device 24)' }];
+  it('defaults to the preferred device instead of disabling Connect for multi-device accounts', () => {
+    const devices = [
+      { id: 24, name: 'EEV Workforce Windows Desktop (Device 24)' },
+      { id: 25, name: 'EEV Workforce Windows Desktop (Device 25)' },
+    ];
+    const onConnect = vi.fn();
     render(
       <DesktopHandoffNotice
         handoff={{ status: 'device_selection_required', devices }}
@@ -182,12 +195,17 @@ describe('DesktopHandoffNotice one-click connect', () => {
         connectStatus="idle"
         connectError=""
         connectLaunchUrl={null}
-        onConnect={() => undefined}
+        preferredDeviceId={25}
+        onConnect={onConnect}
       />,
     );
 
-    expect(screen.getByLabelText('Paired desktop device')).toBeTruthy();
-    expect((screen.getByRole('button', { name: 'Connect EEV Desktop' }) as HTMLButtonElement).disabled).toBe(true);
+    const picker = screen.getByLabelText('Paired desktop device') as HTMLSelectElement;
+    expect(picker.value).toBe('25');
+    const button = screen.getByRole('button', { name: 'Connect EEV Desktop' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+    fireEvent.click(button);
+    expect(onConnect).toHaveBeenCalledWith(25);
   });
 
   it('shows the connected state with no connect action when the heartbeat is fresh', () => {

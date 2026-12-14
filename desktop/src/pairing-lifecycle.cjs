@@ -69,6 +69,11 @@ class DesktopPairingLifecycle {
 
       let issuedToken;
       let phase = 'request';
+      // In-memory credentials as they were before this attempt replaced
+      // them; a failed pairing restores them instead of leaving the app
+      // silently unpaired in memory while storage still holds them.
+      let previousCredentials = this.getCredentials();
+      let credentialsReplaced = false;
       try {
         const clientUuid = clientDeviceUuid.toLowerCase();
         const result = await this.api.consumeEnrollment(pairingCode.toLowerCase(), clientUuid);
@@ -80,8 +85,7 @@ class DesktopPairingLifecycle {
           || !Number.isFinite(expiresAt) || expiresAt <= this.now()) throw new Error('Invalid enrollment response.');
 
         phase = 'storage';
-        const persistedUuid = this.persistDeviceUuid(clientUuid);
-        if (persistedUuid !== clientUuid) throw new Error('Device identity persistence failed.');
+        previousCredentials = this.getCredentials();
         this.setCredentials({
           version: 1,
           deviceId: Number(result.device_id),
@@ -90,10 +94,24 @@ class DesktopPairingLifecycle {
           clientDeviceUuid: clientUuid,
           offlineAuthorization: null,
         });
+        credentialsReplaced = true;
         this.saveCredentials();
+        // Persist the device UUID only AFTER the credential save has
+        // succeeded: writing the UUID first left a fresh identity on disk
+        // with no pairing behind it when credential storage failed.
+        const persistedUuid = this.persistDeviceUuid(clientUuid);
+        if (persistedUuid !== clientUuid) throw new Error('Device identity persistence failed.');
         return { status: 'paired', deviceId: Number(result.device_id) };
       } catch (error) {
-        this.setCredentials(null);
+        this.setCredentials(previousCredentials ?? null);
+        if (credentialsReplaced) {
+          // Storage may already hold the new (about to be revoked)
+          // credential; restore the previous one, or clear the slot.
+          try {
+            if (previousCredentials) this.saveCredentials();
+            else this.credentialStore?.clear?.();
+          } catch {}
+        }
         if (issuedToken) {
           try { await this.api.revoke(issuedToken); } catch {}
         }

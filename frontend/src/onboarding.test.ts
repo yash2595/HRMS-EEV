@@ -5,7 +5,7 @@ import {
   isSchoolMarksheetOnlyQualification, matchEducationOptionKey, onboardingAddressAndContactsComplete,
   onboardingDashboardAllowed, onboardingEducationComplete,
   onboardingDocumentsComplete, onboardingEmploymentComplete, onboardingMandatoryIdentityDocsStatus, onboardingPersonalComplete, onboardingPoliciesComplete, onboardingSectionBlocker,
-  onboardingSectionUnlocked, onboardingVideoComplete, parseYoutubePlaybackMessage, policyContentPath, unwrapPage, unwrapPolicies, youtubePlayerUrl,
+  normalizeOrientation, onboardingSectionUnlocked, onboardingVideoComplete, parseYoutubePlaybackMessage, policyContentPath, unwrapPage, unwrapPolicies, youtubePlayerUrl,
   type CandidateSnapshot, type Orientation, type PolicyItem,
 } from './onboarding';
 
@@ -381,5 +381,30 @@ describe('candidate onboarding contracts', () => {
       { id: 11, document_type: 'pan_card', verification_status: 'verified' },
       { id: 13, document_type: 'driving_licence', verification_status: 'pending' },
     ])).toBe(false);
+  });
+});
+
+describe('normalizeOrientation null safety', () => {
+  it('turns null/garbage orientation into the empty shape', () => {
+    for (const value of [null, undefined, 'nope', 42, []]) {
+      const orientation = normalizeOrientation(value);
+      expect(orientation.configured).toBe(false);
+      expect(orientation.position_seconds).toBe(0);
+      expect(orientation.max_playback_rate).toBe(1);
+      expect(orientation.content_url).toBeNull();
+      expect(orientation.greeting).toBeNull();
+    }
+  });
+  it('keeps valid fields and drops invalid ones', () => {
+    const orientation = normalizeOrientation({
+      configured: true, content_version: 'v3', duration_seconds: 'long',
+      max_playback_rate: 1.5, position_seconds: 120, content_url: '/video',
+      greeting: { candidate_name: 'Yash', audio_url: null, audio_missing: true, voice_configured: false },
+    });
+    expect(orientation.configured).toBe(true);
+    expect(orientation.content_version).toBe('v3');
+    expect(orientation.duration_seconds).toBeNull();
+    expect(orientation.position_seconds).toBe(120);
+    expect(orientation.greeting?.candidate_name).toBe('Yash');
   });
 });

@@ -13,7 +13,9 @@ use App\Models\User;
 use App\Services\Attendance\WorkModeService;
 use App\Services\Employees\PolicySettings;
 use Carbon\CarbonImmutable;
+use App\Support\RequestMemo;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Validation\ValidationException;
 
@@ -25,6 +27,79 @@ class DesktopActivitySyncService
      * @return array{accepted_event_uuids: list<string>, duplicate_event_uuids: list<string>, reclassified_event_uuids: list<string>}
      */
     public function sync(User $actor, DesktopDevice $device, array $data, int $accessTokenId): array
+    {
+        try {
+            return $this->syncInternal($actor, $device, $data, $accessTokenId);
+        } catch (ValidationException|HttpResponseException $exception) {
+            // Server visibility: record every interval in the rejected
+            // batch (a singleton batch is just a batch of one) so
+            // Admin/HR can see why the companion retained it. The sync
+            // response itself is unchanged, and there is no requeue —
+            // corrections go through attendance correction.
+            $this->recordRejections($device, $data, $exception);
+            throw $exception;
+        }
+    }
+
+    /** @param array<string, mixed> $data */
+    private function recordRejections(DesktopDevice $device, array $data, ValidationException|HttpResponseException $exception): void
+    {
+        try {
+            if (! RequestMemo::hasTable('desktop_sync_rejections')) {
+                return;
+            }
+            $payload = [];
+            $response = $exception instanceof ValidationException ? $exception->response : $exception->getResponse();
+            if ($response !== null) {
+                $decoded = json_decode((string) $response->getContent(), true);
+                $payload = is_array($decoded) ? $decoded : [];
+            }
+            $errorCode = is_string($payload['error_code'] ?? null) ? $payload['error_code'] : 'SYNC_REJECTED';
+            $message = is_string($payload['message'] ?? null) ? mb_substr($payload['message'], 0, 500) : null;
+            $now = CarbonImmutable::now('UTC')->format('Y-m-d H:i:s.u');
+            $rawIntervals = array_merge(
+                is_array($data['intervals'] ?? null) ? $data['intervals'] : [],
+                is_array($data['reclassifications'] ?? null) ? $data['reclassifications'] : [],
+            );
+            if ($rawIntervals === []) {
+                $rawIntervals = [[]];
+            }
+            $rows = [];
+            foreach (array_slice($rawIntervals, 0, 200) as $raw) {
+                $raw = is_array($raw) ? $raw : [];
+                $rows[] = [
+                    'employee_id' => $device->employee_id,
+                    'desktop_device_id' => $device->getKey(),
+                    'client_event_uuid' => isset($raw['client_event_uuid']) ? mb_substr((string) $raw['client_event_uuid'], 0, 64) : null,
+                    'error_code' => mb_substr($errorCode, 0, 64),
+                    'message' => $message,
+                    'interval_started_at_utc' => $this->rejectionTimestamp($raw['started_at_utc'] ?? null),
+                    'interval_ended_at_utc' => $this->rejectionTimestamp($raw['ended_at_utc'] ?? null),
+                    'created_at' => $now,
+                ];
+            }
+            DB::table('desktop_sync_rejections')->insert($rows);
+        } catch (\Throwable $recordingFailure) {
+            Log::warning('desktop.sync_rejection_record_failed', [
+                'device_id' => (int) $device->getKey(),
+                'exception_class' => $recordingFailure::class,
+            ]);
+        }
+    }
+
+    private function rejectionTimestamp(mixed $value): ?string
+    {
+        if (! is_string($value)) {
+            return null;
+        }
+        try {
+            return CarbonImmutable::parse($value, 'UTC')->utc()->format('Y-m-d H:i:s.u');
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    private function syncInternal(User $actor, DesktopDevice $device, array $data, int $accessTokenId): array
     {
         $now = CarbonImmutable::now('UTC');
         $lease = $data['offline_lease'] ?? null;

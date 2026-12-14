@@ -19,6 +19,7 @@
 // all stay server-side.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, api, safeDesktopPairUrl } from './api';
+import { rememberedDesktopDeviceId, resolveDesktopReadiness, type DesktopStatusData } from './desktopReadiness';
 
 export type DesktopConnectStatus = 'idle' | 'connecting' | 'launched' | 'connected' | 'failed';
 
@@ -88,9 +89,15 @@ export function desktopConnectErrorMessage(failure: unknown): string {
 export async function requestDesktopAutoPair(
   navigate: DesktopConnectNavigator = defaultNavigate,
 ): Promise<string> {
+  // This flow only runs while the server says not connected (explicit
+  // Connect click or the auto-reconnect auto-pair path), so send
+  // replace_existing=true: a fresh-heartbeating ghost pairing (old
+  // profile/install still running after an upgrade) must not 409-block
+  // re-pairing the visible companion forever. The server revokes the
+  // replaced device with full cleanup and audits the replacement.
   const result = await api<{ data?: { launch_url?: string } }>('/api/v1/desktop/enrollments/auto-pair', {
     method: 'POST',
-    body: JSON.stringify({ platform: 'windows' }),
+    body: JSON.stringify({ platform: 'windows', replace_existing: true }),
   });
   const launchUrl = safeDesktopPairUrl(result.data?.launch_url);
   if (!launchUrl) {
@@ -190,8 +197,14 @@ export function useDesktopConnect(options: UseDesktopConnectOptions = {}) {
         return;
       }
       try {
-        const res = await api<{ data?: { connected?: boolean } }>('/api/v1/desktop/status');
-        if (!cancelled && res.data?.connected === true) markConnected();
+        const res = await api<{ data?: DesktopStatusData }>('/api/v1/desktop/status');
+        // Same readiness truth as every other surface: fresh heartbeat
+        // within max age and the bound device, not the raw boolean.
+        const readiness = resolveDesktopReadiness({
+          data: res.data ?? null,
+          boundDeviceId: rememberedDesktopDeviceId(),
+        });
+        if (!cancelled && readiness.connected) markConnected();
       } catch {
         // Transient status failure: keep polling; the readiness query in
         // App surfaces a persistent problem separately.

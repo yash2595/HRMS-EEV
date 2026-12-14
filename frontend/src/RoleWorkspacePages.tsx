@@ -4,7 +4,7 @@ import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/rea
 import { Link, useLocation } from 'react-router-dom';
 import { AdminAttendancePanel } from './AdminAttendancePanel';
 import { EevLogo } from './BrandLogo';
-import { ApiError, api, apiBlob, mySessions, revokeDesktopDevice, revokeMyApiToken, revokeMyWebSession } from './api';
+import { ApiError, api, apiBlob, mySessions, revokeAllMySessions, revokeDesktopDevice, revokeMyApiToken, revokeMyWebSession } from './api';
 import { CandidateReviewSummary } from './OnboardingWorkflow';
 import { OrientationVoiceSetup } from './OrientationVoiceSetup';
 import { loadReviewDetails } from './onboarding';
@@ -3053,14 +3053,34 @@ export function MySessionsPanel() {
   const client = useQueryClient();
   const sessions = useQuery({ queryKey: ['my-sessions'], queryFn: mySessions });
   const [notice, setNotice] = useState('');
+  // Two-step confirm: first click arms, second click revokes. Applies
+  // to web sessions, API tokens, desktop devices and revoke-all.
+  const [confirming, setConfirming] = useState<string | null>(null);
   const refresh = () => { void client.invalidateQueries({ queryKey: ['my-sessions'] }); };
-  const revokeSession = useMutation({ mutationFn: revokeMyWebSession, onSuccess: () => { setNotice('Session revoked. That browser is signed out.'); refresh(); } });
-  const revokeToken = useMutation({ mutationFn: revokeMyApiToken, onSuccess: () => { setNotice('API token revoked. Calls with it are now rejected.'); refresh(); } });
-  const revokeDevice = useMutation({ mutationFn: revokeDesktopDevice, onSuccess: () => { setNotice('Desktop device revoked.'); refresh(); } });
+  const done = (message: string) => () => { setNotice(message); setConfirming(null); refresh(); };
+  const revokeSession = useMutation({ mutationFn: revokeMyWebSession, onSuccess: done('Session revoked. That browser is signed out.') });
+  const revokeToken = useMutation({ mutationFn: revokeMyApiToken, onSuccess: done('API token revoked. Calls with it are now rejected.') });
+  const revokeDevice = useMutation({ mutationFn: revokeDesktopDevice, onSuccess: done('Desktop device revoked.') });
+  const revokeAll = useMutation({ mutationFn: revokeAllMySessions, onSuccess: done('All other web sessions revoked. Only this browser stays signed in.') });
   const data = sessions.data;
-  const mutationError = revokeSession.error ?? revokeToken.error ?? revokeDevice.error;
+  const mutationError = revokeSession.error ?? revokeToken.error ?? revokeDevice.error ?? revokeAll.error;
+  const confirmButton = (key: string, label: string, pending: boolean, run: () => void) => (
+    confirming === key
+      ? <>
+          <button type="button" className="primary-button" disabled={pending} onClick={run}>Confirm {label.toLowerCase()}?</button>
+          <button type="button" className="text-button" disabled={pending} onClick={() => setConfirming(null)}>Cancel</button>
+        </>
+      : <button type="button" className="secondary-button" disabled={pending} onClick={() => setConfirming(key)}>{label}</button>
+  );
+  const closureReasonText = (reason?: string | null) => {
+    if (!reason) return null;
+    if (reason === 'revoked_by_user') return 'Closed: revoked by you';
+    if (/replaced by a newer sign-in/i.test(reason)) return 'Closed: replaced by a newer sign-in (one-login rule)';
+    return `Closed: ${formatEnumText(reason)}`;
+  };
   return <section className="glass-card employee-data-card"><h2>Sessions &amp; devices</h2>
     <p className="status">Everywhere you are signed in, and the devices paired to your account. Revoking a session, token or device signs it out immediately — a revoked session or token is rejected on its next request.</p>
+    <p className="status" role="note"><strong>One-login rule:</strong> your account can be signed in on only one browser at a time. Signing in on another device automatically signs this browser out, and the closed session below shows that reason.</p>
     {sessions.isPending && <p role="status" className="status">Loading your sessions…</p>}
     {sessions.isError && <p role="alert" className="status error">Your sessions could not be loaded.</p>}
     {notice && <p role="status" className="status">{notice}</p>}
@@ -3071,22 +3091,28 @@ export function MySessionsPanel() {
       {data.web_sessions.map((session) => <div className="role-lifecycle-row" key={session.id}>
         <strong>{session.is_current ? 'This browser · ' : ''}{session.status === 'active' ? 'Active' : formatEnumText(session.status)}</strong>
         <p className="status">{session.browser_information ?? session.device_information ?? 'Browser session'} · {session.ip_address ?? 'IP unavailable'} · signed in {formatTimestamp(session.logged_in_at_utc)}{session.logged_out_at_utc ? ` · ended ${formatTimestamp(session.logged_out_at_utc)}` : ''}</p>
-        {!session.is_current && session.status === 'active' && <button type="button" className="secondary-button" disabled={revokeSession.isPending} onClick={() => revokeSession.mutate(session.id)}>Revoke session</button>}
+        {closureReasonText(session.closure_reason) && <p className="status">{closureReasonText(session.closure_reason)}</p>}
+        {!session.is_current && session.status === 'active' && confirmButton(`web:${session.id}`, 'Revoke session', revokeSession.isPending, () => revokeSession.mutate(session.id))}
         {session.is_current && <p className="status">Sign out to end this session.</p>}
       </div>)}
+      {data.web_sessions.some((session) => !session.is_current && session.status === 'active') && <div className="role-lifecycle-row">
+        <strong>Sign out everywhere else</strong>
+        <p className="status">Ends every other web session now; this browser stays signed in.</p>
+        {confirmButton('web:all', 'Revoke all other sessions', revokeAll.isPending, () => revokeAll.mutate())}
+      </div>}
       <h3>API tokens</h3>
       {data.api_tokens.length === 0 && <p className="status">No API tokens.</p>}
       {data.api_tokens.map((token) => <div className="role-lifecycle-row" key={token.id}>
         <strong>{token.name}{token.is_current ? ' · Current token' : ''}</strong>
         <p className="status">{token.abilities.length > 0 ? token.abilities.join(', ') : 'No abilities'} · created {token.created_at ? formatTimestamp(token.created_at) : 'unknown'}{token.last_used_at ? ` · last used ${formatTimestamp(token.last_used_at)}` : ' · never used'}</p>
-        <button type="button" className="secondary-button" disabled={revokeToken.isPending} onClick={() => revokeToken.mutate(token.id)}>Revoke token</button>
+        {confirmButton(`token:${token.id}`, 'Revoke token', revokeToken.isPending, () => revokeToken.mutate(token.id))}
       </div>)}
       <h3>Desktop devices</h3>
       {data.desktop_devices.length === 0 && <p className="status">No desktop devices paired.</p>}
       {data.desktop_devices.map((device) => <div className="role-lifecycle-row" key={device.id}>
         <strong>{device.device_name} · {formatEnumText(device.status)}</strong>
         <p className="status">{device.last_heartbeat_at_utc ? `Last heartbeat ${formatTimestamp(device.last_heartbeat_at_utc)}` : 'No heartbeat recorded.'}</p>
-        {device.status !== 'revoked' && <button type="button" className="secondary-button" disabled={revokeDevice.isPending} onClick={() => revokeDevice.mutate(device.id)}>Revoke device</button>}
+        {device.status !== 'revoked' && confirmButton(`device:${device.id}`, 'Revoke device', revokeDevice.isPending, () => revokeDevice.mutate(device.id))}
       </div>)}
     </>}
   </section>;

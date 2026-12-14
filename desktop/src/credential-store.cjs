@@ -6,6 +6,10 @@ class CredentialStore {
     this.safeStorage = safeStorage;
     this.filePath = filePath;
     this.fs = fsImpl;
+    // Outcome of the most recent loadWithStatus()/load() call, surfaced in
+    // the companion snapshot so "Not paired" always carries an exact reason.
+    this.lastLoadStatus = null;
+    this.lastLoadBackupPath = null;
   }
 
   available() {
@@ -30,16 +34,68 @@ class CredentialStore {
     }
   }
 
-  load() {
-    if (!this.available() || !this.fs.existsSync(this.filePath)) return null;
+  // Distinguish WHY no credential loaded instead of collapsing everything
+  // to null: missing vs corrupt vs decrypt-failed vs version mismatch vs
+  // encryption unavailable. An unreadable credential file is renamed to
+  // "<file>.bak" (never silently overwritten or deleted) so it stays
+  // available for support and a later pairing writes a fresh file.
+  loadWithStatus() {
+    const finish = (status, credentials = null, backupPath = null) => {
+      this.lastLoadStatus = status;
+      this.lastLoadBackupPath = backupPath;
+      return { status, credentials, backupPath };
+    };
+    let encrypted;
     try {
-      const encrypted = this.fs.readFileSync(this.filePath);
-      const value = JSON.parse(this.safeStorage.decryptString(encrypted));
-      if (value?.version !== 1 || typeof value.accessToken !== 'string' || typeof value.deviceId !== 'number') return null;
-      return value;
+      encrypted = this.fs.readFileSync(this.filePath);
+    } catch (error) {
+      if (error?.code === 'ENOENT') return finish('missing');
+      return finish('corrupt', null, this.preserveUnreadableFile());
+    }
+    if (!encrypted || encrypted.length === 0) {
+      return finish('corrupt', null, this.preserveUnreadableFile());
+    }
+    if (!this.available()) return finish('encryption_unavailable');
+    let plaintext;
+    try {
+      plaintext = this.safeStorage.decryptString(encrypted);
+    } catch {
+      // DPAPI decrypt failure: typically a different Windows user or a
+      // damaged protected blob. Preserve the file; do not overwrite it.
+      return finish('decrypt_failed', null, this.preserveUnreadableFile());
+    }
+    let value;
+    try {
+      value = JSON.parse(plaintext);
+    } catch {
+      return finish('corrupt', null, this.preserveUnreadableFile());
+    }
+    if (!value || typeof value !== 'object') {
+      return finish('corrupt', null, this.preserveUnreadableFile());
+    }
+    if (value.version !== 1) {
+      return finish('version_mismatch', null, this.preserveUnreadableFile());
+    }
+    if (typeof value.accessToken !== 'string' || !value.accessToken
+      || typeof value.deviceId !== 'number') {
+      return finish('corrupt', null, this.preserveUnreadableFile());
+    }
+    return finish('loaded', value);
+  }
+
+  preserveUnreadableFile() {
+    try {
+      let backupPath = `${this.filePath}.bak`;
+      if (this.fs.existsSync(backupPath)) backupPath = `${this.filePath}.${Date.now()}.bak`;
+      this.fs.renameSync(this.filePath, backupPath);
+      return backupPath;
     } catch {
       return null;
     }
+  }
+
+  load() {
+    return this.loadWithStatus().credentials;
   }
 
   clear() {

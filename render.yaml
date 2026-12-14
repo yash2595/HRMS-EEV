@@ -1,5 +1,19 @@
 # Render Blueprint — EEV Workforce (HRMS)
 #
+# BLUEPRINT vs LIVE DASHBOARD (read first): this file is the DECLARATIVE
+# target, it is not proof of what is live. The live service today is
+# `hrms-eev` (https://hrms-eev.onrender.com, free plan, temporary
+# testing only — final production is the Hostinger VPS, see
+# HOSTINGER-DEPLOY-NOTES.md). Until this blueprint is applied/synced in
+# the Render dashboard, the dashboard Environment tab is the source of
+# truth and can differ from this file (e.g. SESSION_DRIVER/CACHE_STORE
+# were `file` live, which wiped login sessions on every deploy).
+# Applying this blueprint creates/changes paid `starter` services +
+# a persistent disk — review the plan/cost prompts, do not blind-apply.
+# Session policy (Yash, 2026-12-14): SESSION_DRIVER/CACHE_STORE=
+# database, SESSION_LIFETIME=480, SESSION_EXPIRE_ON_CLOSE=false on all
+# three services so logins survive redeploys and browser close.
+#
 # What this is: the declarative form of the four production blockers in
 # Worker D's production-readiness review (docs/deployment-guide.md §2.5):
 #   1. a Background Worker running the database queue (queued workflow
@@ -28,7 +42,7 @@
 # existing web service already uses). The free tier also blocks outbound SMTP (465/587), so a free
 # web service cannot send invitation mail either — see
 # docs/render-hostinger-mail.md. If the current service is free, either
-# upgrade it or switch to MAIL_MAILER=hostinger + HOSTINGER_MAIL_API_TOKEN
+# upgrade it; MAIL_MAILER=hostinger + HOSTINGER_MAIL_API_TOKEN is the default below
 # (+ HOSTINGER_MAILBOX_RESOURCE_ID when the token manages several mailboxes;
 # create the token in Hostinger hPanel). On a paid plan or the Hostinger VPS,
 # MAIL_MAILER=smtp with smtp.hostinger.com:465/smtps works instead.
@@ -40,15 +54,16 @@
 
 services:
   # The existing web service (API + SPA). Name must match the deployed
-  # service so the public URL stays eev-workforce-api.onrender.com.
+  # service so the public URL stays hrms-eev.onrender.com.
+  # Renaming a Render service changes its URL — do not rename casually.
   - type: web
-    name: eev-workforce-api
+    name: hrms-eev
     runtime: docker
     dockerfilePath: ./Dockerfile
     plan: starter
     healthCheckPath: /up
     disk:
-      name: eev-workforce-storage
+      name: hrms-eev-storage
       mountPath: /var/www/html/storage/app
       sizeGB: 10
     envVars:
@@ -57,31 +72,33 @@ services:
       - key: APP_DEBUG
         value: false
       - key: APP_URL
-        value: https://eev-workforce-api.onrender.com
+        value: https://hrms-eev.onrender.com
       - key: SANCTUM_STATEFUL_DOMAINS
-        value: eev-workforce-api.onrender.com
+        value: hrms-eev.onrender.com
       - key: CORS_ALLOWED_ORIGINS
-        value: https://eev-workforce-api.onrender.com
+        value: https://hrms-eev.onrender.com
       - key: INVITATION_URL
-        value: https://eev-workforce-api.onrender.com/activate-invitation
+        value: https://hrms-eev.onrender.com/activate-invitation
       - key: DB_CONNECTION
         value: mysql
       - key: DB_HOST
-        value: mysql-24825e6-hrms01.l.aivencloud.com
+        sync: false
       - key: DB_PORT
-        value: 24905
+        sync: false
       - key: DB_DATABASE
-        value: defaultdb
+        sync: false
       - key: SESSION_DRIVER
-        value: file
+        value: database
       - key: CACHE_STORE
-        value: file
+        value: database
+      - key: SESSION_LIFETIME
+        value: 480
       - key: QUEUE_CONNECTION
         value: database
       - key: LOG_LEVEL
         value: warning
       - key: MAIL_MAILER
-        value: smtp
+        value: hostinger
       - key: MAIL_HOST
         value: smtp.hostinger.com
       - key: MAIL_PORT
@@ -96,8 +113,20 @@ services:
         value: /etc/secrets/aiven-ca.pem
       - key: EEV_DESKTOP_ALLOW_LOOPBACK_HTTP
         value: false
+      # Loopback only (Render edge reaches the container over ::1 and
+      # bootstrap/app.php always merges loopback). NEVER `*` — that
+      # makes X-Forwarded-For client-controlled. Add real proxy
+      # IPs/CIDRs here only if the topology changes.
+      - key: TRUSTED_PROXIES
+        value: 127.0.0.1,::1
       - key: SESSION_EXPIRE_ON_CLOSE
-        value: true
+        value: false
+      # Build-time only: Vite embeds this installer URL into the SPA
+      # (Dockerfile ARG). Changing it needs a rebuild/redeploy, not
+      # just an env edit. Update when the installer is re-hosted
+      # (e.g. for Hostinger) and publish the new SHA-256.
+      - key: VITE_EEV_DESKTOP_DOWNLOAD_URL
+        value: https://drive.google.com/uc?id=1MAPsB3UDyd8gfKDw4U0vb5kwMwux_RhF&export=download
       # Secrets — Render prompts for these on first apply; copy them
       # from the existing web service. Never commit values here.
       - key: APP_KEY
@@ -116,6 +145,8 @@ services:
         sync: false
       - key: EEV_BOOTSTRAP_ADMIN_PASSWORD
         sync: false
+      # Required with MAIL_MAILER=hostinger (Render free blocks SMTP
+      # 465/587). Create in Hostinger hPanel; never commit the value.
       - key: HOSTINGER_MAIL_API_TOKEN
         sync: false
       - key: HOSTINGER_MAILBOX_RESOURCE_ID
@@ -125,7 +156,7 @@ services:
   # PublishWorkflowNotification jobs (and any future queued mail) sit
   # in the `jobs` table forever.
   - type: worker
-    name: eev-workforce-queue
+    name: hrms-eev-queue
     runtime: docker
     dockerfilePath: ./Dockerfile
     dockerCommand: php artisan queue:work --sleep=3 --tries=3
@@ -136,27 +167,31 @@ services:
       - key: APP_DEBUG
         value: false
       - key: APP_URL
-        value: https://eev-workforce-api.onrender.com
+        value: https://hrms-eev.onrender.com
       - key: SANCTUM_STATEFUL_DOMAINS
-        value: eev-workforce-api.onrender.com
+        value: hrms-eev.onrender.com
       - key: DB_CONNECTION
         value: mysql
       - key: DB_HOST
-        value: mysql-24825e6-hrms01.l.aivencloud.com
+        sync: false
       - key: DB_PORT
-        value: 24905
+        sync: false
       - key: DB_DATABASE
-        value: defaultdb
+        sync: false
       - key: SESSION_DRIVER
-        value: file
+        value: database
       - key: CACHE_STORE
-        value: file
+        value: database
+      - key: SESSION_LIFETIME
+        value: 480
+      - key: SESSION_EXPIRE_ON_CLOSE
+        value: false
       - key: QUEUE_CONNECTION
         value: database
       - key: LOG_LEVEL
         value: warning
       - key: MAIL_MAILER
-        value: smtp
+        value: hostinger
       - key: MAIL_HOST
         value: smtp.hostinger.com
       - key: MAIL_PORT
@@ -171,6 +206,12 @@ services:
         value: /etc/secrets/aiven-ca.pem
       - key: EEV_DESKTOP_ALLOW_LOOPBACK_HTTP
         value: false
+      # Loopback only (Render edge reaches the container over ::1 and
+      # bootstrap/app.php always merges loopback). NEVER `*` — that
+      # makes X-Forwarded-For client-controlled. Add real proxy
+      # IPs/CIDRs here only if the topology changes.
+      - key: TRUSTED_PROXIES
+        value: 127.0.0.1,::1
       - key: APP_KEY
         sync: false
       - key: DB_USERNAME
@@ -181,6 +222,8 @@ services:
         sync: false
       - key: MAIL_PASSWORD
         sync: false
+      # Required with MAIL_MAILER=hostinger (Render free blocks SMTP
+      # 465/587). Create in Hostinger hPanel; never commit the value.
       - key: HOSTINGER_MAIL_API_TOKEN
         sync: false
       - key: HOSTINGER_MAILBOX_RESOURCE_ID
@@ -190,7 +233,7 @@ services:
   # every-minute jobs in routes/console.php never fire (stale-session
   # closure, notification dispatch, automation runs, notice dispatch).
   - type: cron
-    name: eev-workforce-scheduler
+    name: hrms-eev-scheduler
     runtime: docker
     dockerfilePath: ./Dockerfile
     dockerCommand: php artisan schedule:run
@@ -202,27 +245,31 @@ services:
       - key: APP_DEBUG
         value: false
       - key: APP_URL
-        value: https://eev-workforce-api.onrender.com
+        value: https://hrms-eev.onrender.com
       - key: SANCTUM_STATEFUL_DOMAINS
-        value: eev-workforce-api.onrender.com
+        value: hrms-eev.onrender.com
       - key: DB_CONNECTION
         value: mysql
       - key: DB_HOST
-        value: mysql-24825e6-hrms01.l.aivencloud.com
+        sync: false
       - key: DB_PORT
-        value: 24905
+        sync: false
       - key: DB_DATABASE
-        value: defaultdb
+        sync: false
       - key: SESSION_DRIVER
-        value: file
+        value: database
       - key: CACHE_STORE
-        value: file
+        value: database
+      - key: SESSION_LIFETIME
+        value: 480
+      - key: SESSION_EXPIRE_ON_CLOSE
+        value: false
       - key: QUEUE_CONNECTION
         value: database
       - key: LOG_LEVEL
         value: warning
       - key: MAIL_MAILER
-        value: smtp
+        value: hostinger
       - key: MAIL_HOST
         value: smtp.hostinger.com
       - key: MAIL_PORT
@@ -237,6 +284,12 @@ services:
         value: /etc/secrets/aiven-ca.pem
       - key: EEV_DESKTOP_ALLOW_LOOPBACK_HTTP
         value: false
+      # Loopback only (Render edge reaches the container over ::1 and
+      # bootstrap/app.php always merges loopback). NEVER `*` — that
+      # makes X-Forwarded-For client-controlled. Add real proxy
+      # IPs/CIDRs here only if the topology changes.
+      - key: TRUSTED_PROXIES
+        value: 127.0.0.1,::1
       - key: APP_KEY
         sync: false
       - key: DB_USERNAME
@@ -247,6 +300,8 @@ services:
         sync: false
       - key: MAIL_PASSWORD
         sync: false
+      # Required with MAIL_MAILER=hostinger (Render free blocks SMTP
+      # 465/587). Create in Hostinger hPanel; never commit the value.
       - key: HOSTINGER_MAIL_API_TOKEN
         sync: false
       - key: HOSTINGER_MAILBOX_RESOURCE_ID

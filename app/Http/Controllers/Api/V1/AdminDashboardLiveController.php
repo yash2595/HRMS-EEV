@@ -16,7 +16,12 @@ class AdminDashboardLiveController extends Controller
         $actor = $request->user();
         abort_unless($actor instanceof User, 401);
 
-        return response()->json(['data' => $live->live($actor)])
+        $data = $request->validate([
+            'per_page' => ['sometimes', 'integer', 'min:1', 'max:500'],
+            'page' => ['sometimes', 'integer', 'min:1'],
+        ]);
+
+        return response()->json(['data' => $live->live($actor, (int) ($data['per_page'] ?? 200), (int) ($data['page'] ?? 1))])
             ->header('Cache-Control', 'private, no-store');
     }
 }
