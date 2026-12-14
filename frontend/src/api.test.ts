@@ -219,6 +219,22 @@ describe('central API client', () => {
     expect(safeDesktopDownloadUrl('/downloads/EEV-Workforce-Setup-LOCAL-REVIEW-UNSIGNED.exe')).toBeNull();
     expect(safeDesktopDownloadUrl('//attacker.invalid/EEV-Workforce-Setup.exe')).toBeNull();
     expect(safeDesktopDownloadUrl('/downloads/other.exe')).toBeNull();
+    // Google Drive direct-download links: strict host/path/params only.
+    const driveId = '1MAPsB3UDyd8gfKDw4U0vb5kwMwux_RhF';
+    expect(safeDesktopDownloadUrl(`https://drive.google.com/uc?id=${driveId}&export=download`))
+      .toBe(`https://drive.google.com/uc?id=${driveId}&export=download`);
+    expect(safeDesktopDownloadUrl(`https://drive.usercontent.google.com/download?id=${driveId}&export=download`))
+      .toBe(`https://drive.usercontent.google.com/download?id=${driveId}&export=download`);
+    expect(safeDesktopDownloadUrl(`http://drive.google.com/uc?id=${driveId}&export=download`)).toBeNull();
+    expect(safeDesktopDownloadUrl(`https://drive.google.com/uc?id=${driveId}`)).toBeNull();
+    expect(safeDesktopDownloadUrl(`https://drive.google.com/uc?id=${driveId}&export=view`)).toBeNull();
+    expect(safeDesktopDownloadUrl(`https://drive.google.com/uc?id=${driveId}&export=download&next=https://attacker.invalid`)).toBeNull();
+    expect(safeDesktopDownloadUrl(`https://drive.google.com/uc?id=${driveId}&export=download#frag`)).toBeNull();
+    expect(safeDesktopDownloadUrl(`https://user:pass@drive.google.com/uc?id=${driveId}&export=download`)).toBeNull();
+    expect(safeDesktopDownloadUrl(`https://drive.google.com/file/d/${driveId}/view?export=download`)).toBeNull();
+    expect(safeDesktopDownloadUrl(`https://drive.usercontent.google.com/uc?id=${driveId}&export=download`)).toBeNull();
+    expect(safeDesktopDownloadUrl('https://drive.google.com/uc?id=../../etc&export=download')).toBeNull();
+    expect(safeDesktopDownloadUrl(`https://drive.google.com.evil.invalid/uc?id=${driveId}&export=download`)).toBeNull();
   });
 
   it('creates one-time desktop enrollment through the authenticated existing API', async () => {

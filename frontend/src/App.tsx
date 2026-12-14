@@ -34,9 +34,14 @@ type NavItem = { label: string; path: string; icon: PortalIconName; endpoint?: s
 
 const DESKTOP_PAIRED_ON_THIS_BROWSER = 'eev.desktop.companion.paired.v1';
 const DESKTOP_INSTALLER_REQUESTED_ON_THIS_BROWSER = 'eev.desktop.installer.requested.v1';
-// Do not silently ship the unsigned review build. A production installer must be
-// explicitly published and configured after it has been signed.
-const desktopDownloadUrl = safeDesktopDownloadUrl(import.meta.env.VITE_EEV_DESKTOP_DOWNLOAD_URL);
+// Yash explicitly decided on 2026-12-14 to publish the (unsigned) installer
+// v8 for all employees: it is hosted on his Google Drive, anyone-with-link,
+// so employees arriving on the portal get the download automatically and he
+// has one link to send everyone. SmartScreen guidance ("More info" -> "Run
+// anyway") stays in the onboarding wizard. VITE_EEV_DESKTOP_DOWNLOAD_URL
+// overrides this default when configured; validation applies either way.
+const DEFAULT_DESKTOP_DOWNLOAD_URL = 'https://drive.google.com/uc?id=1MAPsB3UDyd8gfKDw4U0vb5kwMwux_RhF&export=download';
+const desktopDownloadUrl = safeDesktopDownloadUrl(import.meta.env.VITE_EEV_DESKTOP_DOWNLOAD_URL || DEFAULT_DESKTOP_DOWNLOAD_URL);
 
 function isDesktopPairedOnThisBrowser(): boolean {
   try { return window.localStorage.getItem(DESKTOP_PAIRED_ON_THIS_BROWSER) === '1'; }

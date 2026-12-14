@@ -378,8 +378,21 @@ export function safeDesktopDownloadUrl(value: string | undefined): string | null
   }
   try {
     const url = new URL(value);
-    if (url.protocol !== 'https:' || !url.hostname || url.username || url.password || url.hash
-      || !/(?:^|\/)EEV-Workforce-Setup\.exe$/i.test(url.pathname)) return null;
+    if (url.protocol !== 'https:' || !url.hostname || url.username || url.password || url.hash) return null;
+    // Google Drive direct-download links (Yash published installer v8 on
+    // Drive, anyone-with-link, 2026-12-14). Strict shape only: exact host,
+    // exact path, exactly id + export=download, Drive file-id charset.
+    const isDriveHost = (url.hostname === 'drive.google.com' && url.pathname === '/uc')
+      || (url.hostname === 'drive.usercontent.google.com' && url.pathname === '/download');
+    if (isDriveHost) {
+      const entries = [...url.searchParams.entries()];
+      const id = entries.find(([key]) => key === 'id')?.[1] ?? '';
+      const exportMode = entries.find(([key]) => key === 'export')?.[1] ?? '';
+      if (url.port || entries.length !== 2 || exportMode !== 'download'
+        || !/^[A-Za-z0-9_-]{10,128}$/.test(id)) return null;
+      return url.toString();
+    }
+    if (!/(?:^|\/)EEV-Workforce-Setup\.exe$/i.test(url.pathname)) return null;
     return url.toString();
   } catch { return null; }
 }
