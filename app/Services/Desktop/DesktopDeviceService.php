@@ -665,15 +665,23 @@ class DesktopDeviceService
         if ($previousActivityState !== 'system_idle'
             && ($result['activity_state'] ?? null) === 'system_idle'
             && $device->employee_id !== null) {
-            try {
-                app(\App\Services\Employees\AttendanceAlertService::class)
-                    ->evaluateIdleForEmployee((int) $device->employee_id);
-            } catch (\Throwable $evaluationFailure) {
-                \Illuminate\Support\Facades\Log::warning('desktop.idle_alert_evaluation_failed', [
-                    'device_id' => (int) $device->getKey(),
-                    'exception_class' => $evaluationFailure::class,
-                ]);
-            }
+            // Deferred AFTER the response is sent: idle evaluation must
+            // never slow the heartbeat itself (2026-12-14 connection-lost
+            // video — heartbeat timeouts on a slow free-tier server).
+            // Evaluation stays idempotent; the sync path also evaluates.
+            $employeeId = (int) $device->employee_id;
+            $deviceId = (int) $device->getKey();
+            defer(function () use ($employeeId, $deviceId): void {
+                try {
+                    app(\App\Services\Employees\AttendanceAlertService::class)
+                        ->evaluateIdleForEmployee($employeeId);
+                } catch (\Throwable $evaluationFailure) {
+                    \Illuminate\Support\Facades\Log::warning('desktop.idle_alert_evaluation_failed', [
+                        'device_id' => $deviceId,
+                        'exception_class' => $evaluationFailure::class,
+                    ]);
+                }
+            });
         }
 
         return $result;
