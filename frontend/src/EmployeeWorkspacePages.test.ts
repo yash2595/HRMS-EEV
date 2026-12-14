@@ -74,7 +74,7 @@ describe('employee TCR response mapping', () => {
       { project_id: 12, project_task_id: null, work_description: 'Reviewed access flow', hours: 1, minutes: 25 },
       null,
     ])).toEqual([{
-      project_id: '12', project_task_id: '', work_description: 'Reviewed access flow', work_completed: '',
+      project_id: '12', project_task_id: '', work_task_id: '', work_description: 'Reviewed access flow', work_completed: '',
       start_time: '', hours: 1, minutes: 25, additional_allocation: '', remarks: '',
     }]);
   });

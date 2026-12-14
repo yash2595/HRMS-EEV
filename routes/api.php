@@ -17,6 +17,7 @@ use App\Http\Controllers\Api\V1\BiometricDeviceIngestionController;
 use App\Http\Controllers\Api\V1\BiometricManagementController;
 use App\Http\Controllers\Api\V1\CalendarController;
 use App\Http\Controllers\Api\V1\CentralApprovalController;
+use App\Http\Controllers\Api\V1\ColleagueSearchController;
 use App\Http\Controllers\Api\V1\CompensationController;
 use App\Http\Controllers\Api\V1\DesktopActivityController;
 use App\Http\Controllers\Api\V1\DesktopDeviceController;
@@ -68,7 +69,9 @@ use App\Http\Controllers\Api\V1\SalaryDocumentController;
 use App\Http\Controllers\Api\V1\ShiftScheduleController;
 use App\Http\Controllers\Api\V1\TaskTimeController;
 use App\Http\Controllers\Api\V1\TcrController;
+use App\Http\Controllers\Api\V1\TcrMonthlyController;
 use App\Http\Controllers\Api\V1\WorkModeController;
+use App\Http\Controllers\Api\V1\WorkTaskController;
 use App\Http\Controllers\Api\V1\WorkspaceController;
 use App\Http\Controllers\Api\V1\WorkspaceDashboardController;
 use App\Http\Controllers\Employees\EmployeeDocumentController;
@@ -801,6 +804,39 @@ Route::prefix('v1')
         Route::post('/tcr/reports/{report}/revisions', [TcrController::class, 'revise'])
             ->whereNumber('report')->middleware('throttle:10,1,api.v1.tcr.reports.revisions.store')->name('api.v1.tcr.reports.revisions.store');
 
+        // === TCR monthly flow (worker A, 2026-12-14) — one block ===
+        Route::get('/tcr/monthly/review', [TcrMonthlyController::class, 'reviewIndex'])
+            ->name('api.v1.tcr.monthly.review.index');
+        Route::get('/tcr/monthly/review/{employeeId}/{month}', [TcrMonthlyController::class, 'reviewShow'])
+            ->whereNumber('employeeId')->where('month', '[0-9]{4}-[0-9]{2}')
+            ->name('api.v1.tcr.monthly.review.show');
+        Route::get('/tcr/monthly/{month}', [TcrMonthlyController::class, 'show'])
+            ->where('month', '[0-9]{4}-[0-9]{2}')->name('api.v1.tcr.monthly.show');
+        Route::post('/tcr/monthly/{month}/submit', [TcrMonthlyController::class, 'submit'])
+            ->where('month', '[0-9]{4}-[0-9]{2}')
+            ->middleware('throttle:10,1,api.v1.tcr.monthly.submit')->name('api.v1.tcr.monthly.submit');
+        Route::get('/tcr/monthly/{month}/export', [TcrMonthlyController::class, 'export'])
+            ->where('month', '[0-9]{4}-[0-9]{2}')
+            ->middleware('throttle:20,1,api.v1.tcr.monthly.export')->name('api.v1.tcr.monthly.export');
+        Route::post('/tcr/monthly/{month}/correction-requests', [TcrMonthlyController::class, 'storeCorrection'])
+            ->where('month', '[0-9]{4}-[0-9]{2}')
+            ->middleware('throttle:10,1,api.v1.tcr.monthly.corrections.store')->name('api.v1.tcr.monthly.corrections.store');
+        Route::get('/tcr/monthly/{month}/correction-requests', [TcrMonthlyController::class, 'correctionIndex'])
+            ->where('month', '[0-9]{4}-[0-9]{2}')->name('api.v1.tcr.monthly.corrections.index');
+        // Reviewer queue (gap-fix 2026-12-14): pending corrections the
+        // actor can decide. Literal segment; {month} above is regex-
+        // constrained to yyyy-mm so this can never be captured as a month.
+        Route::get('/tcr/monthly/correction-requests', [TcrMonthlyController::class, 'pendingCorrections'])
+            ->middleware('throttle:60,1,api.v1.tcr.monthly.corrections.pending')
+            ->name('api.v1.tcr.monthly.corrections.pending');
+        Route::post('/tcr/monthly/correction-requests/{id}/approve', [TcrMonthlyController::class, 'approveCorrection'])
+            ->whereNumber('id')->middleware('throttle:20,1,api.v1.tcr.monthly.corrections.approve')
+            ->name('api.v1.tcr.monthly.corrections.approve');
+        Route::post('/tcr/monthly/correction-requests/{id}/reject', [TcrMonthlyController::class, 'rejectCorrection'])
+            ->whereNumber('id')->middleware('throttle:20,1,api.v1.tcr.monthly.corrections.reject')
+            ->name('api.v1.tcr.monthly.corrections.reject');
+        // === end TCR monthly flow ===
+
         Route::get('/leave/types', [LeaveManagementController::class, 'types'])->name('api.v1.leave.types.index');
         Route::get('/leave/applications', [LeaveManagementController::class, 'applications'])->name('api.v1.leave.applications.index');
         Route::post('/leave/applications', [LeaveManagementController::class, 'apply'])
@@ -1047,6 +1083,53 @@ Route::prefix('v1')
             ->middleware('throttle:60,1,api.v1.project-dashboard.employee')->name('api.v1.project-dashboard.employee');
         Route::get('/project-dashboard/team', [ProjectDashboardController::class, 'team'])
             ->name('api.v1.project-dashboard.team');
+
+        // Minimal colleague picker (gap-fix 2026-12-14): any active
+        // employee, picker fields only — the full directory stays
+        // HR/Admin (employees.directory.view).
+        Route::get('/colleagues/search', [ColleagueSearchController::class, 'search'])
+            ->middleware('throttle:60,1,api.v1.colleagues.search')->name('api.v1.colleagues.search');
+
+        // --- BEGIN work tasks + deadline extension (2026-12-14, worker B) ---
+        // Anyone can assign to anyone; decline/visibility/extension
+        // routing are hierarchy-driven in WorkTaskService. Literal
+        // segments (extension-requests, for-date) are registered
+        // before {task} so they are never captured as a task id.
+        Route::post('/work-tasks', [WorkTaskController::class, 'store'])
+            ->middleware('throttle:30,1,api.v1.work-tasks.store')->name('api.v1.work-tasks.store');
+        Route::get('/work-tasks', [WorkTaskController::class, 'index'])
+            ->middleware('throttle:60,1,api.v1.work-tasks.index')->name('api.v1.work-tasks.index');
+        Route::get('/work-tasks/extension-requests', [WorkTaskController::class, 'extensionInbox'])
+            ->middleware('throttle:60,1,api.v1.work-tasks.extension-requests.index')->name('api.v1.work-tasks.extension-requests.index');
+        Route::post('/work-tasks/extension-requests/{extension}/forward', [WorkTaskController::class, 'forwardExtension'])
+            ->whereNumber('extension')->middleware('throttle:30,1,api.v1.work-tasks.extension-requests.forward')->name('api.v1.work-tasks.extension-requests.forward');
+        Route::post('/work-tasks/extension-requests/{extension}/approve', [WorkTaskController::class, 'approveExtension'])
+            ->whereNumber('extension')->middleware('throttle:30,1,api.v1.work-tasks.extension-requests.approve')->name('api.v1.work-tasks.extension-requests.approve');
+        Route::post('/work-tasks/extension-requests/{extension}/reject', [WorkTaskController::class, 'rejectExtension'])
+            ->whereNumber('extension')->middleware('throttle:30,1,api.v1.work-tasks.extension-requests.reject')->name('api.v1.work-tasks.extension-requests.reject');
+        Route::get('/work-tasks/for-date/{date}', [WorkTaskController::class, 'forDate'])
+            ->where('date', '\d{4}-\d{2}-\d{2}')->middleware('throttle:60,1,api.v1.work-tasks.for-date')->name('api.v1.work-tasks.for-date');
+        Route::get('/work-tasks/{task}', [WorkTaskController::class, 'show'])->whereNumber('task')
+            ->middleware('throttle:60,1,api.v1.work-tasks.show')->name('api.v1.work-tasks.show');
+        Route::patch('/work-tasks/{task}', [WorkTaskController::class, 'update'])->whereNumber('task')
+            ->middleware('throttle:30,1,api.v1.work-tasks.update')->name('api.v1.work-tasks.update');
+        Route::patch('/work-tasks/{task}/details', [WorkTaskController::class, 'updateDetails'])->whereNumber('task')
+            ->middleware('throttle:30,1,api.v1.work-tasks.details.update')->name('api.v1.work-tasks.details.update');
+        Route::delete('/work-tasks/{task}', [WorkTaskController::class, 'destroy'])->whereNumber('task')
+            ->middleware('throttle:20,1,api.v1.work-tasks.destroy')->name('api.v1.work-tasks.destroy');
+        Route::post('/work-tasks/{task}/decline', [WorkTaskController::class, 'decline'])->whereNumber('task')
+            ->middleware('throttle:20,1,api.v1.work-tasks.decline')->name('api.v1.work-tasks.decline');
+        Route::post('/work-tasks/{task}/comments', [WorkTaskController::class, 'addComment'])->whereNumber('task')
+            ->middleware('throttle:30,1,api.v1.work-tasks.comments.store')->name('api.v1.work-tasks.comments.store');
+        Route::post('/work-tasks/{task}/extension-requests', [WorkTaskController::class, 'requestExtension'])->whereNumber('task')
+            ->middleware('throttle:20,1,api.v1.work-tasks.extension-requests.store')->name('api.v1.work-tasks.extension-requests.store');
+        Route::post('/projects/{project}/extension-requests', [WorkTaskController::class, 'requestProjectExtension'])
+            ->whereNumber('project')->middleware('throttle:20,1,api.v1.projects.extension-requests.store')->name('api.v1.projects.extension-requests.store');
+        Route::get('/projects/{project}/extension-requests', [WorkTaskController::class, 'projectExtensionHistory'])
+            ->whereNumber('project')->middleware('throttle:60,1,api.v1.projects.extension-requests.index')->name('api.v1.projects.extension-requests.index');
+        Route::post('/projects/{project}/tasks/{task}/extension-requests', [WorkTaskController::class, 'requestProjectTaskExtension'])
+            ->whereNumber(['project', 'task'])->middleware('throttle:20,1,api.v1.projects.tasks.extension-requests.store')->name('api.v1.projects.tasks.extension-requests.store');
+        // --- END work tasks + deadline extension ---
 
         require __DIR__.'/employee-profile.php';
     });

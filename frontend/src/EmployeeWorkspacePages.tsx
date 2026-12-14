@@ -1,6 +1,9 @@
 /* eslint-disable react-refresh/only-export-components -- exported pure TCR helpers have focused unit coverage. */
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
+import { isMonthLockedError, MONTH_LOCKED_MESSAGE } from './tcrMonthly';
+import { workTasksFromResponse } from './workTasks';
 import { ApiError, api, apiBlob, setSessionExpiryHold, type CurrentUser } from './api';
 import { captureLoginLocation, formatLocationCaptureError } from './auth';
 import {
@@ -26,12 +29,13 @@ import {
 import { EmployeePolicyLibrary } from './PolicyLibrary';
 import { MySessionsPanel } from './RoleWorkspacePages';
 import { useDesktopReadiness } from './desktopReadiness';
+import { ProjectExtensionPanel } from './WorkTasksPage';
 
 type PageItem = { label: string; path: string };
 type PageData = { data?: unknown; meta?: Record<string, unknown> };
 type ProjectOption = { id: number; name: string; project_code: string };
 type TaskOption = { id: number; project_id: number; title: string; task_code: string | null; status: string };
-type TcrEntryDraft = { project_id: string; project_task_id: string; work_description: string; work_completed: string; start_time: string; hours: number; minutes: number; additional_allocation: string; remarks: string };
+type TcrEntryDraft = { project_id: string; project_task_id: string; work_task_id: string; work_description: string; work_completed: string; start_time: string; hours: number; minutes: number; additional_allocation: string; remarks: string };
 const date = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
 const dateOffset = (days: number) => { const d = new Date(); d.setDate(d.getDate() + days); return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(d); };
 export const attendanceHistoryEndpoint = () => `/api/v1/attendance/me/days?from=${dateOffset(-90)}&to=${date()}&per_page=100`;
@@ -75,13 +79,14 @@ export function attendanceDaysFromResponse(value: unknown): AttendanceDayOption[
   });
 }
 
-const emptyTcrEntry = (): TcrEntryDraft => ({ project_id: '', project_task_id: '', work_description: '', work_completed: '', start_time: '', hours: 0, minutes: 0, additional_allocation: '', remarks: '' });
+const emptyTcrEntry = (): TcrEntryDraft => ({ project_id: '', project_task_id: '', work_task_id: '', work_description: '', work_completed: '', start_time: '', hours: 0, minutes: 0, additional_allocation: '', remarks: '' });
 
 export function tcrEntriesFromResponse(value: unknown): TcrEntryDraft[] {
   if (!Array.isArray(value)) return [];
   return value.filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object').map((entry) => ({
     project_id: entry.project_id == null ? '' : String(entry.project_id),
     project_task_id: entry.project_task_id == null ? '' : String(entry.project_task_id),
+    work_task_id: entry.work_task_id == null ? '' : String(entry.work_task_id),
     work_description: String(entry.work_description ?? ''), work_completed: String(entry.work_completed ?? ''),
     start_time: String(entry.start_time ?? ''), hours: Number(entry.hours ?? 0), minutes: Number(entry.minutes ?? 0),
     additional_allocation: String(entry.additional_allocation ?? ''), remarks: String(entry.remarks ?? ''),
@@ -590,6 +595,7 @@ export function EmployeeWorkspacePage({ item, user }: { item: PageItem; user: Cu
       onChanged={() => void queries.refetch()}
     />}
     {(item.path === '/projects' || item.path === '/tasks') && <EmployeeProjectDashboardPanel onChanged={() => { void queries.refetch(); void client.invalidateQueries({ queryKey: ['workspace-dashboard'] }); }} />}
+    {item.path === '/projects' && <ProjectExtensionPanel />}
     {item.path === '/attendance' && <AttendanceCorrection onDone={() => void queries.refetch()} />}
     {item.path === '/attendance' && <AttendanceControls employeeId={user.employee?.id ?? null} assignedOfficeId={user.employee?.office_id ?? null} assignedOfficeName={user.employee?.office ?? null} onChanged={() => void queries.refetch()} />}
     {item.path === '/work-summary' && <SessionSummaryEditor />}
@@ -1535,6 +1541,14 @@ function TcrEditor({ employeeId, onSaved }: { employeeId: number; onSaved: () =>
   const projectTasks = useQueries({ queries: projectIds.map((projectId) => ({ queryKey: ['employee-tcr-task-options', projectId, employeeId], queryFn: async () => { const page = await pagedRecords(`/api/v1/projects/${Number(projectId)}/tasks?assignee_employee_id=${employeeId}`); return { options: taskOptionsFromResponse(page.rows, employeeId), truncated: page.truncated }; } })) });
   const tasksByProject = new Map(projectIds.map((projectId, index) => [projectId, projectTasks[index]?.data?.options ?? []]));
   const history = useQuery({ queryKey: ['employee-tcr-history'], queryFn: () => api<PageData>(`/api/v1/tcr/history?from=${dateOffset(-90)}&to=${date()}&per_page=50`) });
+  // Auto-pull: work tasks assigned to me that are active on the chosen
+  // date, offered as one-click pre-filled entries carrying work_task_id.
+  const assignedWorkTasks = useQuery({
+    queryKey: ['employee-tcr-work-tasks-for-date', workDate],
+    enabled: /^\d{4}-\d{2}-\d{2}$/.test(workDate),
+    queryFn: async () => workTasksFromResponse(await api(`/api/v1/work-tasks/for-date/${encodeURIComponent(workDate)}`)),
+    retry: false,
+  });
   const dataOf = (response: PageData) => response.data && typeof response.data === 'object' ? response.data as Record<string, unknown> : {};
   const setFromResponse = (data: Record<string, unknown>) => {
     const draft = tcrDraftFromResponse(data);
@@ -1557,12 +1571,13 @@ function TcrEditor({ employeeId, onSaved }: { employeeId: number; onSaved: () =>
     mutationFn: () => api<PageData>(`/api/v1/tcr/daily/${encodeURIComponent(workDate)}`, { method: 'PUT', body: JSON.stringify({ entries: entries.map((entry) => ({
       project_id: entry.project_id ? Number(entry.project_id) : null,
       project_task_id: entry.project_task_id ? Number(entry.project_task_id) : null,
+      work_task_id: entry.work_task_id ? Number(entry.work_task_id) : null,
       work_description: entry.work_description.trim(), work_completed: entry.work_completed.trim() || null,
       start_time: entry.start_time || null, hours: Number(entry.hours), minutes: Number(entry.minutes),
       additional_allocation: entry.additional_allocation.trim() || null, remarks: entry.remarks.trim() || null,
     })) }) }),
     onSuccess: (response) => { const draft = tcrDraftFromResponse(dataOf(response)); setEntries(draft.entries); setReportId(draft.reportId); setReportStatus(draft.status || 'draft'); setNotice('Draft saved by the server.'); void client.invalidateQueries({ queryKey: ['employee-tcr-history'] }); onSaved(); },
-    onError: (error) => setNotice(error instanceof ApiError ? error.message : 'Draft could not be saved. Your edits are still present.'),
+    onError: (error) => setNotice(isMonthLockedError(error) ? MONTH_LOCKED_MESSAGE : error instanceof ApiError ? error.message : 'Draft could not be saved. Your edits are still present.'),
   });
   const prepare = useMutation({
     mutationFn: () => api<PageData>(`/api/v1/tcr/daily/${encodeURIComponent(workDate)}/prepare`, { method: 'POST', body: '{}' }),
@@ -1600,15 +1615,31 @@ function TcrEditor({ employeeId, onSaved }: { employeeId: number; onSaved: () =>
   const edit = (index: number, key: keyof TcrEntryDraft, value: string | number) => setEntries((current) => current.map((entry, entryIndex) => entryIndex === index ? { ...entry, [key]: value } : entry));
   const historyRows = records(history.data?.data) as Record<string, unknown>[];
   return <section className="glass-card employee-action-form">
-    <h2>Daily TCR</h2><p>Prepare and review your daily task completion report from submitted work summaries.</p>
+    <h2>Daily TCR</h2><p>Prepare and review your daily task completion report from submitted work summaries. Daily reports stay in your account — at month end they compile into the <Link to="/tcr-monthly">TCR Monthly</Link> report you submit to your Team Lead, Manager and Admin.</p>
     <div className="att-controls-row"><label>Work date<input type="date" max={date()} value={workDate} onChange={(event) => { setWorkDate(event.target.value); setReportId(null); setReportStatus(''); setEntries([]); setNotice(''); }} /></label>
       <div className="employee-actions"><button type="button" className="secondary-button" disabled={!workDate || load.isPending} onClick={() => load.mutate(workDate)}>{load.isPending ? 'Loading…' : 'Load saved report'}</button><button type="button" className="secondary-button" disabled={!workDate || prepare.isPending} onClick={() => prepare.mutate()}>{prepare.isPending ? 'Preparing…' : 'Prepare from evidence'}</button></div></div>
     {reportId !== null && <p className="status">Report · {formatEnumText(reportStatus || 'draft')} · {formatDurationMinutes(totalMinutes)} allocated</p>}
     {editable && <>
+      <div className="form-note" aria-label="Assigned work tasks for this date">
+        <strong>Assigned work tasks active on {formatDateOnly(workDate)}</strong>
+        {assignedWorkTasks.isPending && <p role="status" className="status">Loading your assigned tasks…</p>}
+        {assignedWorkTasks.isError && <p role="alert" className="status error">Your assigned work tasks could not be loaded. Entries can still be added manually below. <button type="button" className="text-button" onClick={() => void assignedWorkTasks.refetch()}>Retry</button></p>}
+        {assignedWorkTasks.data && assignedWorkTasks.data.length === 0 && <p className="status">No assigned work tasks are active on this date.</p>}
+        {(assignedWorkTasks.data ?? []).length > 0 && <div className="employee-actions">
+          {(assignedWorkTasks.data ?? []).map((task) => {
+            const alreadyAdded = entries.some((entry) => entry.work_task_id === String(task.id));
+            return <button key={task.id} type="button" className="secondary-button" disabled={alreadyAdded || entries.length >= 50}
+              onClick={() => setEntries((current) => [...current, { ...emptyTcrEntry(), work_task_id: String(task.id), work_description: task.title }])}>
+              {alreadyAdded ? `Added: ${task.title}` : `Add entry: ${task.title}`}
+            </button>;
+          })}
+        </div>}
+      </div>
       {entries.map((entry, index) => <fieldset className="tcr-entry" key={index}><legend>Work entry {index + 1}</legend>
         <label>Work description<input maxLength={1000} required value={entry.work_description} onChange={(event) => edit(index, 'work_description', event.target.value)} /></label>
         <label>Work completed<textarea maxLength={10000} value={entry.work_completed} onChange={(event) => edit(index, 'work_completed', event.target.value)} /></label>
         <div className="role-form role-filter-bar"><label>Project (optional, allocated projects only)<select value={entry.project_id} disabled={projects.isPending || projects.isError || !editable} onChange={(event) => { edit(index, 'project_id', event.target.value); edit(index, 'project_task_id', ''); }}><option value="">No project allocation</option>{projects.data?.options.map((project) => <option key={project.id} value={project.id}>{project.project_code ? `${project.project_code} · ` : ''}{project.name}</option>)}</select></label><label>Task (optional, assigned tasks only)<select value={entry.project_task_id} disabled={!entry.project_id || projectTasks[projectIds.indexOf(entry.project_id)]?.isPending || projectTasks[projectIds.indexOf(entry.project_id)]?.isError || !editable} onChange={(event) => edit(index, 'project_task_id', event.target.value)}><option value="">No task</option>{(tasksByProject.get(entry.project_id) ?? []).map((task) => <option key={task.id} value={task.id}>{task.task_code ? `${task.task_code} · ` : ''}{task.title}</option>)}</select></label>
+          <label>Assigned work task (optional)<select value={entry.work_task_id} disabled={assignedWorkTasks.isPending || assignedWorkTasks.isError || !editable} onChange={(event) => edit(index, 'work_task_id', event.target.value)}><option value="">No work task</option>{(assignedWorkTasks.data ?? []).map((task) => <option key={task.id} value={task.id}>{task.title}</option>)}{entry.work_task_id && !(assignedWorkTasks.data ?? []).some((task) => String(task.id) === entry.work_task_id) && <option value={entry.work_task_id}>Work task #{entry.work_task_id}</option>}</select></label>
           <label>Start time in work timezone<input type="time" value={entry.start_time} onChange={(event) => edit(index, 'start_time', event.target.value)} /></label><label>Hours<input type="number" min={0} max={24} value={entry.hours} onChange={(event) => edit(index, 'hours', Number(event.target.value))} /></label><label>Minutes<input type="number" min={0} max={59} value={entry.minutes} onChange={(event) => edit(index, 'minutes', Number(event.target.value))} /></label></div>
         {projects.isError && <p role="alert">Authorized projects could not be loaded; project selection is disabled.</p>}
         {entry.project_id && projectTasks[projectIds.indexOf(entry.project_id)]?.isError && <p role="alert">Assigned tasks for this project could not be loaded; task selection is disabled.</p>}

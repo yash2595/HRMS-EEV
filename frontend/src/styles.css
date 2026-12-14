@@ -7558,3 +7558,8 @@ th.finance-num { text-align: right; }
   .allocation-bar { width: 38px; }
   .finance-export-actions .secondary-button { flex: 1 1 72px; text-align: center; }
 }
+
+/* TCR monthly + work tasks (2026-12-14) */
+.tcr-monthly-missing-row td { background: color-mix(in srgb, #dc2626 10%, transparent); }
+.role-status-badge.status-in-progress { border-color: color-mix(in srgb, var(--a) 55%, transparent); background: color-mix(in srgb, var(--a) 14%, transparent); }
+.role-status-badge.status-rejected { border-color: rgba(239, 68, 68, .4); background: rgba(239, 68, 68, .12); }

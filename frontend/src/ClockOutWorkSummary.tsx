@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from './api';
+import { workTasksFromResponse } from './workTasks';
 
 /**
  * Mandatory logout work summary (Yash's rule, 2026-12-13): nobody clocks
@@ -24,6 +25,7 @@ import { api } from './api';
 export type LogoutWorkSummaryEntry = {
   project_id?: number;
   project_task_id?: number;
+  work_task_id?: number;
   minutes: number;
   work_done: string;
 };
@@ -32,6 +34,8 @@ export type SummaryRow = {
   key: string;
   projectId: number | null;
   taskId: number | null;
+  /** Assigned work task (anyone-to-anyone) this row reports against. */
+  workTaskId?: number | null;
   label: string;
   trackedMinutes: number | null;
   minutes: string;
@@ -294,7 +298,7 @@ export function composeOvertimeReport(
   const typed = typedNote.trim();
   if (typed) return typed.slice(0, maxChars);
   const lines = entries.map((entry) =>
-    `${entry.project_task_id ? `Task #${entry.project_task_id}` : 'General work'} — ${entry.minutes} min: ${entry.work_done}`);
+    `${entry.work_task_id ? `Work task #${entry.work_task_id}` : entry.project_task_id ? `Task #${entry.project_task_id}` : 'General work'} — ${entry.minutes} min: ${entry.work_done}`);
   const kept: string[] = [];
   let length = 0;
   for (const line of lines) {
@@ -526,6 +530,18 @@ export function ClockOutWorkSummaryForm({
     retry: false,
   });
 
+  // Auto-pull: work tasks assigned to me active on the work date,
+  // offered as selectable pre-filled rows carrying work_task_id into
+  // the logout summary (and from there into the day's TCR draft).
+  const assignedWorkTasksQuery = useQuery({
+    queryKey: ['clock-out-work-tasks-for-date', workDate],
+    enabled: Boolean(employeeId) && /^\d{4}-\d{2}-\d{2}$/.test(workDate),
+    queryFn: async () => workTasksFromResponse(
+      await api(`/api/v1/work-tasks/for-date/${encodeURIComponent(workDate)}`)),
+    staleTime: 60_000,
+    retry: false,
+  });
+
   const currentRows = useMemo(() => rows ?? [], [rows]);
   const maxTotalMinutes = sessionMinuteCap(sessionStartedAtUtc, nowMs);
   const totalMinutes = summaryTotalMinutes(currentRows);
@@ -569,7 +585,7 @@ export function ClockOutWorkSummaryForm({
   const convertToGeneral = (key: string, index: number) => {
     clearRowServerError(index);
     setRows((previous) => (previous ?? []).map((row) => (row.key === key
-      ? { ...row, projectId: null, taskId: null, label: 'General work (no task)', trackedMinutes: null }
+      ? { ...row, projectId: null, taskId: null, workTaskId: null, label: 'General work (no task)', trackedMinutes: null }
       : row)));
   };
   const addGeneralRow = () => setRows((previous) => [...(previous ?? []), generalRow()]);
@@ -613,6 +629,7 @@ export function ClockOutWorkSummaryForm({
     onSubmit(currentRows.map((row) => ({
       ...(row.projectId ? { project_id: row.projectId } : {}),
       ...(row.taskId ? { project_task_id: row.taskId } : {}),
+      ...(row.workTaskId ? { work_task_id: row.workTaskId } : {}),
       minutes: Number(row.minutes),
       work_done: row.workDone.trim(),
     })), overtimeNote.trim());
@@ -721,7 +738,7 @@ export function ClockOutWorkSummaryForm({
                       Tracked {row.trackedMinutes} min
                     </span>
                   )}
-                  {row.taskId !== null && (
+                  {(row.taskId !== null || row.workTaskId) && (
                     <button
                       type="button"
                       className="text-button clock-out-entry-action"
@@ -859,6 +876,39 @@ export function ClockOutWorkSummaryForm({
                   )}
                   {addTaskAlreadyListed && <small>That task is already in the summary — adjust its minutes instead.</small>}
                 </div>
+              </div>
+            ) : null}
+            {employeeId ? (
+              <div className="clock-out-add-task" aria-label="Assigned work tasks for today">
+                <span>Your assigned work tasks today — add the ones you worked on:</span>
+                {assignedWorkTasksQuery.isPending && <small role="status">Loading assigned tasks…</small>}
+                {assignedWorkTasksQuery.isError && (
+                  <small role="alert" className="clock-out-field-error">
+                    Assigned tasks could not be loaded.{' '}
+                    <button type="button" className="text-button clock-out-inline-retry" onClick={() => void assignedWorkTasksQuery.refetch()}>Retry</button>
+                  </small>
+                )}
+                {!assignedWorkTasksQuery.isPending && !assignedWorkTasksQuery.isError
+                  && (assignedWorkTasksQuery.data ?? []).length === 0 && (
+                  <small>No assigned work tasks are active today.</small>
+                )}
+                {(assignedWorkTasksQuery.data ?? []).map((task) => {
+                  const alreadyAdded = currentRows.some((row) => row.workTaskId === task.id);
+                  return <button key={task.id} type="button" className="secondary-button"
+                    disabled={submitting || alreadyAdded || currentRows.length >= MAX_SUMMARY_ROWS}
+                    onClick={() => setRows((previous) => [...(previous ?? []), {
+                      key: nextKey(),
+                      projectId: task.project_id,
+                      taskId: null,
+                      workTaskId: task.id,
+                      label: task.title,
+                      trackedMinutes: null,
+                      minutes: '',
+                      workDone: '',
+                    }])}>
+                    {alreadyAdded ? `Added: ${task.title}` : `Add: ${task.title}`}
+                  </button>;
+                })}
               </div>
             ) : null}
             <button type="button" className="secondary-button clock-out-add-general" disabled={submitting} onClick={addGeneralRow}>

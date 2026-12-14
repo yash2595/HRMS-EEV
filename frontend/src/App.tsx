@@ -21,6 +21,9 @@ const ProductivityComparisonPage = lazy(() => import('./ProductivityComparisonPa
 const AdminPolicyManagementPage = lazy(() => import('./AdminPolicyManagementPage').then((module) => ({ default: module.AdminPolicyManagementPage })));
 const HolidayCalendarPage = lazy(() => import('./HolidayCalendarPage').then((module) => ({ default: module.HolidayCalendarPage })));
 const IdleExceptionsPage = lazy(() => import('./IdleExceptionsPage').then((module) => ({ default: module.IdleExceptionsPage })));
+const TcrMonthlyPage = lazy(() => import('./TcrMonthlyPage').then((module) => ({ default: module.TcrMonthlyPage })));
+const TcrMonthlyReviewPage = lazy(() => import('./TcrMonthlyPage').then((module) => ({ default: module.TcrMonthlyReviewPage })));
+const WorkTasksPage = lazy(() => import('./WorkTasksPage').then((module) => ({ default: module.WorkTasksPage })));
 const InitialOrganizationSetup = lazy(() => import('./RoleWorkspacePages').then((module) => ({ default: module.InitialOrganizationSetup })));
 import { onboardingDashboardAllowed } from './onboarding';
 import { DesktopOnboardingWizard, isDesktopOnboardingSkipped } from './DesktopOnboardingWizard';
@@ -135,6 +138,9 @@ function ResourcePage({ item, role, user }: { item: NavItem; role: Role; user: C
   if (item.path === '/policy-settings') return <AdminPolicyManagementPage />;
   if (item.path === '/holiday-calendar') return <HolidayCalendarPage />;
   if (item.path === '/idle-exceptions') return <IdleExceptionsPage role={role} />;
+  if (item.path === '/tcr-monthly') return <TcrMonthlyPage role={role} />;
+  if (item.path === '/tcr-monthly-review') return <TcrMonthlyReviewPage role={role} />;
+  if (item.path === '/work-tasks') return <WorkTasksPage role={role} user={user} />;
   if (role === 'Employee' || item.path === '/profile' || item.path === '/security') return <EmployeeWorkspacePage item={item} user={user} />;
   return <RoleWorkspacePage role={role} item={item} />;
 }

@@ -45,6 +45,10 @@ class TcrDraftService
     public function save(User $actor, string $workDate, array $entries): array
     {
         $employeeId = $this->requireEmployee($actor, 'tcr.manage.own');
+        // Monthly flow (2026-12-14): a submitted month is locked — daily
+        // edits are blocked with 422 TCR_MONTH_LOCKED; corrections go
+        // through a TL-approved correction request.
+        app(TcrMonthlyService::class)->assertDayEditable($employeeId, $workDate);
         $timezone = $this->timezoneFor($employeeId, $workDate);
         $this->assertWorkDateIsNotFuture($workDate, $timezone);
         $normalized = $this->normalizeEntries($employeeId, $workDate, $timezone, $entries);
@@ -92,10 +96,17 @@ class TcrDraftService
                 if ($latest !== null && $latest->status !== 'draft') {
                     throw new ConflictHttpException('This day is already submitted. A controlled revision is required.');
                 }
+                // Submitted monthly TCR locks the whole month: take the
+                // caller's session-summary fallback so clock-out still
+                // succeeds without mutating the locked month.
+                if (app(TcrMonthlyService::class)->isMonthLocked($employeeId, substr($workDate, 0, 7))) {
+                    throw new ConflictHttpException('This month is already submitted and locked. A correction request is required.');
+                }
 
                 $converted = array_map(static fn (array $entry): array => [
                     'project_id' => $entry['project_id'] ?? null,
                     'project_task_id' => $entry['project_task_id'] ?? null,
+                    'work_task_id' => $entry['work_task_id'] ?? null,
                     // tcr_entries.work_description is varchar(1000) while a
                     // logout note may be 2000 chars: truncate the short
                     // field (mirroring prepareFromEvidence) and keep the
@@ -158,7 +169,13 @@ class TcrDraftService
                 $report->forceFill(['work_timezone' => $timezone, 'updated_at' => $now])->save();
             }
 
-            $previousCount = DB::table('tcr_entries')->where('daily_tcr_report_id', $report->getKey())->count();
+            // Every edit is audit-recorded with before/after entry
+            // snapshots (monthly flow spec 2026-12-14).
+            $beforeEntries = DB::table('tcr_entries')->where('daily_tcr_report_id', $report->getKey())
+                ->orderBy('entry_number')->get(['work_description', 'duration_minutes'])
+                ->map(static fn (object $e): array => ['work_description' => $e->work_description,
+                    'duration_minutes' => (int) $e->duration_minutes])->all();
+            $previousCount = count($beforeEntries);
             $baseNumber = $previousCount;
             if (! $append) {
                 DB::table('tcr_entries')->where('daily_tcr_report_id', $report->getKey())->delete();
@@ -169,8 +186,9 @@ class TcrDraftService
                     throw ValidationException::withMessages(['entries' => 'Daily TCR total cannot exceed 24 hours.']);
                 }
             }
+            $hasWorkTask = \App\Support\RequestMemo::hasColumn('tcr_entries', 'work_task_id');
             foreach ($normalized as $index => $entry) {
-                DB::table('tcr_entries')->insert([
+                $row = [
                     'daily_tcr_report_id' => $report->getKey(),
                     'employee_id' => $employeeId,
                     'project_id' => $entry['project_id'],
@@ -185,12 +203,22 @@ class TcrDraftService
                     'remarks' => $entry['remarks'],
                     'created_at' => $now,
                     'updated_at' => $now,
-                ]);
+                ];
+                if ($hasWorkTask) {
+                    $row['work_task_id'] = $entry['work_task_id'] ?? null;
+                }
+                DB::table('tcr_entries')->insert($row);
             }
 
             $total = array_sum(array_column($normalized, 'duration_minutes'));
+            $afterEntries = DB::table('tcr_entries')->where('daily_tcr_report_id', $report->getKey())
+                ->orderBy('entry_number')->get(['work_description', 'duration_minutes'])
+                ->map(static fn (object $e): array => ['work_description' => $e->work_description,
+                    'duration_minutes' => (int) $e->duration_minutes])->all();
             $this->audit->record($actor, $append ? 'tcr.draft.logout_summary_appended' : 'tcr.draft.saved', 'daily_tcr_report', (int) $report->getKey(),
-                ['entry_count' => $previousCount], ['entry_count' => $baseNumber + count($normalized), 'total_minutes' => $total]);
+                ['entry_count' => $previousCount, 'work_date' => $workDate, 'entries' => $beforeEntries],
+                ['entry_count' => $baseNumber + count($normalized), 'total_minutes' => $total,
+                    'work_date' => $workDate, 'entries' => $afterEntries]);
             DB::afterCommit(fn () => app(AttendanceReconciliationService::class)->refreshFromSource(
                 $actor, $employeeId, $workDate));
 
@@ -445,6 +473,7 @@ class TcrDraftService
             $normalized[] = [
                 'project_id' => $projectId,
                 'project_task_id' => $taskId,
+                'work_task_id' => isset($entry['work_task_id']) ? (int) $entry['work_task_id'] : null,
                 'allocated_by_user_id' => $allocatorId,
                 'work_description' => trim($entry['work_description']),
                 'work_completed' => isset($entry['work_completed']) ? trim($entry['work_completed']) : null,
@@ -622,6 +651,7 @@ class TcrDraftService
                 'id' => (int) $entry->getKey(), 'entry_number' => (int) $entry->entry_number,
                 'project_id' => $entry->project_id === null ? null : (int) $entry->project_id,
                 'project_task_id' => $entry->project_task_id === null ? null : (int) $entry->project_task_id,
+                'work_task_id' => ($entry->work_task_id ?? null) === null ? null : (int) $entry->work_task_id,
                 'allocator_user_id' => $entry->allocated_by_user_id === null ? null : (int) $entry->allocated_by_user_id,
                 'work_description' => $entry->work_description, 'work_completed' => $entry->work_completed,
                 'start_time' => $entry->started_at_utc === null

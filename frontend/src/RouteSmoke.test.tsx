@@ -293,17 +293,17 @@ function expectNoCrash(container: HTMLElement, role: Role, path: string) {
 }
 
 describe('route enumeration', () => {
-  it('pins the exact route table: 46 unique paths, 116 role-route combos', () => {
+  it('pins the exact route table: 49 unique paths, 129 role-route combos', () => {
     const uniquePaths = [...new Set(NAV_COMBOS.map((combo) => combo.path))].sort();
-    expect(uniquePaths).toHaveLength(46);
-    expect(NAV_COMBOS).toHaveLength(116);
-    expect(ALL_COMBOS).toHaveLength(119);
+    expect(uniquePaths).toHaveLength(49);
+    expect(NAV_COMBOS).toHaveLength(129);
+    expect(ALL_COMBOS).toHaveLength(132);
     expect(Object.fromEntries(ROLES.map((role) => [role, navigation[role].length]))).toEqual({
-      Employee: 22,
-      'Team Leader': 16,
-      Manager: 20,
-      HR: 25,
-      Admin: 33,
+      Employee: 24,
+      'Team Leader': 19,
+      Manager: 23,
+      HR: 27,
+      Admin: 36,
     });
     // No role may list the same path twice (duplicate <Route> keys).
     for (const role of ROLES) {

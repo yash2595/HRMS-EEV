@@ -39,7 +39,7 @@ class AttendanceService
      * Validate the mandatory task-wise logout summary.
      *
      * @param mixed $summary
-     * @return list<array{project_id: int|null, project_task_id: int|null, minutes: int, work_done: string}>
+     * @return list<array{project_id: int|null, project_task_id: int|null, work_task_id: int|null, minutes: int, work_done: string}>
      */
     private function validateLogoutWorkSummary(mixed $summary, AttendanceSession $session, CarbonImmutable $now): array
     {
@@ -94,8 +94,37 @@ class AttendanceService
                 }
                 $projectId = (int) $projectId;
             }
+            // Anyone-to-anyone work task (gap-fix 2026-12-14): carry the
+            // id through to the TCR draft entry instead of dropping it.
+            // Invalid ids are REJECTED (422), never silently nulled —
+            // same style as project_task_id above — so the employee
+            // fixes the entry instead of losing the task link quietly.
+            // When the work_tasks table exists the task must exist and
+            // be assigned to this employee (the logout summary is the
+            // employee's own work; the clock-out picker only offers
+            // tasks assigned to them).
+            $workTaskId = null;
+            if (isset($raw['work_task_id']) && $raw['work_task_id'] !== '' && $raw['work_task_id'] !== null) {
+                if (! is_int($raw['work_task_id'])
+                    && ! (is_string($raw['work_task_id']) && ctype_digit($raw['work_task_id']))) {
+                    throw ValidationException::withMessages(["work_summary.$index.work_task_id" => 'Choose a work task assigned to you.']);
+                }
+                $workTaskId = (int) $raw['work_task_id'];
+                if ($workTaskId < 1) {
+                    throw ValidationException::withMessages(["work_summary.$index.work_task_id" => 'Choose a work task assigned to you.']);
+                }
+                if (RequestMemo::hasTable('work_tasks')) {
+                    $assignedToMe = DB::table('work_tasks')
+                        ->where('id', $workTaskId)
+                        ->where('assignee_employee_id', (int) $session->employee_id)
+                        ->exists();
+                    if (! $assignedToMe) {
+                        throw ValidationException::withMessages(["work_summary.$index.work_task_id" => 'Choose a work task assigned to you.']);
+                    }
+                }
+            }
             $total += $minutes;
-            $normalized[] = ['project_id' => $projectId, 'project_task_id' => $taskId, 'minutes' => $minutes, 'work_done' => $workDone];
+            $normalized[] = ['project_id' => $projectId, 'project_task_id' => $taskId, 'work_task_id' => $workTaskId, 'minutes' => $minutes, 'work_done' => $workDone];
         }
 
         if ($total > 1440) {
@@ -110,7 +139,7 @@ class AttendanceService
 
     /**
      * Flow the validated logout summary into the day's TCR draft.
-     * @param list<array{project_id: int|null, project_task_id: int|null, minutes: int, work_done: string}> $summary
+     * @param list<array{project_id: int|null, project_task_id: int|null, work_task_id: int|null, minutes: int, work_done: string}> $summary
      * @return array<string, mixed>
      */
     private function applyLogoutWorkSummary(User $actor, Employee $employee, AttendanceDay $day, AttendanceSession $session, array $summary): array
@@ -134,7 +163,8 @@ class AttendanceService
             // it is not lost; the employee can add it via a controlled
             // TCR revision.
             $rendered = collect($summary)->map(function (array $entry): string {
-                $task = $entry['project_task_id'] !== null ? "Task #{$entry['project_task_id']}" : 'General work';
+                $task = ($entry['work_task_id'] ?? null) !== null ? "Work task #{$entry['work_task_id']}"
+                    : ($entry['project_task_id'] !== null ? "Task #{$entry['project_task_id']}" : 'General work');
 
                 return "{$task} — {$entry['minutes']} min: {$entry['work_done']}";
             })->implode("\n");

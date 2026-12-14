@@ -24,9 +24,10 @@ class TcrController extends Controller
         validator(['work_date' => $workDate], ['work_date' => ['required', 'date_format:Y-m-d']])->validate();
         $data = $request->validate([
             'entries' => ['required', 'array', 'max:50'],
-            'entries.*' => ['required', 'array:project_id,project_task_id,work_description,work_completed,start_time,hours,minutes,additional_allocation,remarks'],
+            'entries.*' => ['required', 'array:project_id,project_task_id,work_task_id,work_description,work_completed,start_time,hours,minutes,additional_allocation,remarks'],
             'entries.*.project_id' => ['nullable', 'integer', 'min:1'],
             'entries.*.project_task_id' => ['nullable', 'integer', 'min:1'],
+            'entries.*.work_task_id' => ['nullable', 'integer', 'min:1'],
             'entries.*.work_description' => ['required', 'string', 'max:1000'],
             'entries.*.work_completed' => ['nullable', 'string', 'max:10000'],
             'entries.*.start_time' => ['nullable', 'date_format:H:i'],

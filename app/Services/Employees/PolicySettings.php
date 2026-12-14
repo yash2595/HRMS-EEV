@@ -212,6 +212,13 @@ class PolicySettings
                 'min' => 5, 'max' => 240,
                 'label' => 'Logout reminders: minutes before shift end at which still-clocked-in employees are reminded to log out.',
             ],
+            // TCR monthly flow (Yash spec 2026-12-14): the employee submits
+            // the compiled month by this day of the following month.
+            'tcr.monthly_submit_deadline_day' => [
+                'type' => 'int', 'config' => 'tcr.monthly_submit_deadline_day', 'default' => 3,
+                'min' => 1, 'max' => 28,
+                'label' => 'Monthly TCR: day of the next month by which the employee must submit the compiled monthly report.',
+            ],
         ];
     }
 
@@ -613,6 +620,11 @@ class PolicySettings
     public function notificationsLogoutReminderLeadMinutes(): int
     {
         return (int) $this->get('notifications.logout_reminder_lead_minutes');
+    }
+
+    public function tcrMonthlySubmitDeadlineDay(): int
+    {
+        return max(1, min(28, (int) $this->get('tcr.monthly_submit_deadline_day')));
     }
 
     /** Idle threshold stays owned by IdleControlSetting — delegate, do not duplicate. */

@@ -33,6 +33,7 @@ import {
 } from './format';
 import type { Role } from './workspace';
 import { RoleDashboardRouter } from './RoleDashboards';
+import { ProjectExtensionPanel } from './WorkTasksPage';
 
 type Item = { label: string; path: string };
 type Panel = { title: string; endpoint: string; description?: string };
@@ -2142,6 +2143,7 @@ export function RoleWorkspacePage({ role, item }: { role: Role; item: Item }) {
     {(role === 'Manager' || role === 'Admin') && item.path === '/projects' && <ProjectManagement role={role} />}
     {role === 'Admin' && item.path === '/employees' && <EmployeeLifecycle />}
     {item.path === '/notifications' && <RoleNotificationActions notifications={queries[0]?.data} />}
+    {item.path === '/tcr' && (role === 'Team Leader' || role === 'Manager' || role === 'Admin') && <section className="glass-card"><h2>Monthly TCR</h2><p className="status">Employees submit one compiled report at month end. Review submitted months, download Excel/PDF and decide correction requests in <Link to="/tcr-monthly-review">TCR Monthly Review</Link>. Your own month is in <Link to="/tcr-monthly">TCR Monthly</Link>.</p></section>}
     {item.path === '/approvals' ? <ApprovalQueue /> : item.path === '/tcr' ? <ApprovalQueue fixedCategory="tcr" /> : item.path === '/leave' ? <ApprovalQueue fixedCategory="leave" /> : item.path === '/wfh' ? <ApprovalQueue fixedCategory="wfh" /> : item.path === '/overtime' ? <ApprovalQueue fixedCategory="overtime" /> : item.path === '/on-duty' ? <ApprovalQueue fixedCategory="official_duty" /> : null}
     {panels.length === 0 && item.path !== '/import' && item.path !== '/exit' && item.path !== '/sessions' && item.path !== '/policies' && item.path !== '/location-exemptions' && item.path !== '/attendance-reconciliation' && !((role === 'Manager' || role === 'Admin') && item.path === '/finance') && !((role === 'HR' || role === 'Admin') && item.path === '/assets') && <section className="glass-card"><h2>{item.label}</h2><p className="status">This module is not available for the current workspace.</p></section>}
     <div className="role-panel-grid">{visiblePanels.map((panel, index) => <DataPanel key={panel.endpoint} panel={panel} role={role} data={queries[index]?.data} pending={queries[index]?.isPending ?? false} error={queries[index]?.isError ?? false} errorStatus={queries[index]?.error instanceof ApiError ? queries[index].error.status : undefined} retry={() => void queries[index]?.refetch()} />)}</div>
@@ -2905,6 +2907,7 @@ export function ProjectManagement({ role = 'Manager' }: { role?: Role }) {
     <section className="glass-card"><div className="hd"><h2>Filter projects</h2></div><div className="role-inline"><label>Search<input placeholder="Name or code" value={filterSearch} onChange={(e) => setFilterSearch(e.target.value)} /></label><label>Status<select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)}><option value="">All statuses</option>{['planning','active','on_hold','completed','cancelled','archived'].map((st) => <option key={st} value={st}>{formatEnumText(st)}</option>)}</select></label></div></section>
     <DataPanel panel={{ title: 'Authorized projects', endpoint: projectsQueryUrl }} data={projects.data} pending={projects.isPending} error={projects.isError} retry={() => void projects.refetch()} />
     <ProjectAllocationManager projects={rows(projects.data?.data)} onChanged={() => { void client.invalidateQueries({ queryKey: ['workspace-project-list'] }); }} />
+    <ProjectExtensionPanel />
   </div>;
 }
 
