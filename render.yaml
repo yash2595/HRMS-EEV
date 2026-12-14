@@ -28,7 +28,12 @@
 # existing web service already uses). The free tier also blocks outbound SMTP (465/587), so a free
 # web service cannot send invitation mail either — see
 # docs/render-hostinger-mail.md. If the current service is free, either
-# upgrade it or switch to MAIL_MAILER=hostinger + HOSTINGER_MAIL_API_TOKEN.
+# upgrade it or switch to MAIL_MAILER=hostinger + HOSTINGER_MAIL_API_TOKEN
+# (+ HOSTINGER_MAILBOX_RESOURCE_ID when the token manages several mailboxes;
+# create the token in Hostinger hPanel). On a paid plan or the Hostinger VPS,
+# MAIL_MAILER=smtp with smtp.hostinger.com:465/smtps works instead.
+# PASSWORD_RECOVERY_URL and INVITATION_URL are optional: when unset they
+# derive from APP_URL (/reset-password, /activate-invitation).
 #
 # This file was added Dec 2026 (Worker J) and has NOT been applied to
 # Render by any agent — applying it is a Yash-must-do dashboard step.
@@ -113,6 +118,8 @@ services:
         sync: false
       - key: HOSTINGER_MAIL_API_TOKEN
         sync: false
+      - key: HOSTINGER_MAILBOX_RESOURCE_ID
+        sync: false
 
   # Background Worker: drains the database queue. Without it, queued
   # PublishWorkflowNotification jobs (and any future queued mail) sit
@@ -175,6 +182,8 @@ services:
       - key: MAIL_PASSWORD
         sync: false
       - key: HOSTINGER_MAIL_API_TOKEN
+        sync: false
+      - key: HOSTINGER_MAILBOX_RESOURCE_ID
         sync: false
 
   # Cron Job: the Laravel scheduler, every minute. Without it, the
@@ -239,4 +248,6 @@ services:
       - key: MAIL_PASSWORD
         sync: false
       - key: HOSTINGER_MAIL_API_TOKEN
+        sync: false
+      - key: HOSTINGER_MAILBOX_RESOURCE_ID
         sync: false

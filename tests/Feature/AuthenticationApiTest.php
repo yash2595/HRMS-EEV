@@ -288,6 +288,34 @@ class AuthenticationApiTest extends TestCase
         Notification::assertNothingSent();
     }
 
+    public function test_recovery_accepts_app_url_derived_fallback_but_still_rejects_non_delivering_mailers(): void
+    {
+        Notification::fake();
+
+        // PASSWORD_RECOVERY_URL unset: config derives APP_URL/reset-password.
+        config([
+            'app.password_recovery_url' => \App\Support\TrustedPortalUrl::derive(null, 'https://hrms-eev.onrender.com', '/reset-password'),
+            'mail.default' => 'smtp',
+        ]);
+        $this->postJson('/forgot-password', ['email' => 'unknown@example.test'])
+            ->assertOk()
+            ->assertJson(['message' => 'If the account is eligible, a recovery email will be sent.']);
+
+        // A derived URL does not rescue a non-delivering mailer.
+        foreach (['log', 'array'] as $mailer) {
+            config(['mail.default' => $mailer]);
+            $this->postJson('/forgot-password', ['email' => 'unknown@example.test'])->assertStatus(503);
+        }
+
+        // An invalid APP_URL derives nothing and fails closed.
+        config([
+            'app.password_recovery_url' => \App\Support\TrustedPortalUrl::derive(null, 'http://portal.example.test', '/reset-password'),
+            'mail.default' => 'smtp',
+        ]);
+        $this->postJson('/forgot-password', ['email' => 'unknown@example.test'])->assertStatus(503);
+        Notification::assertNothingSent();
+    }
+
     public function test_reset_email_uses_trusted_url_and_states_expiry(): void
     {
         Notification::fake();

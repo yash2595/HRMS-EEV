@@ -1,5 +1,7 @@
 <?php
 
+use App\Support\TrustedPortalUrl;
+
 return [
 
     /*
@@ -54,9 +56,21 @@ return [
 
     'url' => env('APP_URL', 'http://localhost'),
 
-    'password_recovery_url' => env('PASSWORD_RECOVERY_URL'),
+    // Optional overrides. When unset, both derive from APP_URL
+    // (https, or http loopback locally): APP_URL/reset-password and
+    // APP_URL/activate-invitation. Set the env vars only when the
+    // recovery/activation pages live on a different trusted origin.
+    'password_recovery_url' => TrustedPortalUrl::derive(
+        env('PASSWORD_RECOVERY_URL'),
+        env('APP_URL', 'http://localhost'),
+        '/reset-password',
+    ),
 
-    'invitation_url' => env('INVITATION_URL'),
+    'invitation_url' => TrustedPortalUrl::derive(
+        env('INVITATION_URL'),
+        env('APP_URL', 'http://localhost'),
+        '/activate-invitation',
+    ),
 
     /*
     |--------------------------------------------------------------------------
