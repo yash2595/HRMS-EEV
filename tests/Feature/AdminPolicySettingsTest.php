@@ -240,6 +240,40 @@ class AdminPolicySettingsTest extends TestCase
         self::assertSame([], app(\App\Services\Employees\PolicyDocumentStore::class)->documents());
     }
 
+
+    public function test_activation_otp_switch_is_visible_and_patchable_by_admin(): void
+    {
+        // Regression (Worker C journey 2026-12-14): the PolicySettings
+        // definition for auth.activation_otp_required existed and the
+        // activation flow honoured it, but the Admin policy-settings
+        // endpoint rejected it as an unknown field, so Admin could not
+        // flip the OTP switch without env/code change.
+        $admin = $this->makeEmployeeUser('Admin', ['system.configuration.manage'], 'pol-admin-otp@example.test', 'EEV-POL-OTP');
+        $this->authenticate($admin['user'], 'Admin');
+
+        $data = $this->getJson('/api/v1/admin/policy-settings')->assertOk()->json('data');
+        $entry = $this->policiesByName($data)['auth.activation_otp_required'] ?? null;
+        self::assertNotNull($entry, 'Activation OTP switch must be listed for Admin');
+        self::assertSame(false, $entry['value']);
+        self::assertSame(false, $entry['default']);
+        self::assertTrue($entry['editable_here']);
+
+        $this->patchJson('/api/v1/admin/policy-settings', [
+            'policies' => ['auth.activation_otp_required' => true],
+            'reason' => 'Email delivery live, require activation OTP.',
+        ])->assertOk()
+            ->assertJsonPath('data.updated.0.name', 'auth.activation_otp_required')
+            ->assertJsonPath('data.updated.0.value', true);
+        self::assertTrue(app(PolicySettings::class)->authActivationOtpRequired());
+        self::assertSame(1, DB::table('audit_logs')->where('action', 'policy.settings.configured')->count());
+
+        $this->patchJson('/api/v1/admin/policy-settings', [
+            'policies' => ['auth.activation_otp_required' => false],
+            'reason' => 'Back to activation code plus email only.',
+        ])->assertOk();
+        self::assertFalse(app(PolicySettings::class)->authActivationOtpRequired());
+    }
+
     /** @return array<string, array<string, mixed>> */
     private function policiesByName(array $data): array
     {

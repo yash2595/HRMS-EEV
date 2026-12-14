@@ -137,6 +137,10 @@ class AdminConfigurationController extends Controller
         'login.geofence_max_office_radius_meters' => ['office_time', 'Largest office geofence radius (metres)'],
         'login.geofence_hr_exemption_max_days' => ['office_time', 'HR geofence exemption max days'],
         'login.geofence_hr_exemption_min_reason_length' => ['office_time', 'HR geofence exemption min reason length'],
+        // Invitation activation OTP switch (Yash 2026-12-14): OFF by
+        // default (code + email only); Admin flips it here once email
+        // delivery is fully live — no code/env change needed.
+        'auth.activation_otp_required' => ['office_time', 'Invitation activation: require 6-digit email OTP'],
         'attendance.missed_logout_grace_minutes' => ['grace_periods', 'Missed logout grace (minutes)'],
         'desktop.mid_session_heartbeat_grace_seconds' => ['grace_periods', 'Desktop heartbeat grace (seconds)'],
         'desktop.count_grace_period_as_tracked' => ['grace_periods', 'Count heartbeat grace as tracked'],
