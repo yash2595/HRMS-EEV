@@ -147,6 +147,12 @@ class AttendanceService
                     'regular_minutes' => $totalMinutes,
                     'after_hours_minutes' => 0,
                     'status' => 'draft',
+                    // Resetting a previously submitted session summary to
+                    // draft must clear the submission stamps: the table's
+                    // state check requires draft rows to have both null
+                    // (2026-12-14).
+                    'submitted_at_utc' => null,
+                    'submitted_by_user_id' => null,
                     'version' => 1,
                     'created_at' => CarbonImmutable::now('UTC'),
                     'updated_at' => CarbonImmutable::now('UTC'),
@@ -208,10 +214,10 @@ class AttendanceService
                 $policyError = match ($policyDecision['count_reason']) {
                     'POLICY_CONFIGURATION_INVALID' => 'Attendance policy configuration is invalid. Ask an administrator to review it.',
                     'INVALID_SERVER_TIME' => 'The server time could not be verified. Retry shortly or contact support.',
-                    'NO_SHIFT_ASSIGNED' => 'No active shift is assigned to your account. Ask your team lead or HR to assign one, then retry.',
+                    'NO_SHIFT_ASSIGNED' => 'Your common shift could not be resolved for today. Contact HR, then retry.',
                     'PREVIOUS_OVERTIME_WINDOW_UNRESOLVED' => 'Your previous shift is still unresolved. Ask HR to review your schedule before clocking in.',
                     'OVERTIME_CUTOFF_REACHED' => 'The attendance window is closed for today. Contact HR to record any additional work.',
-                    'LOCATION_UNVERIFIABLE' => 'Your location could not be verified. Allow location access and retry from your assigned work area.',
+                    'LOCATION_UNVERIFIABLE' => 'Your location could not be verified. Allow location access and retry from your work area.',
                     default => 'The attendance policy could not verify this session. Check your location and shift, then retry.',
                 };
                 throw ValidationException::withMessages([

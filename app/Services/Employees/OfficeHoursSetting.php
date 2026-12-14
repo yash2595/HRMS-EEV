@@ -15,9 +15,11 @@ use Illuminate\Validation\ValidationException;
  * Single Admin-managed office-hours window (e.g. 09:00-18:00, Asia/Kolkata),
  * stored in the existing system_settings table (key `office.hours`).
  *
- * The login gate (LoginLocationDecisionService) uses this window when it is
- * present; when it is absent the per-shift window keeps working exactly as
- * before. Weekends are always outside office hours.
+ * This window IS the common shift (2026-12-14 rule): every employee has one
+ * common shift equal to the office hours and nobody assigns shifts. When no
+ * setting is stored the default 09:00-18:00 Asia/Kolkata window applies, so
+ * the login gate, clock-in and schedule resolution always agree. Weekends
+ * are always outside office hours.
  */
 class OfficeHoursSetting
 {
@@ -45,6 +47,22 @@ class OfficeHoursSetting
         $parsed = $this->parse($decoded);
 
         return $parsed;
+    }
+
+    /**
+     * Office hours always in effect: the stored Admin setting, or the
+     * 09:00-18:00 Asia/Kolkata default when Admin never configured one.
+     * This is also every employee's common shift.
+     *
+     * @return array{start: string, end: string, timezone: string}
+     */
+    public function effective(): array
+    {
+        return $this->get() ?? [
+            'start' => self::DEFAULT_START,
+            'end' => self::DEFAULT_END,
+            'timezone' => self::DEFAULT_TIMEZONE,
+        ];
     }
 
     /** @param array<string, mixed> $value @return array{start: string, end: string, timezone: string}|null */
@@ -113,6 +131,10 @@ class OfficeHoursSetting
             }
             $audit->record($actor, 'office.hours.configured', 'system_setting', $row?->id,
                 ['office_hours' => $before, 'reason' => trim($reason)], ['office_hours' => $parsed]);
+            // The common shift equals office hours: materialize the matching
+            // shift row and point the common schedule at it in the same
+            // transaction, so future attendance days store the true timings.
+            app(\App\Services\Shifts\CommonShiftSync::class)->sync($parsed);
 
             return $parsed + ['updated_at_utc' => $now->toIso8601String()];
         }, 3);

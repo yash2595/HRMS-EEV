@@ -5,7 +5,10 @@ namespace Tests\Feature;
 use App\Models\Employee;
 use App\Models\User;
 use App\Services\Employees\EmployeeScopedAuthorization;
+use App\Services\Employees\OfficeHoursSetting;
 use App\Services\Employees\OrganizationAudit;
+use App\Services\Shifts\CommonShiftSync;
+use Carbon\CarbonImmutable;
 use App\Services\Shifts\WorkScheduleResolver;
 use App\Services\Shifts\WorkScheduleService;
 use Illuminate\Database\Schema\Blueprint;
@@ -93,6 +96,16 @@ class CommonShiftFallbackTest extends TestCase
             $table->unsignedBigInteger('shift_id');
             $table->timestamps();
         });
+        Schema::create('system_settings', function (Blueprint $table): void {
+            $table->id();
+            $table->string('setting_key')->unique();
+            $table->string('category')->nullable();
+            $table->text('setting_value')->nullable();
+            $table->string('external_secret_reference')->nullable();
+            $table->string('description')->nullable();
+            $table->unsignedBigInteger('updated_by_user_id')->nullable();
+            $table->timestamps();
+        });
         Schema::create('employee_shift_assignments', function (Blueprint $table): void {
             $table->id();
             $table->unsignedBigInteger('employee_id');
@@ -177,8 +190,11 @@ class CommonShiftFallbackTest extends TestCase
         $this->assertNull(app(WorkScheduleResolver::class)->resolve($employee, '2026-12-14', 999));
     }
 
-    public function test_assigned_employee_is_unaffected_by_common_shift(): void
+    public function test_assigned_employee_resolves_common_shift_going_forward(): void
     {
+        // 2026-12-14 rule: nobody assigns shifts — a legacy individual
+        // assignment (10:00-19:00) must not create a divergent shift.
+        // Today/future resolution is the one common shift = office hours.
         $employee = $this->employee(11, '2026-12-01');
         DB::table('employee_shift_assignments')->insert([
             'employee_id' => 11,
@@ -191,14 +207,108 @@ class CommonShiftFallbackTest extends TestCase
             'updated_at' => now(),
         ]);
 
-        $resolved = app(WorkScheduleResolver::class)->resolve($employee, '2026-12-14');
+        $future = CarbonImmutable::now('Asia/Kolkata')->addDays(7)->toDateString();
+        $resolved = app(WorkScheduleResolver::class)->resolve($employee, $future);
+
+        $this->assertNotNull($resolved);
+        $this->assertTrue($resolved['is_common_shift']);
+        $this->assertNull($resolved['assignment']);
+        $this->assertSame('STD-WEEK', $resolved['schedule']['code']);
+        $this->assertSame('09:00', $resolved['shift']['start_time']);
+        $this->assertSame('18:00', $resolved['shift']['end_time']);
+        $this->assertSame($future.'T03:30:00+00:00', $resolved['start_at_utc']);
+        $this->assertSame($future.'T12:30:00+00:00', $resolved['end_at_utc']);
+    }
+
+    public function test_past_date_keeps_legacy_assignment_resolution(): void
+    {
+        // Historical records are never reinterpreted: a past date still
+        // resolves the assignment that was in force then.
+        $employee = $this->employee(15, '2026-12-01');
+        DB::table('employee_shift_assignments')->insert([
+            'employee_id' => 15,
+            'weekly_work_schedule_id' => 2,
+            'assigned_by_user_id' => 1,
+            'effective_from' => '2026-12-01',
+            'effective_to' => null,
+            'status' => 'active',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $resolved = app(WorkScheduleResolver::class)->resolve($employee, '2026-12-07');
 
         $this->assertNotNull($resolved);
         $this->assertFalse($resolved['is_common_shift']);
         $this->assertSame('ASSIGNED-WEEK', $resolved['schedule']['code']);
         $this->assertSame('10:00', $resolved['shift']['start_time']);
-        $this->assertSame('2026-12-14T04:30:00+00:00', $resolved['start_at_utc']);
-        $this->assertSame('2026-12-14T13:30:00+00:00', $resolved['end_at_utc']);
+        $this->assertSame('2026-12-07T04:30:00+00:00', $resolved['start_at_utc']);
+    }
+
+    public function test_office_hours_change_changes_common_shift_for_everyone(): void
+    {
+        $unassigned = $this->employee(16, '2026-12-01');
+        $assigned = $this->employee(17, '2026-12-01');
+        DB::table('employee_shift_assignments')->insert([
+            'employee_id' => 17,
+            'weekly_work_schedule_id' => 2,
+            'assigned_by_user_id' => 1,
+            'effective_from' => '2026-12-01',
+            'effective_to' => null,
+            'status' => 'active',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $future = CarbonImmutable::now('Asia/Kolkata')->addDays(7)->toDateString();
+
+        $audit = Mockery::mock(OrganizationAudit::class);
+        $audit->shouldIgnoreMissing();
+        app(OfficeHoursSetting::class)->configure(
+            User::query()->findOrFail(1), '09:30', '18:30', 'Asia/Kolkata',
+            'Common shift alignment test', $audit,
+        );
+
+        foreach ([$unassigned, $assigned] as $employee) {
+            $resolved = app(WorkScheduleResolver::class)->resolve($employee, $future);
+            $this->assertNotNull($resolved);
+            $this->assertTrue($resolved['is_common_shift']);
+            $this->assertSame('09:30', $resolved['shift']['start_time']);
+            $this->assertSame('18:30', $resolved['shift']['end_time']);
+            $this->assertSame($future.'T04:00:00+00:00', $resolved['start_at_utc']);
+            $this->assertSame($future.'T13:00:00+00:00', $resolved['end_at_utc']);
+            // Future attendance days store the materialized shift row.
+            $this->assertSame('COMMON-0930-1830', $resolved['shift']['code']);
+        }
+
+        // Stored common schedule days were synced in the same transaction;
+        // weekly-off pattern entries are untouched by the sync.
+        $dayShift = DB::table('weekly_work_schedule_days')
+            ->join('shifts', 'shifts.id', '=', 'weekly_work_schedule_days.shift_id')
+            ->where('weekly_work_schedule_days.weekly_work_schedule_id', 1)
+            ->where('weekly_work_schedule_days.is_weekly_off', false)
+            ->value('shifts.code');
+        $this->assertSame('COMMON-0930-1830', $dayShift);
+    }
+
+    public function test_weekly_off_pattern_is_preserved(): void
+    {
+        DB::table('weekly_work_schedule_days')
+            ->where('weekly_work_schedule_id', 1)->where('day_of_week', 0)
+            ->update(['is_weekly_off' => true, 'shift_id' => null]);
+        $employee = $this->employee(18, '2026-12-01');
+
+        $sunday = CarbonImmutable::now('Asia/Kolkata')->next(CarbonImmutable::SUNDAY)->toDateString();
+        $resolved = app(WorkScheduleResolver::class)->resolve($employee, $sunday);
+        $this->assertNotNull($resolved);
+        $this->assertTrue($resolved['is_common_shift']);
+        $this->assertTrue($resolved['is_weekly_off']);
+        $this->assertNull($resolved['shift']);
+        $this->assertNull($resolved['end_at_utc']);
+
+        $monday = CarbonImmutable::now('Asia/Kolkata')->next(CarbonImmutable::MONDAY)->toDateString();
+        $resolved = app(WorkScheduleResolver::class)->resolve($employee, $monday);
+        $this->assertFalse($resolved['is_weekly_off']);
+        $this->assertSame('09:00', $resolved['shift']['start_time']);
     }
 
     public function test_common_shift_still_respects_employment_window(): void
@@ -210,12 +320,37 @@ class CommonShiftFallbackTest extends TestCase
         $this->assertNull(app(WorkScheduleResolver::class)->resolve($inactive, '2027-01-04'));
     }
 
-    public function test_no_default_schedule_returns_null(): void
+    public function test_no_default_schedule_still_resolves_default_office_hours(): void
     {
+        // No assignment step exists: even with no common schedule configured
+        // a new employee resolves the default 09:00-18:00 common shift
+        // instead of hitting NO_SHIFT_ASSIGNED at login/clock-in.
         DB::table('weekly_work_schedules')->update(['is_default' => false]);
         $employee = $this->employee(14, '2026-12-01');
+        $future = CarbonImmutable::now('Asia/Kolkata')->next(CarbonImmutable::MONDAY)->toDateString();
 
-        $this->assertNull(app(WorkScheduleResolver::class)->resolve($employee, '2026-12-14'));
+        $resolved = app(WorkScheduleResolver::class)->resolve($employee, $future);
+
+        $this->assertNotNull($resolved);
+        $this->assertTrue($resolved['is_common_shift']);
+        $this->assertSame('09:00', $resolved['shift']['start_time']);
+        $this->assertSame('18:00', $resolved['shift']['end_time']);
+        $this->assertSame($future.'T03:30:00+00:00', $resolved['start_at_utc']);
+    }
+
+    public function test_sync_creates_common_schedule_when_none_exists(): void
+    {
+        DB::table('weekly_work_schedule_days')->delete();
+        DB::table('weekly_work_schedules')->delete();
+
+        app(CommonShiftSync::class)->sync(['start' => '09:00', 'end' => '18:00', 'timezone' => 'Asia/Kolkata']);
+
+        $schedule = DB::table('weekly_work_schedules')->where('is_default', true)->first();
+        $this->assertNotNull($schedule);
+        $this->assertSame('COMMON-WEEK', $schedule->code);
+        $this->assertSame(7, DB::table('weekly_work_schedule_days')->where('weekly_work_schedule_id', $schedule->id)->count());
+        $this->assertTrue((bool) DB::table('weekly_work_schedule_days')
+            ->where('weekly_work_schedule_id', $schedule->id)->where('day_of_week', 0)->value('is_weekly_off'));
     }
 
     public function test_setting_a_second_default_unsets_the_first(): void

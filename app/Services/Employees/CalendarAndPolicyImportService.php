@@ -62,13 +62,27 @@ class CalendarAndPolicyImportService
             $now = now('UTC');
 
             foreach ($parsed as $item) {
-                $exists = DB::table('holidays')
+                // A cancelled holiday for this date+scope is reactivated
+                // (the unique index spans cancelled rows, so inserting a
+                // fresh row would fail and skipping would silently leave
+                // the day a working day). Only an ACTIVE row is a skip.
+                $existing = DB::table('holidays')
                     ->where('holiday_date', $item['holiday_date'])
                     ->where(fn ($q) => $officeId === null ? $q->whereNull('office_id') : $q->where('office_id', $officeId))
-                    ->exists();
+                    ->first();
 
-                if ($exists) {
+                if ($existing !== null && $existing->status === 'active') {
                     $skipped[] = $item;
+                    continue;
+                }
+                if ($existing !== null) {
+                    DB::table('holidays')->where('id', $existing->id)->update([
+                        'name' => $item['name'], 'holiday_type' => $holidayType, 'status' => 'active',
+                        'created_by_user_id' => $actor->id, 'updated_at' => $now,
+                    ]);
+                    $row = (array) DB::table('holidays')->where('id', $existing->id)->first();
+                    $imported[] = $row;
+                    $this->audit->record($actor, 'hr.holiday.imported', 'holiday', (int) $existing->id, (array) $existing, $row);
                     continue;
                 }
 
@@ -148,13 +162,27 @@ class CalendarAndPolicyImportService
             $now = now('UTC');
 
             foreach ($preview['rows'] as $row) {
-                $exists = DB::table('holidays')
+                // Cancelled row for this date+scope: reactivate it with the
+                // file's name/type (unique index covers cancelled rows;
+                // skipping would leave the holiday cancelled while the
+                // import reports success). Only ACTIVE rows skip.
+                $existing = DB::table('holidays')
                     ->where('holiday_date', $row['holiday_date'])
                     ->where(fn ($q) => $row['office_id'] === null ? $q->whereNull('office_id') : $q->where('office_id', $row['office_id']))
-                    ->exists();
+                    ->first();
 
-                if ($exists) {
+                if ($existing !== null && $existing->status === 'active') {
                     $skipped[] = $row;
+                    continue;
+                }
+                if ($existing !== null) {
+                    DB::table('holidays')->where('id', $existing->id)->update([
+                        'name' => $row['name'], 'holiday_type' => $row['holiday_type'], 'status' => 'active',
+                        'created_by_user_id' => $actor->id, 'updated_at' => $now,
+                    ]);
+                    $inserted = (array) DB::table('holidays')->where('id', $existing->id)->first();
+                    $imported[] = $inserted;
+                    $this->audit->record($actor, 'hr.holiday.imported', 'holiday', (int) $existing->id, (array) $existing, $inserted);
                     continue;
                 }
 
@@ -221,8 +249,10 @@ class CalendarAndPolicyImportService
         // valid rows; an invalid row is reported as invalid, not duplicate.
         $valid = array_filter($rows, fn (array $row): bool => $row['status'] === 'ok');
         foreach ($valid as $index => $row) {
+            // Only an ACTIVE holiday makes the row a duplicate; a cancelled
+            // one will be reactivated by the import, so it previews as ok.
             $exists = DB::table('holidays')
-                ->where('holiday_date', $row['holiday_date'])
+                ->where('holiday_date', $row['holiday_date'])->where('status', 'active')
                 ->where(fn ($q) => $row['office_id'] === null ? $q->whereNull('office_id') : $q->where('office_id', $row['office_id']))
                 ->exists();
             if ($exists) {

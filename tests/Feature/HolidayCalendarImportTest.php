@@ -295,6 +295,59 @@ class HolidayCalendarImportTest extends TestCase
         self::assertSame(0, DB::table('holidays')->count());
     }
 
+    public function test_cancelled_holiday_is_reactivated_by_reimport_and_single_create(): void
+    {
+        // Regression: the (scope,date) unique index spans cancelled rows,
+        // so a cancelled holiday used to dead-end — import skipped it as a
+        // "duplicate" (day stayed a working day) and single create 409'd
+        // with "edit or cancel" advice that a cancelled row cannot follow.
+        $admin = $this->makeUser('Admin', self::ADMIN_PERMISSIONS, 'hol-admin13@example.test', 'EEV-HOL-13');
+        $this->authenticate($admin['user'], 'Admin');
+        DB::table('holidays')->insert([
+            'office_id' => null, 'name' => 'Old Name', 'holiday_date' => '2026-01-26',
+            'holiday_type' => 'company', 'status' => 'cancelled', 'created_by_user_id' => $admin['user']->id,
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+
+        $csv = "date,name,type\n2026-01-26,Republic Day,public\n";
+        // Preview must say ok (will reactivate), not duplicate.
+        $this->postJson('/api/v1/hr/holidays/import/preview', [
+            'file' => UploadedFile::fake()->createWithContent('holidays.csv', $csv),
+        ])->assertOk()->assertJsonPath('data.valid_count', 1)->assertJsonPath('data.duplicate_count', 0);
+
+        $this->postJson('/api/v1/hr/holidays/import', [
+            'file' => UploadedFile::fake()->createWithContent('holidays.csv', $csv),
+        ])->assertCreated()->assertJsonPath('data.imported_count', 1)->assertJsonPath('data.skipped_count', 0);
+        self::assertSame(1, DB::table('holidays')->count());
+        $row = DB::table('holidays')->first();
+        self::assertSame('active', $row->status);
+        self::assertSame('Republic Day', $row->name);
+        self::assertSame('public', $row->holiday_type);
+
+        // Cancel again, then single-create the same date: reactivates, no 409.
+        $this->postJson("/api/v1/hr/holidays/{$row->id}/cancel", ['reason' => 'Working day declared again.'])
+            ->assertOk()->assertJsonPath('data.status', 'cancelled');
+        $this->postJson('/api/v1/hr/holidays', [
+            'name' => 'Republic Day', 'holiday_date' => '2026-01-26', 'holiday_type' => 'public',
+        ])->assertCreated()->assertJsonPath('data.status', 'active');
+        self::assertSame(1, DB::table('holidays')->count());
+        self::assertSame('active', DB::table('holidays')->value('status'));
+    }
+
+    public function test_header_only_and_missing_column_files_reject_with_zero_written(): void
+    {
+        $admin = $this->makeUser('Admin', self::ADMIN_PERMISSIONS, 'hol-admin14@example.test', 'EEV-HOL-14');
+        $this->authenticate($admin['user'], 'Admin');
+
+        $this->postJson('/api/v1/hr/holidays/import', [
+            'file' => UploadedFile::fake()->createWithContent('holidays.csv', "date,name,type,office\n"),
+        ])->assertStatus(422);
+        $this->postJson('/api/v1/hr/holidays/import', [
+            'file' => UploadedFile::fake()->createWithContent('holidays.csv', "day,title\n2026-01-26,Republic Day\n"),
+        ])->assertStatus(422);
+        self::assertSame(0, DB::table('holidays')->count());
+    }
+
     private function makeUser(string $roleName, array $permissions, string $email, string $employeeNumber): array
     {
         app(PermissionRegistrar::class)->forgetCachedPermissions();

@@ -30,6 +30,10 @@
         <input id="invite-email" name="email" type="email" autocomplete="email" value="{{ e(request()->query('email', '')) }}">
         <label for="invite-token">One-time activation code from email</label>
         <input id="invite-token" name="token" type="text" autocomplete="off" spellcheck="false" required value="{{ e(request()->query('token', '')) }}">
+        <label for="invite-otp">6-digit code sent to your official email</label>
+        <input id="invite-otp" name="otp" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>
+        <button type="button" id="send-otp-btn" style="background:#fff;color:#1d4ed8;border:1px solid #1d4ed8;margin-top:10px;padding:9px">Email me the 6-digit code</button>
+        <p class="hint" id="otp-hint">First tap "Email me the 6-digit code", then enter the code from your official inbox. It expires in 10 minutes.</p>
         <label for="new-password">New password</label>
         <input id="new-password" name="password" type="password" autocomplete="new-password" minlength="12" required>
         <label for="confirm-password">Confirm password</label>
@@ -47,6 +51,47 @@
     var errorBox = document.getElementById('form-error');
     var successBox = document.getElementById('form-success');
     var button = document.getElementById('submit-btn');
+    var sendOtpButton = document.getElementById('send-otp-btn');
+    sendOtpButton.addEventListener('click', function () {
+        var token = document.getElementById('invite-token').value.trim();
+        errorBox.style.display = 'none';
+        if (!token) {
+            errorBox.textContent = 'Enter the one-time activation code from your invitation email first.';
+            errorBox.style.display = 'block';
+            return;
+        }
+        sendOtpButton.disabled = true;
+        sendOtpButton.textContent = 'Sending…';
+        fetch('/api/v1/invitations/otp/request', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+            body: JSON.stringify({ token: token }),
+        }).then(function (response) {
+            return response.json().then(function (data) {
+                return { status: response.status, data: data };
+            }).catch(function () {
+                return { status: response.status, data: {} };
+            });
+        }).then(function (result) {
+            sendOtpButton.disabled = false;
+            sendOtpButton.textContent = 'Email me the 6-digit code';
+            if (result.status === 202) {
+                document.getElementById('otp-hint').textContent = 'Code sent to your official email. Enter it above, then activate.';
+                document.getElementById('invite-otp').focus();
+                return;
+            }
+            var message = 'The code could not be sent. Check the activation code and try again.';
+            if (result.data && result.data.message) { message = result.data.message; }
+            if (result.status >= 500) { message = 'The code could not be sent right now. Try again later.'; }
+            errorBox.textContent = message;
+            errorBox.style.display = 'block';
+        }).catch(function () {
+            sendOtpButton.disabled = false;
+            sendOtpButton.textContent = 'Email me the 6-digit code';
+            errorBox.textContent = 'The code could not be sent right now. Try again later.';
+            errorBox.style.display = 'block';
+        });
+    });
     form.addEventListener('submit', function (event) {
         event.preventDefault();
         errorBox.style.display = 'none';
@@ -56,6 +101,7 @@
         var payload = {
             token: document.getElementById('invite-token').value.trim(),
             password: document.getElementById('new-password').value,
+            otp: document.getElementById('invite-otp').value.trim(),
             password_confirmation: document.getElementById('confirm-password').value,
         };
         var email = document.getElementById('invite-email').value.trim();

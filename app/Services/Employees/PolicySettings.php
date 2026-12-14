@@ -127,12 +127,12 @@ class PolicySettings
             'attendance.max_ot_per_day_minutes' => [
                 'type' => 'int', 'config' => 'attendance_policy.max_ot_per_day_minutes', 'default' => 180,
                 'min' => 0, 'max' => 1440,
-                'label' => 'Overtime: maximum auto-approved overtime minutes per day.',
+                'label' => 'Overtime: maximum overtime minutes per day (enforced at request submission and approval).',
             ],
             'attendance.max_ot_per_week_minutes' => [
                 'type' => 'int', 'config' => 'attendance_policy.max_ot_per_week_minutes', 'default' => 900,
                 'min' => 0, 'max' => 10080,
-                'label' => 'Overtime: maximum auto-approved overtime minutes per week.',
+                'label' => 'Overtime: maximum overtime minutes per week, Monday to Sunday (enforced at request submission and approval).',
             ],
             'attendance.ot_autoclose_minutes_before_next_shift' => [
                 'type' => 'int', 'config' => 'attendance_policy.ot_autoclose_minutes_before_next_shift', 'default' => 60,
@@ -145,7 +145,7 @@ class PolicySettings
             ],
             'attendance.pending_login_on_missing_shift' => [
                 'type' => 'bool', 'config' => 'attendance_policy.pending_login_on_missing_shift', 'default' => true,
-                'label' => 'Allow an in-office check-in to proceed (pending review, not countable) when no shift is assigned.',
+                'label' => 'Allow an in-office check-in to proceed (pending review, not countable) when the common shift cannot be resolved.',
             ],
             // Attendance display / reconciliation (config/attendance.php).
             'attendance.missed_logout_grace_minutes' => [

@@ -256,6 +256,97 @@ test('todaySummary aggregates active, idle, productivity, and sync counts accura
   }
 });
 
+test('todaySummary excludes server-rejected intervals from today totals', () => {
+  const directory = temporaryDirectory('eev-summary-rejected-');
+  const store = new ActivityStore(path.join(directory, 'activity.sqlite'));
+  try {
+    const lease = { lease_id: 'lease-rejected', expires_at_utc: '2026-12-07T12:00:00.000Z' };
+    for (const [sessionRef, state, start, end] of [
+      ['s-accepted', 'active', '09:00:00', '09:04:36'],
+      ['s-rejected-active', 'active', '09:04:36', '09:07:20'],
+      ['s-rejected-idle', 'idle', '09:07:20', '09:08:20'],
+    ]) {
+      store.start({
+        sessionRef, state, connectivityState: 'connected',
+        startedAt: `2026-12-07T${start}.000Z`,
+        authorization: { serverSessionId: '10', workModeIntervalId: '20', offlineLease: lease },
+      });
+      store.end(sessionRef, `2026-12-07T${end}.000Z`, 'test_end');
+    }
+    const rejectedIds = store.recent(10)
+      .filter((row) => row.session_ref.startsWith('s-rejected'))
+      .map((row) => row.sync_id);
+    assert.equal(store.markRejected(rejectedIds, 'outside session window'), 2);
+
+    const summary = store.todaySummary('2026-12-07T00:00:00.000Z');
+    assert.equal(summary.activeSeconds, 276);
+    assert.equal(summary.idleSeconds, 0);
+    assert.equal(summary.rejectedCount, 2);
+    assert.equal(summary.pendingCount, 1);
+    assert.equal(summary.productivityPercent, 100);
+  } finally {
+    store.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('todaySummary excludes rejected offline intervals from unverified totals and input ratio', () => {
+  const directory = temporaryDirectory('eev-summary-rejected-offline-');
+  const store = new ActivityStore(path.join(directory, 'activity.sqlite'));
+  try {
+    const lease = { lease_id: 'lease-rej-off', expires_at_utc: '2026-12-07T12:00:00.000Z' };
+    const add = (sessionRef, state, connectivityState, start, end) => {
+      store.start({ sessionRef, state, connectivityState, startedAt: `2026-12-07T${start}.000Z`,
+        authorization: { serverSessionId: '10', workModeIntervalId: '20', offlineLease: lease } });
+      store.end(sessionRef, `2026-12-07T${end}.000Z`, 'test_end');
+    };
+    add('s-ok-active', 'active', 'connected', '09:00:00', '09:01:00');
+    add('s-ok-offline', 'active', 'offline', '09:01:00', '09:02:00');
+    add('s-rej-offline', 'active', 'offline', '09:02:00', '09:04:00');
+    add('s-rej-unknown-idle', 'idle', 'unknown', '09:04:00', '09:05:00');
+    const rejectedIds = store.recent(10).filter((r) => r.session_ref.startsWith('s-rej')).map((r) => r.sync_id);
+    store.markRejected(rejectedIds, 'outside session window');
+    const summary = store.todaySummary('2026-12-07T00:00:00.000Z');
+    assert.equal(summary.activeSeconds, 60);
+    assert.equal(summary.idleSeconds, 0);
+    assert.equal(summary.unverifiedSeconds, 60); // only the accepted offline minute
+    assert.equal(summary.productivityPercent, 100);
+    assert.equal(summary.rejectedCount, 2);
+  } finally {
+    store.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('rejected idle reclassification reverts to server-counted active and stops retrying', () => {
+  const directory = temporaryDirectory('eev-reclassify-rejected-');
+  const store = new ActivityStore(path.join(directory, 'activity.sqlite'));
+  try {
+    const lease = { lease_id: 'lease-reclass', expires_at_utc: '2026-12-07T12:00:00.000Z' };
+    store.start({ sessionRef: 's-1', state: 'active', connectivityState: 'connected',
+      startedAt: '2026-12-07T09:00:00.000Z',
+      authorization: { serverSessionId: '10', workModeIntervalId: '20', offlineLease: lease } });
+    store.end('s-1', '2026-12-07T09:05:00.000Z', 'segment_limit');
+    const [row] = store.recent(1);
+    store.markSynced([row.sync_id]);
+    // Retroactive idle flip of the synced row, then server rejects the flip.
+    store.database.prepare("UPDATE activity_intervals SET state='idle', reclassify_pending=1 WHERE sync_id=?").run(row.sync_id);
+    assert.equal(store.markRejected([row.sync_id], 'reclassification not allowed'), 1);
+    const [after] = store.recent(1);
+    assert.equal(after.state, 'active'); // matches what the server counts
+    assert.equal(after.reclassify_pending, 0);
+    assert.equal(after.sync_rejection, null);
+    assert.equal(store.pendingBatches(50).flat().length, 0); // no infinite resend
+    const summary = store.todaySummary('2026-12-07T00:00:00.000Z');
+    assert.equal(summary.activeSeconds, 300);
+    assert.equal(summary.syncedCount, 1);
+    assert.equal(summary.rejectedCount, 0);
+  } finally {
+    store.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('todaySummary excludes offline and unknown intervals from active input metrics', () => {
   const directory = temporaryDirectory('eev-summary-connectivity-');
   const store = new ActivityStore(path.join(directory, 'activity.sqlite'));

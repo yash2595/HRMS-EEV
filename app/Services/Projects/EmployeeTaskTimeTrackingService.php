@@ -247,11 +247,25 @@ class EmployeeTaskTimeTrackingService
             ->whereNull('ended_at_utc')->with(['project', 'task'])->first();
     }
 
-    /** @return array<string, mixed> */
-    public function daily(User $actor, string $workDate): array
+    /**
+     * Whole-day task time, or — when $attendanceSessionId is given — only
+     * that session's intervals and totals. The session scope is what the
+     * clock-out pre-fill uses: the logout cap is per-session, so a second
+     * same-day session must not be pre-filled with the morning session's
+     * work (2026-12-14). A session belonging to another employee is a 404,
+     * never a leak of their intervals.
+     *
+     * @return array<string, mixed>
+     */
+    public function daily(User $actor, string $workDate, ?int $attendanceSessionId = null): array
     {
         $employeeId = $this->access->employeeId($actor);
         abort_if($employeeId === null, 403);
+        if ($attendanceSessionId !== null) {
+            $ownsSession = DB::table('attendance_sessions')
+                ->where('id', $attendanceSessionId)->where('employee_id', $employeeId)->exists();
+            abort_unless($ownsSession, 404);
+        }
         $day = DB::table('attendance_days')->where('employee_id', $employeeId)->where('work_date', $workDate)->first();
         $timezone = $day->work_timezone ?? DB::table('official_duty_requests')->where('employee_id', $employeeId)
             ->where('duty_date', $workDate)->whereIn('status', ['approved', 'revoked'])->value('work_timezone')
@@ -270,18 +284,23 @@ class EmployeeTaskTimeTrackingService
         $now = CarbonImmutable::now('UTC')->toDateTimeImmutable();
 
         $authorized = [];
-        $sessions = DB::table('attendance_sessions as sessions')
+        $sessionsQuery = DB::table('attendance_sessions as sessions')
             ->join('attendance_days as days', 'days.id', '=', 'sessions.attendance_day_id')
             ->where('sessions.employee_id', $employeeId)->where('sessions.status', 'active')
             ->where('days.status', '!=', 'void')
             ->whereNotNull('sessions.check_in_at_utc')->where('sessions.check_in_at_utc', '<', $dayEndText)
-            ->where(fn ($query) => $query->whereNull('sessions.check_out_at_utc')->orWhere('sessions.check_out_at_utc', '>', $dayStartText))
-            ->get(['sessions.id', 'sessions.check_in_at_utc', 'sessions.check_out_at_utc']);
+            ->where(fn ($query) => $query->whereNull('sessions.check_out_at_utc')->orWhere('sessions.check_out_at_utc', '>', $dayStartText));
+        if ($attendanceSessionId !== null) {
+            $sessionsQuery->where('sessions.id', $attendanceSessionId);
+        }
+        $sessions = $sessionsQuery->get(['sessions.id', 'sessions.check_in_at_utc', 'sessions.check_out_at_utc']);
         foreach ($sessions as $session) {
             $this->appendClipped($authorized, $session->check_in_at_utc, $session->check_out_at_utc ?? $now, $dayStart, $dayEnd);
         }
 
-        $dutyIntervals = DB::table('official_duty_intervals as intervals')
+        // Official-duty intervals are not tied to an attendance session, so
+        // they only count toward the whole-day view, never a session scope.
+        $dutyIntervals = $attendanceSessionId !== null ? collect() : DB::table('official_duty_intervals as intervals')
             ->join('official_duty_requests as requests', 'requests.id', '=', 'intervals.official_duty_request_id')
             ->where('intervals.employee_id', $employeeId)->whereIn('requests.status', ['approved', 'revoked'])
             ->where('intervals.starts_at_utc', '<', $dayEndText)->where('intervals.ends_at_utc', '>', $dayStartText)
@@ -303,9 +322,13 @@ class EmployeeTaskTimeTrackingService
             }
         }
 
-        $rows = EmployeeTaskTimeInterval::query()->where('employee_id', $employeeId)
+        $rowsQuery = EmployeeTaskTimeInterval::query()->where('employee_id', $employeeId)
             ->where('started_at_utc', '<', $dayEndText)
-            ->where(fn ($query) => $query->whereNull('ended_at_utc')->orWhere('ended_at_utc', '>', $dayStartText))
+            ->where(fn ($query) => $query->whereNull('ended_at_utc')->orWhere('ended_at_utc', '>', $dayStartText));
+        if ($attendanceSessionId !== null) {
+            $rowsQuery->where('attendance_session_id', $attendanceSessionId);
+        }
+        $rows = $rowsQuery
             ->with(['project:id,project_code,name', 'task:id,project_id,task_code,title'])
             ->orderBy('started_at_utc')->get();
         $taskRanges = [];
@@ -321,11 +344,13 @@ class EmployeeTaskTimeTrackingService
         return [
             'work_date' => $workDate,
             'work_timezone' => $timezone,
+            'attendance_session_id' => $attendanceSessionId,
             'eligible_work_seconds' => $durations['eligible_seconds'],
             'recorded_task_seconds' => $durations['allocated_seconds'],
             'unallocated_work_seconds' => $durations['unallocated_seconds'],
             'intervals' => $rows->map(fn (EmployeeTaskTimeInterval $row): array => [
                 'id' => (int) $row->id,
+                'attendance_session_id' => $row->attendance_session_id === null ? null : (int) $row->attendance_session_id,
                 'project_id' => (int) $row->project_id,
                 'project_code' => $row->project?->project_code,
                 'project_name' => $row->project?->name,

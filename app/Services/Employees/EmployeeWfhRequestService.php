@@ -303,32 +303,32 @@ class EmployeeWfhRequestService
         CarbonImmutable $endsAt,
     ): string {
         $periodType = $period->type;
-        $assignments = EmployeeShiftAssignment::query()
-            ->where('employee_id', $employee->id)
-            ->whereIn('status', ['active', 'scheduled'])
-            ->with(['schedule.days.shift'])
-            ->get();
-        // Common/default shift: an employee with no explicit assignment is
-        // on the published is_default schedule (clock-in/login resolve it),
-        // so a WFH request must validate against it too instead of 422ing
-        // (2026-12-14 role-flow check). It is tried last and skipped when
-        // an explicit assignment covers the requested period — explicit
-        // assignments always win, matching WorkScheduleResolver.
-        $candidates = $assignments->map(fn ($assignment): array => [
-            'schedule' => $assignment->schedule,
-            'effective_from' => $assignment->effective_from?->toDateString(),
-            'effective_to' => $assignment->effective_to?->toDateString(),
-            'is_common' => false,
-        ])->all();
+        // Common-shift rule (2026-12-14): everyone is on the one common
+        // shift (= office hours, synced onto the published is_default
+        // schedule), so WFH requests validate against it. Legacy individual
+        // assignments are only a fallback for installs where no common
+        // schedule was ever configured.
         $commonSchedule = app(WorkScheduleResolver::class)->commonSchedule();
         if ($commonSchedule !== null) {
             $commonSchedule->loadMissing(['days.shift']);
-            $candidates[] = [
+            $candidates = [[
                 'schedule' => $commonSchedule,
                 'effective_from' => null,
                 'effective_to' => null,
                 'is_common' => true,
-            ];
+            ]];
+        } else {
+            $candidates = EmployeeShiftAssignment::query()
+                ->where('employee_id', $employee->id)
+                ->whereIn('status', ['active', 'scheduled'])
+                ->with(['schedule.days.shift'])
+                ->get()
+                ->map(fn ($assignment): array => [
+                    'schedule' => $assignment->schedule,
+                    'effective_from' => $assignment->effective_from?->toDateString(),
+                    'effective_to' => $assignment->effective_to?->toDateString(),
+                    'is_common' => false,
+                ])->all();
         }
         $explicitCoversPeriod = false;
         foreach ($candidates as $candidate) {
@@ -424,7 +424,7 @@ class EmployeeWfhRequestService
             }
         }
 
-        throw ValidationException::withMessages(['period' => 'The requested period must fit an active published employee work schedule and its IANA timezone.']);
+        throw ValidationException::withMessages(['period' => 'The requested period must fit the common shift (office hours) and its timezone.']);
     }
 
     private function findWorkDate(string $from, string $to, Collection $days, bool $forward): ?string

@@ -286,35 +286,17 @@ class AttendanceLocationVerifier
     }
 
     /**
-     * True when the server time is outside the employee's shift — the
+     * True when the server time is outside the common shift — the
      * condition under which NO location is required for any work mode.
      *
      * This mirrors the login gate (LoginLocationDecisionService) exactly,
      * because the two gates must never disagree: if login does not need a
-     * location, clock-in must not either.
-     *
-     * 1. An Admin holiday (global, or the employee's effective office)
-     *    means no shift today — whatever window is configured. (Checked
-     *    first: the policy context resolver's own holiday query misses
-     *    global holidays stored with scope_office_id 0.)
-     * 2. When the Admin office-hours window (system_settings `office.hours`)
-     *    is stored, it is the authority — weekends are outside by
-     *    definition. This is the rehearsal server's state.
-     * 3. When NO Admin window is stored — this is the LIVE portal's state;
-     *    `office.hours` was never configured there, so the previous code's
-     *    fail-closed `false` blocked every after-hours office clock-in —
-     *    fall back to the employee's shift schedule, the same context the
-     *    policy engine evaluates: weekends are outside; POST_SHIFT,
-     *    PRE_SHIFT (before the shift start, less arrival grace — the same
-     *    window the login gate uses), non-working days, and working days
-     *    with no shift bounds (the policy engine allows those as
-     *    NO_SHIFT_ASSIGNED, pending review) are exempt. Only IN_SHIFT
-     *    needs a location. Yash's rule is symmetric: outside the Admin
-     *    shift there is NO location at all — a Monday 01:24 IST clock-in
-     *    (pre-shift, fresh install with no office.hours row) must not be
-     *    location-blocked while the same moment's login is exempt
-     *    (2026-12-14 role-flow check). When the shift context cannot be
-     *    resolved at all, fail closed.
+     * location, clock-in must not either. The common shift equals the
+     * effective office hours (Admin setting, or 09:00-18:00 Asia/Kolkata
+     * by default); weekends, Admin holidays and weekly-off days are
+     * outside it all day. Outside the common shift there is NO location
+     * at all — a Monday 01:24 IST clock-in must not be location-blocked
+     * while the same moment's login is exempt.
      */
     /**
      * Public entry for callers that must apply the same after-hours rule
@@ -331,51 +313,27 @@ class AttendanceLocationVerifier
 
     private function isOutsideShift(Employee $employee, CarbonImmutable $nowUtc): bool
     {
-        $officeHours = app(OfficeHoursSetting::class)->get();
-        $timezone = $officeHours['timezone'] ?? (string) config('app.business_timezone', 'Asia/Kolkata');
+        // Common shift = effective office hours (Admin setting, or the
+        // 09:00-18:00 Asia/Kolkata default), exactly as the login gate
+        // evaluates it, so login and clock-in never disagree. Admin
+        // holidays and weekly-off days are outside the shift all day.
+        $officeHours = app(OfficeHoursSetting::class)->effective();
 
-        if ($this->isAdminHoliday($nowUtc, $timezone, $employee)) {
+        if ($this->isAdminHoliday($nowUtc, $officeHours['timezone'], $employee)) {
             return true;
         }
-
-        if ($officeHours !== null) {
-            return ! app(OfficeHoursSetting::class)->isInsideOfficeHours($nowUtc, $officeHours);
-        }
-
-        if ($nowUtc->setTimezone($timezone)->isWeekend()) {
+        if (! app(OfficeHoursSetting::class)->isInsideOfficeHours($nowUtc, $officeHours)) {
             return true;
         }
 
         try {
-            $input = app(AttendancePolicyContextResolver::class)->forLogin($employee, $nowUtc, 'OUTSIDE');
+            $workDate = $nowUtc->setTimezone($officeHours['timezone'])->toDateString();
+            $resolved = app(\App\Services\Shifts\WorkScheduleResolver::class)->resolve($employee, $workDate);
+
+            return ($resolved['is_weekly_off'] ?? false) === true;
         } catch (\Throwable) {
             return false;
         }
-
-        if (($input['working_day_info']['is_working_day'] ?? true) === false) {
-            return true;
-        }
-
-        $start = $input['shift_instance']['start_at_utc'] ?? null;
-        $end = $input['shift_instance']['end_at_utc'] ?? null;
-        if ($start === null && $end === null) {
-            return true;
-        }
-        if (is_string($end) && $nowUtc->greaterThanOrEqualTo(CarbonImmutable::parse($end)->utc())) {
-            return true;
-        }
-        // Pre-shift: before today's shift start (less arrival grace, the
-        // login gate's window) is outside the shift — overtime from
-        // anywhere, no location. An overnight shift that started
-        // yesterday is resolved as today's context by forInstant(), so
-        // its in-shift early-morning hours are not misread as pre-shift.
-        if (is_string($start)) {
-            $graceMinutes = (int) ($input['shift_instance']['arrival_grace_minutes'] ?? 0);
-
-            return $nowUtc->lessThan(CarbonImmutable::parse($start)->utc()->subMinutes($graceMinutes));
-        }
-
-        return false;
     }
 
     private function isAdminHoliday(CarbonImmutable $nowUtc, string $timezone, Employee $employee): bool

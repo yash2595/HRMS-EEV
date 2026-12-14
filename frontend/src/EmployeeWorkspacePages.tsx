@@ -16,7 +16,13 @@ import {
   isHiddenTechnicalKey,
   notificationSelectOption,
 } from './format';
-import { ClockOutWorkSummaryForm, type LogoutWorkSummaryEntry } from './ClockOutWorkSummary';
+import {
+  ClockOutWorkSummaryForm,
+  composeOvertimeReport,
+  isOvertimeSessionFor,
+  type LogoutWorkSummaryEntry,
+  type OfficeHoursInfo,
+} from './ClockOutWorkSummary';
 import { EmployeePolicyLibrary } from './PolicyLibrary';
 import { MySessionsPanel } from './RoleWorkspacePages';
 
@@ -940,12 +946,22 @@ function AttendanceControls({ employeeId, assignedOfficeId, assignedOfficeName, 
   // Mandatory logout work summary: ending a session first opens the
   // task-wise summary form; the server rejects clock-out without it.
   const [summaryOpen, setSummaryOpen] = useState(false); const [summaryError, setSummaryError] = useState<string | null>(null);
+  const [summaryFieldErrors, setSummaryFieldErrors] = useState<Record<string, string[]> | null>(null);
+  const [noticeError, setNoticeError] = useState(false);
   const queryClient = useQueryClient();
   const history = useQuery({ queryKey: ['employee-attendance-option-days'], queryFn: () => api<PageData>(attendanceHistoryEndpoint()) });
+  const officeHoursQuery = useQuery({
+    queryKey: ['office-hours'],
+    queryFn: () => api<{ data?: OfficeHoursInfo }>('/api/v1/office-hours'),
+    staleTime: 60_000,
+    refetchInterval: 60_000,
+    retry: false,
+  });
   const days = attendanceDaysFromResponse(history.data?.data);
   const activeSessions = days.flatMap((day) => day.sessions.filter((session) => session.check_in_at_utc !== null && session.check_out_at_utc === null)
-    .map((session) => ({ ...session, work_date: day.work_date })));
+    .map((session) => ({ ...session, work_date: day.work_date, day_id: day.id })));
   const selectedSession = activeSessions.find((session) => String(session.id) === sessionId);
+  const isOvertimeSession = isOvertimeSessionFor(selectedSession?.check_in_at_utc, officeHoursQuery.data?.data);
   const activeBreaks = selectedSession?.breaks.filter((item) => item.ended_at_utc === null) ?? [];
   useEffect(() => {
     if (!sessionId && activeSessions.length === 1) setSessionId(String(activeSessions[0].id));
@@ -960,8 +976,8 @@ function AttendanceControls({ employeeId, assignedOfficeId, assignedOfficeName, 
       throw new Error(formatLocationCaptureError(error), { cause: error });
     }
   }
-  async function act(action: 'start'|'end'|'break'|'end-break', workSummary?: LogoutWorkSummaryEntry[]) {
-    setBusy(true); setNotice('');
+  async function act(action: 'start'|'end'|'break'|'end-break', workSummary?: LogoutWorkSummaryEntry[], overtimeNote = '') {
+    setBusy(true); setNotice(''); setNoticeError(false);
     try {
       let outcomeNote = '';
       if (action === 'start') {
@@ -1009,7 +1025,34 @@ function AttendanceControls({ employeeId, assignedOfficeId, assignedOfficeName, 
           result = await postEnd(await location());
         }
         outcomeNote = result.data?.work_summary_outcome?.note ? ` ${result.data.work_summary_outcome.note}` : '';
-        setSummaryOpen(false); setSummaryError(null);
+        setSummaryOpen(false); setSummaryError(null); setSummaryFieldErrors(null);
+        // After-hours overtime logout (dashboard parity): the session just
+        // closed, so the collected work description becomes the overtime
+        // request sent to the Team Lead (fallback: direct manager).
+        // Local pending report: only sent after a successful end, and
+        // discarded (cleared) if the end is rejected — see catch below.
+        const pendingOvertimeReport = isOvertimeSession && selectedSession
+          ? {
+            dayId: selectedSession.day_id,
+            sessionId: selectedSession.id,
+            workSummary: composeOvertimeReport(workSummary ?? [], overtimeNote),
+          }
+          : null;
+        if (pendingOvertimeReport) {
+          try {
+            await api('/api/v1/overtime/requests/logout-report', {
+              method: 'POST',
+              body: JSON.stringify({
+                attendance_day_id: pendingOvertimeReport.dayId,
+                attendance_session_ids: [pendingOvertimeReport.sessionId],
+                work_summary: pendingOvertimeReport.workSummary,
+              }),
+            });
+            outcomeNote = `${outcomeNote} Your overtime report was sent to your Team Lead for approval — it counts as overtime once approved.`;
+          } catch (reportError) {
+            outcomeNote = `${outcomeNote} The overtime report could not be sent (${reportError instanceof ApiError ? reportError.message : 'unknown error'}). Submit it from the Overtime page.`;
+          }
+        }
       } else if (action === 'break') {
         const result = await api<{ data?: { id?: number } }>(`/api/v1/attendance/work-sessions/${Number(sessionId)}/breaks`, { method: 'POST', body: JSON.stringify({ break_type: 'unscheduled' }) });
         if (result.data?.id) setBreakId(String(result.data.id));
@@ -1020,9 +1063,13 @@ function AttendanceControls({ employeeId, assignedOfficeId, assignedOfficeName, 
     } catch (error) {
       const message = error instanceof ApiError ? error.message : error instanceof Error ? error.message : 'Attendance action failed.';
       // A rejected clock-out keeps the summary form open with the server's
-      // message inside it; the session is still open on the server.
-      if (action === 'end') setSummaryError(message);
-      setNotice(message);
+      // message inside it (row errors mapped onto entries); the session is
+      // still open on the server and no overtime report may linger.
+      if (action === 'end') {
+        setSummaryError(message);
+        setSummaryFieldErrors(error instanceof ApiError ? error.errors ?? null : null);
+      }
+      setNotice(message); setNoticeError(true);
     }
     finally { setBusy(false); }
   }
@@ -1051,22 +1098,30 @@ function AttendanceControls({ employeeId, assignedOfficeId, assignedOfficeName, 
         <div className="att-controls-row">
           <label>Active session<select value={sessionId} onChange={(e) => { setSessionId(e.target.value); setBreakId(''); }} disabled={history.isPending || history.isError}><option value="">Choose an active session</option>{activeSessions.map((session) => <option key={session.id} value={session.id}>{formatDateOnly(session.work_date)} · {session.check_in_at_utc ? new Date(session.check_in_at_utc).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }) : `Session ${session.id}`}</option>)}</select></label>
           <div className="employee-actions">
-            <button type="button" className="secondary-button" disabled={busy || !selectedSession} onClick={() => { setSummaryError(null); setSummaryOpen(true); }}>End session</button>
+            <button type="button" className="secondary-button" disabled={busy || !selectedSession} onClick={() => { setSummaryError(null); setSummaryFieldErrors(null); setSummaryOpen(true); }}>End session</button>
             <button type="button" className="secondary-button" disabled={busy || !selectedSession || activeBreaks.length > 0} onClick={() => void act('break')}>Start break</button>
           </div>
         </div>
         {summaryOpen && selectedSession && (
           <div className="att-controls-subcard">
-            <h3>End session — fill today&apos;s work summary</h3>
             <ClockOutWorkSummaryForm
+              key={selectedSession.id}
+              title={isOvertimeSession ? 'Overtime logout — work summary' : 'End session — work summary'}
               workDate={selectedSession.work_date}
+              sessionId={selectedSession.id}
               sessionStartedAtUtc={selectedSession.check_in_at_utc}
               employeeId={employeeId}
-              submitLabel="End session"
+              overtime={isOvertimeSession}
+              submitLabel={isOvertimeSession ? 'End session & send overtime report' : 'End session'}
               submitting={busy}
               serverError={summaryError}
-              onSubmit={(entries) => void act('end', entries)}
-              onCancel={() => { setSummaryOpen(false); setSummaryError(null); }}
+              serverFieldErrors={summaryFieldErrors}
+              onClearServerError={() => setSummaryError(null)}
+              onSubmit={(entries, overtimeNote) => {
+                setSummaryError(null); setSummaryFieldErrors(null);
+                void act('end', entries, overtimeNote);
+              }}
+              onCancel={() => { setSummaryOpen(false); setSummaryError(null); setSummaryFieldErrors(null); }}
             />
           </div>
         )}
@@ -1086,7 +1141,7 @@ function AttendanceControls({ employeeId, assignedOfficeId, assignedOfficeName, 
         </div>
       </div>
     )}
-    {notice && <p role="status" className="status">{notice}</p>}
+    {notice && <p role={noticeError ? 'alert' : 'status'} className={noticeError ? 'status error' : 'status'}>{notice}</p>}
   </section>;
 }
 

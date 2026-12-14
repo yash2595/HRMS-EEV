@@ -266,9 +266,9 @@ function describeAuthFailure(error: unknown): string {
   if (!(error instanceof ApiError)) return 'Connection failed. Check the server and try again.';
   if (error.code === 'location_required') return 'Location is required for this sign-in. Allow precise location and retry. Approved WFH eligibility is checked by the server.';
   if (error.code === 'location_low_accuracy') return 'Location accuracy is too low. Retry location with Windows Location services and Wi-Fi enabled.';
-  if (error.code === 'location_outside_boundary') return 'You appear to be outside the assigned office area. Move inside it and retry.';
-  if (error.code === 'shift_not_configured') return 'Your assigned office or work schedule is not configured. Contact HR before signing in.';
-  if (error.code === 'location_invalid') return 'The server could not verify this location. Enable precise location, try within your assigned office, or contact an administrator. WFH eligibility is checked only by the server.';
+  if (error.code === 'location_outside_boundary') return 'You appear to be outside the office area. Move inside it and retry.';
+  if (error.code === 'shift_not_configured') return 'Your office is not configured. Contact HR before signing in.';
+  if (error.code === 'location_invalid') return 'The server could not verify this location. Enable precise location, try within your office, or contact an administrator. WFH eligibility is checked only by the server.';
   if (error.code === 'mfa_challenge_expired' || error.code === 'mfa_challenge_invalid') return 'This MFA challenge expired. Sign in again to receive a new challenge.';
   if (error.status === 419) return 'The secure session expired. Reload the page and try again.';
   if (error.status >= 500) return 'Authentication is temporarily unavailable. Try again later.';

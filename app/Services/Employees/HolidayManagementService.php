@@ -44,8 +44,23 @@ class HolidayManagementService
                 $existing = DB::table('holidays')->where('holiday_date', $data['holiday_date'])
                     ->where(fn ($query) => $officeId === null ? $query->whereNull('office_id') : $query->where('office_id', $officeId))
                     ->lockForUpdate()->first();
-                if ($existing !== null) {
+                if ($existing !== null && $existing->status === 'active') {
                     throw new ConflictHttpException('A holiday already exists for this date and office. Edit or cancel the existing record.');
+                }
+                if ($existing !== null) {
+                    // Cancelled record for this date+scope (the unique index
+                    // spans cancelled rows, and a cancelled holiday cannot
+                    // be edited or re-cancelled): reactivate it in place
+                    // instead of dead-ending the Admin with a 409.
+                    DB::table('holidays')->where('id', $existing->id)->update([
+                        'name' => trim($data['name']), 'holiday_type' => $data['holiday_type'],
+                        'status' => 'active', 'created_by_user_id' => $actor->id,
+                        'updated_at' => now('UTC'),
+                    ]);
+                    $after = $this->holiday((int) $existing->id);
+                    $this->audit->record($actor, 'hr.holiday.created', 'holiday', (int) $existing->id, (array) $existing, $after);
+
+                    return $after;
                 }
                 $id = DB::table('holidays')->insertGetId([
                     'office_id' => $officeId, 'name' => trim($data['name']), 'holiday_date' => $data['holiday_date'],

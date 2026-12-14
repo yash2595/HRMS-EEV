@@ -177,9 +177,12 @@ class LeaveApplicationService
                 ->where('decision', 'pending')->exists()) {
                 throw new ConflictHttpException('A cancellation request is already awaiting review.');
             }
+            // $context was undefined here: cancelling APPROVED leave always
+            // errored before the cancellation approval could be created.
+            $context = $this->contextFromApplication($employee, $application);
             $reviewerId = $this->reviewer($employeeId, $context['starts_on'], $context['ends_on']);
             $approvalId = $this->createApproval($actor, $applicationId, 'leave_cancellation', $reviewerId,
-                (string) $application->requested_days, [], trim($reason), $this->contextFromApplication($employee, $application));
+                (string) $application->requested_days, [], trim($reason), $context);
             $this->audit->record($actor, 'leave.cancellation.requested', 'leave_application', $applicationId, null, [
                 'approval_record_id' => $approvalId, 'reason' => $reason,
             ]);

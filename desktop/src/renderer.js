@@ -88,12 +88,16 @@ function render(status) {
   idleEl.textContent = idleTelemetry.label;
   idleEl.style.color = idleTelemetry.color;
   const portalState = !status.paired ? 'not paired'
-    : status.networkState === 'offline' ? 'reconnecting'
-      : !status.sessionBound ? 'waiting for portal'
-        : status.serverWorkState === 'system_work' ? 'System Work'
-          : status.serverWorkState === 'break' ? 'on break'
-            : 'waiting for clock-in';
+    : status.collectionPaused ? 'paused by you'
+      : status.networkState === 'offline' ? 'reconnecting'
+        : !status.sessionBound ? 'waiting for portal'
+          : status.serverWorkState === 'system_work' ? (status.tracking ? 'System Work · tracking' : 'System Work · waiting for permission')
+            : status.serverWorkState === 'non_system_work' ? 'Non-System Work · tracking off'
+              : status.serverWorkState === 'break' ? 'on break · tracking paused'
+                : 'not clocked in';
   document.querySelector('#server-work-state').textContent = `Portal: ${portalState}`;
+  const versionEl = document.querySelector('#app-version');
+  if (versionEl) versionEl.textContent = status.appVersion ? `EEV Companion v${status.appVersion}` : '';
 
   const stats = status.stats ?? {};
   document.querySelector('#stat-active').textContent = formatDuration(stats.activeSeconds ?? 0);
@@ -109,7 +113,7 @@ function render(status) {
     ? 'Observed input time ÷ active + idle time'
     : 'Available after portal sign-in and System Work';
   document.querySelector('#stat-productivity-bar').style.width = prod === null || prod === undefined ? '0%' : `${prod}%`;
-  document.querySelector('#stat-sync').textContent = `${stats.syncedCount ?? 0} synced · ${stats.pendingCount ?? 0} pending`;
+  document.querySelector('#stat-sync').textContent = `${stats.syncedCount ?? 0} synced · ${stats.pendingCount ?? 0} pending · ${stats.rejectedCount ?? 0} rejected`;
   document.querySelector('#stat-sync-sub').textContent = presentation.syncHint;
 
   const update = status.update ?? { status: 'unavailable' };

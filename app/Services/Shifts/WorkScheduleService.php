@@ -293,8 +293,13 @@ class WorkScheduleService
                 }
                 $data['is_default'] = (bool) $data['is_default'];
                 // The common shift applies to everyone, so only a global
-                // schedule manager may move or clear it.
+                // schedule manager may move it. It can never be cleared:
+                // every employee always has the common shift (= office
+                // hours); move it by marking another schedule instead.
                 $this->assertGlobalSchedulePermission($currentActor);
+                if ($data['is_default'] === false && $schedule->is_default) {
+                    throw ValidationException::withMessages(['is_default' => 'The common shift cannot be cleared. It equals the office hours for every employee; change office hours in Settings instead.']);
+                }
             }
             $onlyCommonShiftChange = array_keys($data) === ['is_default'];
             if ($schedule->status !== 'draft' && ! $onlyCommonShiftChange) {

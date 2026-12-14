@@ -342,8 +342,14 @@ class ActivityStore {
       end: Date.parse(row.ended_at_utc || row.last_sampled_at_utc),
       endReason: row.end_reason,
     });
-    const connectedActive = rows.filter((row) => row.state === 'active' && row.connectivity_state === 'connected');
-    const connectedIdle = rows.filter((row) => row.state === 'idle' && row.connectivity_state === 'connected');
+    // Server-rejected intervals never reach the portal and are never
+    // re-sent, so they must not inflate the companion's today totals
+    // (2026-12-14: companion showed 7m 20s vs portal 4m 36s because four
+    // rejected intervals were still counted). They stay visible through
+    // rejectedCount and the recent list, retained locally for review.
+    const countedRows = rows.filter((row) => !row.sync_rejection);
+    const connectedActive = countedRows.filter((row) => row.state === 'active' && row.connectivity_state === 'connected');
+    const connectedIdle = countedRows.filter((row) => row.state === 'idle' && row.connectivity_state === 'connected');
     const idleRuns = [];
     for (const sessionRef of new Set(connectedIdle.map((row) => row.session_ref))) {
       const sessionRows = rows
@@ -351,7 +357,7 @@ class ActivityStore {
         .sort((left, right) => Date.parse(left.started_at_utc) - Date.parse(right.started_at_utc));
       let currentRun = null;
       for (const row of sessionRows) {
-        if (row.state !== 'idle' || row.connectivity_state !== 'connected') {
+        if (row.sync_rejection || row.state !== 'idle' || row.connectivity_state !== 'connected') {
           currentRun = null;
           continue;
         }
@@ -437,7 +443,9 @@ class ActivityStore {
       const intervalEndMs = Date.parse(row.ended_at_utc || row.last_sampled_at_utc);
       if (!Number.isFinite(intervalStartMs) || !Number.isFinite(intervalEndMs)) continue;
       const durationMs = Math.max(0, Math.min(intervalEndMs, dayEndMs) - Math.max(intervalStartMs, dayStartMs));
-      if (row.connectivity_state !== 'connected') unverifiedMilliseconds += durationMs;
+      if (row.sync_rejection) {
+        // Counted only in rejectedCount below, never in today totals.
+      } else if (row.connectivity_state !== 'connected') unverifiedMilliseconds += durationMs;
       else if (row.state === 'active') {
         const retroactiveIdleMs = mergedRetroactiveIdleRanges
           .filter((range) => range.sessionRef === row.session_ref)
@@ -447,9 +455,12 @@ class ActivityStore {
       }
       const endedAtMs = Date.parse(row.ended_at_utc || '');
       if (row.ended_at_utc && endedAtMs >= dayStartMs && endedAtMs <= dayEndMs) {
-        if (row.sync_state === 'synced') syncedCount += 1;
-        else if (row.sync_rejection) rejectedCount += 1;
-        else if (durationMs >= 1000) pendingCount += 1;
+        // Sub-second rows are dropped locally and never sent (pendingBatches
+        // marks them synced so they are not retried) — they must not inflate
+        // the synced count the employee compares against the portal.
+        if (row.sync_state === 'synced' && Number(row.duration_seconds) >= 1) syncedCount += 1;
+        else if (row.sync_rejection && Number(row.duration_seconds) >= 1) rejectedCount += 1;
+        else if (!row.sync_rejection && row.sync_state !== 'synced' && durationMs >= 1000) pendingCount += 1;
       }
     }
     for (const idleRun of idleRuns) {
@@ -538,10 +549,21 @@ class ActivityStore {
       UPDATE activity_intervals SET sync_rejection = ?
       WHERE sync_id = ? AND sync_state = 'pending' AND sync_rejection IS NULL
     `);
+    // A rejected retroactive-idle reclassification of an already-synced row:
+    // the server keeps the original ACTIVE interval, so revert the local
+    // flip and clear the retry flag. Otherwise the row re-sends on every
+    // flush forever and companion idle/active totals diverge from portal.
+    const revertReclassify = this.database.prepare(`
+      UPDATE activity_intervals SET state = 'active', reclassify_pending = 0
+      WHERE sync_id = ? AND sync_state = 'synced' AND reclassify_pending = 1
+    `);
     this.database.exec('BEGIN IMMEDIATE');
     try {
       let changed = 0;
-      for (const syncId of new Set(syncIds)) changed += statement.run(safeReason, syncId).changes;
+      for (const syncId of new Set(syncIds)) {
+        changed += statement.run(safeReason, syncId).changes;
+        changed += revertReclassify.run(syncId).changes;
+      }
       this.database.exec('COMMIT');
       return changed;
     } catch (error) {

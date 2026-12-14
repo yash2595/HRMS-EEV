@@ -371,6 +371,7 @@ class DesktopDeviceService
                     'last_heartbeat_at_utc' => $now->format('Y-m-d H:i:s.u'),
                     'last_activity_state' => 'unknown',
                     'last_work_state' => 'unknown',
+                    ...$this->appVersionFill($data),
                 ])->save();
 
                 return [
@@ -384,7 +385,11 @@ class DesktopDeviceService
                     'activity_state' => 'unknown',
                     'idle_threshold_seconds' => app(IdleControlSetting::class)->effectiveThresholdSeconds(),
                     'authorized_for_collection' => false,
+                    ...$this->authorizationPresentation('NO_PORTAL_SESSION'),
                     'attendance_session_id' => null,
+                    'session_work_mode' => null,
+                    'activity_mode' => null,
+                    'non_system_category' => null,
                     'location_sample_required' => false,
                     'location_sharing_enabled' => false,
                     'location_status' => 'not_required',
@@ -459,6 +464,7 @@ class DesktopDeviceService
                 'last_heartbeat_at_utc' => $now->format('Y-m-d H:i:s.u'),
                 'last_activity_state' => $activityState,
                 'last_work_state' => $context['work_state'],
+                ...$this->appVersionFill($data),
             ]);
 
             $lease = null;
@@ -481,7 +487,15 @@ class DesktopDeviceService
                         ->orderBy('ends_at_utc')
                         ->lockForUpdate()
                         ->first(['id', 'ends_at_utc']);
-                    if ($approval === null) {
+                    if ($approval === null && ! $this->remoteLeaseExemptFromWfh($employee, $context['session'], $now)) {
+                        // Inside office hours a Remote/WFH session needs an
+                        // approved WFH period covering now. Outside the
+                        // shift (after hours / Sunday / Admin holiday) no
+                        // WFH approval may be demanded either — the same
+                        // rule login/clock-in/location already apply —
+                        // otherwise after-hours overtime clocked in as
+                        // Remote from home never got a collection lease
+                        // and tracked nothing (2026-12-14).
                         $this->clearLease($locked);
                         $locked->forceFill([
                             'last_activity_state' => 'unknown',
@@ -500,14 +514,20 @@ class DesktopDeviceService
                             'activity_state' => 'unknown',
                             'idle_threshold_seconds' => app(IdleControlSetting::class)->effectiveThresholdSeconds(),
                             'authorized_for_collection' => false,
-                            'attendance_session_id' => null,
+                            ...$this->authorizationPresentation('WFH_APPROVAL_MISSING'),
+                            'attendance_session_id' => $context['session']->getKey(),
+                            'session_work_mode' => $context['session']->work_mode,
+                            'activity_mode' => 'SYSTEM_WORK',
+                            'non_system_category' => null,
                             'location_sample_required' => $locationSampleRequired,
                             'location_sharing_enabled' => $locationSharingEnabled,
                             'location_status' => $locationStatus,
                             'offline_authorization' => null,
                         ];
                     }
-                    $until = CarbonImmutable::instance($approval->ends_at_utc)->utc()->min($until);
+                    if ($approval !== null) {
+                        $until = CarbonImmutable::instance($approval->ends_at_utc)->utc()->min($until);
+                    }
                 }
 
                 if ($until->greaterThan($now)) {
@@ -538,6 +558,16 @@ class DesktopDeviceService
 
             $locked->save();
 
+            $reasonCode = $lease !== null
+                ? 'AUTHORIZED'
+                : ($context['work_state'] !== 'system_work'
+                    ? (string) ($context['reason_code'] ?? 'SESSION_NOT_OPEN')
+                    : (! $clockValid
+                        ? 'CLIENT_CLOCK_SKEW'
+                        : ($locationSampleRequired
+                            ? ($locationStatus === 'outside_geofence' ? 'LOCATION_OUTSIDE_GEOFENCE' : 'LOCATION_VERIFICATION_REQUIRED')
+                            : 'SESSION_NOT_OPEN')));
+
             return [
                 ...$businessDayBounds,
                 'device_id' => (int) $locked->getKey(),
@@ -549,7 +579,11 @@ class DesktopDeviceService
                 'activity_state' => $activityState,
                 'idle_threshold_seconds' => app(IdleControlSetting::class)->effectiveThresholdSeconds(),
                 'authorized_for_collection' => $lease !== null,
+                ...$this->authorizationPresentation($reasonCode),
                 'attendance_session_id' => $context['session']?->getKey(),
+                'session_work_mode' => $context['session']?->work_mode,
+                'activity_mode' => $context['mode']?->mode,
+                'non_system_category' => $context['mode']?->non_system_category,
                 'location_sample_required' => $locationSampleRequired,
                 'location_sharing_enabled' => $locationSharingEnabled,
                 'location_status' => $locationStatus,
@@ -558,7 +592,7 @@ class DesktopDeviceService
         }, 3);
     }
 
-    /** @return array{session: ?AttendanceSession, day: ?AttendanceDay, mode: ?AttendanceWorkModeInterval, work_state: string} */
+    /** @return array{session: ?AttendanceSession, day: ?AttendanceDay, mode: ?AttendanceWorkModeInterval, work_state: string, reason_code: string} */
     private function currentWorkContext(Employee $employee, CarbonImmutable $now): array
     {
         $sessions = AttendanceSession::query()
@@ -571,7 +605,14 @@ class DesktopDeviceService
             ->get();
 
         if ($sessions->count() !== 1) {
-            return ['session' => null, 'day' => null, 'mode' => null, 'work_state' => 'unknown'];
+            // Zero open sessions is the common, by-design pause (portal
+            // linked but not clocked in — Yash 2026-12-14: session 16
+            // clocked out 12:13 IST, no new clock-in, companion showed a
+            // generic "server has not authorized" with no next step).
+            // More than one is a data problem HR must resolve. The two
+            // must never share one opaque 'unknown'.
+            return ['session' => null, 'day' => null, 'mode' => null, 'work_state' => 'unknown',
+                'reason_code' => $sessions->count() === 0 ? 'NO_ACTIVE_SESSION' : 'MULTIPLE_ACTIVE_SESSIONS'];
         }
 
         $identity = $sessions->first();
@@ -579,11 +620,11 @@ class DesktopDeviceService
         $session = AttendanceSession::query()->whereKey($identity->getKey())->lockForUpdate()->first();
         if ($day === null || $session === null || ! in_array($day->status, ['open', 'review_required'], true) || $session->status !== 'active'
             || $session->check_in_at_utc === null || $session->check_out_at_utc !== null) {
-            return ['session' => null, 'day' => null, 'mode' => null, 'work_state' => 'unknown'];
+            return ['session' => null, 'day' => null, 'mode' => null, 'work_state' => 'unknown', 'reason_code' => 'SESSION_NOT_OPEN'];
         }
 
         if (AttendanceBreakSession::query()->where('attendance_session_id', $session->getKey())->where('status', 'active')->exists()) {
-            return ['session' => $session, 'day' => $day, 'mode' => null, 'work_state' => 'break'];
+            return ['session' => $session, 'day' => $day, 'mode' => null, 'work_state' => 'break', 'reason_code' => 'ON_BREAK'];
         }
 
         $mode = AttendanceWorkModeInterval::query()
@@ -592,16 +633,79 @@ class DesktopDeviceService
             ->lockForUpdate()
             ->first();
         if ($mode === null) {
-            return ['session' => $session, 'day' => $day, 'mode' => null, 'work_state' => 'unknown'];
+            return ['session' => $session, 'day' => $day, 'mode' => null, 'work_state' => 'unknown', 'reason_code' => 'WORK_MODE_NOT_SET'];
         }
         if ($mode->mode !== 'SYSTEM_WORK') {
-            return ['session' => $session, 'day' => $day, 'mode' => $mode, 'work_state' => 'non_system_work'];
+            return ['session' => $session, 'day' => $day, 'mode' => $mode, 'work_state' => 'non_system_work', 'reason_code' => 'NON_SYSTEM_WORK'];
         }
-        if ($session->work_mode === 'remote' && ! $this->wfhEligibility->isEligible($employee, $now)) {
-            return ['session' => $session, 'day' => $day, 'mode' => null, 'work_state' => 'unknown'];
+        if ($session->work_mode === 'remote' && ! $this->wfhEligibility->isEligible($employee, $now)
+            && ! $this->remoteLeaseExemptFromWfh($employee, $session, $now)) {
+            return ['session' => $session, 'day' => $day, 'mode' => $mode, 'work_state' => 'unknown', 'reason_code' => 'WFH_APPROVAL_MISSING'];
         }
 
-        return ['session' => $session, 'day' => $day, 'mode' => $mode, 'work_state' => 'system_work'];
+        return ['session' => $session, 'day' => $day, 'mode' => $mode, 'work_state' => 'system_work', 'reason_code' => 'AUTHORIZED'];
+    }
+
+    /**
+     * Machine-readable + human-clear lease decision for every heartbeat.
+     * The companion/portal must show the exact reason and next action
+     * instead of one generic "server has not authorized" line, which
+     * left employees unable to tell "not clocked in" from a fault.
+     *
+     * @return array{authorization_reason_code: string, authorization_message: string, authorization_next_action: string}
+     */
+    private function authorizationPresentation(string $reasonCode): array
+    {
+        [$message, $nextAction] = match ($reasonCode) {
+            'AUTHORIZED' => ['System Work collection is authorized.', 'No action needed; tracking is running.'],
+            'NO_PORTAL_SESSION' => ['EEV is paired but no portal session is linked yet.', 'Sign in to the portal with the same employee account and keep it open; EEV links automatically, then clock in.'],
+            'NO_ACTIVE_SESSION' => ['Portal is linked, but you are not clocked in, so tracking is paused.', 'In the portal select System Work and Office or Remote/WFH, then click Clock in; tracking starts within about 10 seconds.'],
+            'MULTIPLE_ACTIVE_SESSIONS' => ['More than one open work session exists, so tracking cannot start safely.', 'Contact HR to close the extra session, then clock in again.'],
+            'SESSION_NOT_OPEN' => ['Your work session is not open for tracking.', 'Clock out if a session is shown, then clock in again with System Work selected.'],
+            'ON_BREAK' => ['Tracking is paused during your recorded break.', 'Click End Break in the portal; tracking resumes automatically.'],
+            'WORK_MODE_NOT_SET' => ['You are clocked in but no work activity mode is set.', 'Select System Work in the portal to start tracking.'],
+            'NON_SYSTEM_WORK' => ['Portal session is in Non-System Work mode, so EEV tracking is off by that mode choice.', 'Switch Work Activity Mode to System Work in the portal to start tracking.'],
+            'WFH_APPROVAL_MISSING' => ['Remote/WFH System Work needs an approved WFH period covering right now.', 'Ask your Team Lead/Manager to approve WFH for today, or clock in as Office from inside the office geofence.'],
+            'CLIENT_CLOCK_SKEW' => ['This computer clock differs from server time, so tracking is paused.', 'Turn on automatic date/time in Windows settings, then wait a few seconds.'],
+            'LOCATION_VERIFICATION_REQUIRED' => ['Office System Work needs a verified office location before tracking starts.', 'Enable location sharing in EEV and stay inside the office geofence; tracking starts once location verifies.'],
+            'LOCATION_OUTSIDE_GEOFENCE' => ['Your verified location is outside the office geofence for an Office session.', 'Move inside the office area, or clock in as Remote/WFH with approved WFH.'],
+            default => ['System Work collection is not authorized yet.', 'Check you are clocked in with System Work selected in the portal.'],
+        };
+
+        return [
+            'authorization_reason_code' => $reasonCode,
+            'authorization_message' => $message,
+            'authorization_next_action' => $nextAction,
+        ];
+    }
+
+    /**
+     * Outside the shift (after hours / Sunday / Admin holiday, at either
+     * the check-in moment or now) a Remote session needs no WFH approval
+     * for its collection lease — mirroring the location rule. Inside the
+     * shift the approval requirement stands.
+     */
+    private function remoteLeaseExemptFromWfh(Employee $employee, AttendanceSession $session, CarbonImmutable $now): bool
+    {
+        $verifier = app(\App\Services\Attendance\AttendanceLocationVerifier::class);
+        if ($verifier->isOutsideShiftNow($employee, $now)) {
+            return true;
+        }
+        $checkInAt = $session->check_in_at_utc !== null
+            ? CarbonImmutable::instance($session->check_in_at_utc)->utc()
+            : null;
+
+        return $checkInAt !== null && $verifier->isOutsideShiftNow($employee, $checkInAt);
+    }
+
+    /** @param array<string, mixed> $data @return array<string, string> */
+    private function appVersionFill(array $data): array
+    {
+        $version = $data['app_version'] ?? null;
+
+        return is_string($version) && trim($version) !== ''
+            ? ['app_version' => mb_substr(trim($version), 0, 32)]
+            : [];
     }
 
     private function rotateToken(User $user, DesktopDevice $device, CarbonImmutable $now): array

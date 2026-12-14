@@ -13,6 +13,7 @@ use App\Models\User;
 use App\Services\Employees\EmployeeScopedAuthorization;
 use App\Services\Employees\NotificationPublisher;
 use App\Services\Employees\OrganizationAudit;
+use App\Services\Employees\PolicySettings;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
@@ -28,6 +29,7 @@ class OvertimeRequestService
         private readonly AttendanceScheduleContextResolver $schedules,
         private readonly OvertimeEvidenceCalculator $calculator,
         private readonly OrganizationAudit $audit,
+        private readonly PolicySettings $policy,
     ) {}
 
     /** @param array{attendance_day_id: int, attendance_session_ids: list<int>, requested_minutes: int|null, reason: string, regular_work_summary: string, overtime_work_summary: string} $data */
@@ -189,6 +191,31 @@ class OvertimeRequestService
             if ($eligible < $requestedMinutes) {
                 throw ValidationException::withMessages(['requested_minutes' => 'Requested minutes must fit verified outside-shift evidence.']);
             }
+            // Policy caps (Admin-configurable, defaults 180/day, 900/week)
+            // are enforced here, not just in the standing auto-approval
+            // engine. An explicit manual request over the remaining cap is
+            // rejected so the employee can re-submit a fitting amount. The
+            // logout report has no amount input — rejecting it would lose
+            // the after-hours work report entirely — so it claims only the
+            // remaining cap allowance while eligible_minutes keeps the full
+            // verified evidence for the Team Lead; it is rejected only when
+            // no allowance remains at all.
+            $capLimited = false;
+            if (($data['requested_minutes'] ?? null) === null) {
+                $usage = $this->overtimeCapUsage((int) $employee->getKey(), $day->work_date->toDateString(), countPending: true);
+                $remaining = min($usage['daily_cap'] - $usage['daily_used'], $usage['weekly_cap'] - $usage['weekly_used']);
+                if ($remaining <= 0) {
+                    $this->assertWithinOvertimeCaps((int) $employee->getKey(), $day->work_date->toDateString(),
+                        $requestedMinutes, 'requested_minutes', 'requests', countPending: true);
+                }
+                if ($requestedMinutes > $remaining) {
+                    $requestedMinutes = $remaining;
+                    $capLimited = true;
+                }
+            } else {
+                $this->assertWithinOvertimeCaps((int) $employee->getKey(), $day->work_date->toDateString(),
+                    $requestedMinutes, 'requested_minutes', 'requests', countPending: true);
+            }
 
             $now = CarbonImmutable::now('UTC');
             $request = new OvertimeRequest;
@@ -238,7 +265,7 @@ class OvertimeRequestService
             ]);
             $this->history($approval, $actor, 'created', 'pending', null);
             $this->audit->record($actor, 'overtime.request.submitted', 'overtime_request', (int) $request->getKey(), null,
-                ['requested_minutes' => $request->requested_minutes, 'eligible_minutes' => $eligible]);
+                ['requested_minutes' => $request->requested_minutes, 'eligible_minutes' => $eligible, 'cap_limited' => $capLimited]);
             $publisher = app(NotificationPublisher::class);
             // Leaf reviewer is the Team Leader (review.team); Managers hold
             // review.direct for direct reports and an Admin/HR reporting
@@ -262,10 +289,13 @@ class OvertimeRequestService
      * first (fallback: the direct reporting manager, already notified by
      * submit()). TL approve -> status approved and counted as overtime;
      * TL reject -> status rejected, not counted. Normal in-hours
-     * attendance/TCR is untouched. Requires an assigned shift for the day:
-     * the existing evidence rule cannot verify after-shift minutes without
-     * one, so a no-shift/weekend logout report is rejected with the same
-     * policy message as a manual request.
+     * attendance/TCR is untouched. The day resolves to the common shift
+     * (= office hours) for every employee, so after-shift minutes are
+     * verified against it; a weekly-off/weekend logout report follows the
+     * same policy message as a manual request. The claim is limited to the
+     * remaining daily/weekly cap allowance (eligible_minutes keeps the
+     * full verified evidence); with no allowance left it is rejected with
+     * the cap message instead of being silently dropped.
      *
      * @param array{attendance_day_id: int, attendance_session_ids: list<int>, work_summary: string} $data
      */
@@ -311,6 +341,15 @@ class OvertimeRequestService
                 if ($approvedMinutes === null || $approvedMinutes <= 0 || $approvedMinutes > $request->requested_minutes || $approvedMinutes > $request->eligible_minutes) {
                     throw ValidationException::withMessages(['approved_minutes' => 'Approved minutes must fit requested and eligible minutes.']);
                 }
+                // Re-check the policy caps at decision time (caps may have
+                // been lowered since submission, and pre-cap requests may
+                // still be pending): credited overtime must never exceed
+                // the daily/weekly cap. The request stays pending on
+                // failure so the reviewer can approve a fitting amount or
+                // reject it. Rejection is never cap-blocked.
+                $this->assertWithinOvertimeCaps((int) $request->employee_id, $request->work_date->toDateString(),
+                    $approvedMinutes, 'approved_minutes', 'would approve', countPending: false,
+                    excludeRequestId: (int) $request->getKey());
             } elseif ($decision !== 'rejected' || trim((string) $remarks) === '') {
                 throw ValidationException::withMessages(['decision' => 'A valid decision and rejection reason are required.']);
             }
@@ -383,6 +422,76 @@ class OvertimeRequestService
             ->where('requested_by_user_id', '!=', $actor->getKey())
             ->where(fn ($q) => $q->whereIn('employee_id', $direct)->orWhereIn('employee_id', $team)->orWhereIn('employee_id', $all))
             ->latest('id')->paginate($perPage);
+    }
+
+    /**
+     * Overtime cap usage for one employee and work date.
+     *
+     * Caps are read live from Admin policy settings
+     * (`attendance.max_ot_per_day_minutes` / `..._per_week_minutes`,
+     * defaults 180 / 900 from config/attendance_policy.php). The daily cap
+     * covers overtime whose work_date is that date; the weekly cap covers
+     * the Monday–Sunday week containing it (the week definition already
+     * used by MonthlyAnalyticsService / WeeklyProductivityScore).
+     *
+     * Counting: approved requests count their approved_minutes; when
+     * $countPending is set (submission), still-pending requests also count
+     * their requested_minutes so pending requests cannot stack past the
+     * cap. At decision time only approved minutes count, so an approval is
+     * never blocked by a different pending request — but the credited
+     * total still cannot exceed the cap. Rejected/cancelled requests never
+     * count. Callers hold the employee row lock, so concurrent submit /
+     * decide calls for one employee serialize around this check.
+     *
+     * @return array{daily_cap: int, daily_used: int, weekly_cap: int, weekly_used: int, week_start: string, week_end: string}
+     */
+    private function overtimeCapUsage(int $employeeId, string $workDate, bool $countPending, ?int $excludeRequestId = null): array
+    {
+        $date = CarbonImmutable::parse($workDate);
+        $weekStart = $date->startOfWeek(CarbonImmutable::MONDAY)->toDateString();
+        $weekEnd = $date->endOfWeek(CarbonImmutable::SUNDAY)->toDateString();
+        $used = fn (string $from, string $to): int => (int) DB::table('overtime_requests')
+            ->where('employee_id', $employeeId)
+            // whereDate, not a raw string range: work_date may carry a
+            // time component depending on the driver/model date format.
+            ->whereDate('work_date', '>=', $from)
+            ->whereDate('work_date', '<=', $to)
+            ->when($excludeRequestId !== null, fn ($q) => $q->where('id', '!=', $excludeRequestId))
+            ->selectRaw(
+                "COALESCE(SUM(CASE WHEN status = 'approved' THEN COALESCE(approved_minutes, 0)"
+                ." WHEN status = 'submitted' AND ? THEN requested_minutes ELSE 0 END), 0) AS used_minutes",
+                [$countPending ? 1 : 0],
+            )
+            ->value('used_minutes');
+
+        return [
+            'daily_cap' => max(0, $this->policy->attendanceMaxOtPerDayMinutes()),
+            'daily_used' => $used($workDate, $workDate),
+            'weekly_cap' => max(0, $this->policy->attendanceMaxOtPerWeekMinutes()),
+            'weekly_used' => $used($weekStart, $weekEnd),
+            'week_start' => $weekStart,
+            'week_end' => $weekEnd,
+        ];
+    }
+
+    private function assertWithinOvertimeCaps(int $employeeId, string $workDate, int $minutes, string $field, string $verb, bool $countPending, ?int $excludeRequestId = null): void
+    {
+        $usage = $this->overtimeCapUsage($employeeId, $workDate, $countPending, $excludeRequestId);
+        $counted = $countPending ? 'already approved or pending' : 'already approved';
+        if ($usage['daily_used'] + $minutes > $usage['daily_cap']) {
+            throw ValidationException::withMessages([$field => sprintf(
+                'Overtime exceeds the daily cap of %d minutes for %s: %d minutes %s, and this request %s %d minutes (maximum remaining %d minutes).',
+                $usage['daily_cap'], $workDate, $usage['daily_used'], $counted, $verb, $minutes,
+                max(0, $usage['daily_cap'] - $usage['daily_used']),
+            )]);
+        }
+        if ($usage['weekly_used'] + $minutes > $usage['weekly_cap']) {
+            throw ValidationException::withMessages([$field => sprintf(
+                'Overtime exceeds the weekly cap of %d minutes for the week %s to %s: %d minutes %s, and this request %s %d minutes (maximum remaining %d minutes).',
+                $usage['weekly_cap'], $usage['week_start'], $usage['week_end'], $usage['weekly_used'], $counted, $verb, $minutes,
+                max(0, $usage['weekly_cap'] - $usage['weekly_used']),
+            )]);
+        }
     }
 
     private function assertReviewer(User $actor, Employee $employee): void

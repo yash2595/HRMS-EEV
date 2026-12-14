@@ -8,10 +8,10 @@ use App\Models\Employee;
 use App\Models\EmployeeShiftAssignment;
 use App\Models\Shift;
 use App\Models\WeeklyWorkSchedule;
+use App\Services\Employees\OfficeHoursSetting;
 use Carbon\CarbonImmutable;
 use DateTimeZone;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
 use RuntimeException;
@@ -21,15 +21,21 @@ class WorkScheduleResolver
     /**
      * Resolve an employee's schedule for a local work date.
      *
-     * An explicit assignment always wins. When the employee has no
-     * assignment for the date (and no specific assignment was requested),
-     * the published schedule Admin marked as the common/default shift
-     * applies to everyone, so employees do not each need an assignment.
-     * Team and department scopes restrict explicit assignment eligibility;
-     * they do not restrict the common shift. Employment-window and
-     * current/future active-employee guards still apply. If no common
-     * schedule is configured, a missing assignment resolves to null.
-     * Existing assignment dates are inclusive and use the schedule's local calendar.
+     * Common-shift rule (Yash, 2026-12-14): Admin, TL or Manager — nobody
+     * assigns shifts. Every employee has ONE common shift and that shift
+     * equals the Admin office hours (default 09:00–18:00 Asia/Kolkata when
+     * unset). For today and future dates the common shift therefore wins
+     * over any legacy individual assignment, and its start/end/timezone are
+     * derived from office hours, so changing office hours changes everyone's
+     * shift for future resolution. The weekly-off day pattern still comes
+     * from the published is_default schedule when one exists (Sunday off,
+     * Monday–Saturday working otherwise); office hours define shift times,
+     * not which days are off.
+     *
+     * Past dates keep the legacy resolution (explicit assignment, else the
+     * common schedule as stored) so historical attendance/leave records are
+     * never reinterpreted. An explicitly requested assignment id also keeps
+     * exact legacy resolution for history/audit lookups.
      *
      * @return array<string, mixed>|null
      */
@@ -40,6 +46,153 @@ class WorkScheduleResolver
         ])->validate();
         $employee = $employee->fresh(['designation']) ?? Employee::query()->with('designation')->findOrFail($employee->getKey());
 
+        if ($assignmentId === null) {
+            $officeHours = app(OfficeHoursSetting::class)->effective();
+            $today = CarbonImmutable::now($officeHours['timezone'])->toDateString();
+            if ($workDate >= $today) {
+                return $this->resolveCommonShift($employee, $workDate, $officeHours);
+            }
+        }
+
+        return $this->resolveLegacy($employee, $workDate, $assignmentId);
+    }
+
+    /**
+     * The one common shift (= office hours) for today/future dates. Never
+     * returns null for an active employee inside their employment window,
+     * so login/clock-in never hit NO_SHIFT_ASSIGNED for want of an
+     * assignment — even when no schedule was ever configured.
+     *
+     * @param  array{start: string, end: string, timezone: string}  $officeHours
+     * @return array<string, mixed>|null
+     */
+    private function resolveCommonShift(Employee $employee, string $workDate, array $officeHours): ?array
+    {
+        $timezone = new DateTimeZone($officeHours['timezone']);
+        $localDate = CarbonImmutable::createFromFormat('!Y-m-d', $workDate, $timezone);
+        if ($localDate === false) {
+            throw ValidationException::withMessages(['work_date' => 'Work date must be a valid local calendar date.']);
+        }
+
+        if ($employee->status !== 'active' || $employee->archived_at !== null) {
+            return null;
+        }
+        if ($employee->employment_started_at !== null && $localDate->toDateString() < $employee->employment_started_at->toDateString()) {
+            return null;
+        }
+        if ($employee->employment_ended_at !== null && $localDate->toDateString() > $employee->employment_ended_at->toDateString()) {
+            return null;
+        }
+
+        $commonSchedule = $this->commonSchedule();
+        // Carbon weekday numbering: Sunday=0 through Saturday=6.
+        $day = $commonSchedule?->days->firstWhere('day_of_week', $localDate->dayOfWeek);
+        $isWeeklyOff = $day !== null ? (bool) $day->is_weekly_off : $localDate->dayOfWeek === 0;
+
+        $shift = null;
+        $shiftIntervals = [];
+        $startAtUtc = $localDate->utc()->toIso8601String();
+        $endAtUtc = null;
+        if (! $isWeeklyOff) {
+            $shift = $this->commonShiftIdentity($day?->shift, $officeHours);
+            $localStart = $this->localDateTime($localDate->toDateString(), $officeHours['start'], $timezone);
+            $localEnd = $this->localDateTime($localDate->toDateString(), $officeHours['end'], $timezone);
+            $startAtUtc = $localStart->utc()->toIso8601String();
+            $endAtUtc = $localEnd->utc()->toIso8601String();
+            $shiftIntervals = [[
+                'shift' => $shift,
+                'overnight' => false,
+                'start_at_utc' => $startAtUtc,
+                'end_at_utc' => $endAtUtc,
+            ]];
+        }
+
+        return [
+            'employee_id' => (int) $employee->getKey(),
+            'work_date' => $localDate->toDateString(),
+            'day_of_week' => $localDate->dayOfWeek,
+            'weekday_name' => $localDate->format('l'),
+            'schedule' => $commonSchedule !== null ? [
+                'id' => (int) $commonSchedule->getKey(),
+                'code' => $commonSchedule->code,
+                'version' => (int) $commonSchedule->version,
+                'name' => $commonSchedule->name,
+                'timezone' => $officeHours['timezone'],
+            ] : [
+                'id' => null,
+                'code' => 'COMMON-WEEK',
+                'version' => 1,
+                'name' => 'Common shift (office hours)',
+                'timezone' => $officeHours['timezone'],
+            ],
+            'assignment' => null,
+            'is_common_shift' => true,
+            'office_hours' => $officeHours,
+            'is_weekly_off' => $isWeeklyOff,
+            'overnight' => false,
+            'shift' => $shift,
+            'shift_intervals' => $shiftIntervals,
+            'start_at_utc' => $startAtUtc,
+            'end_at_utc' => $endAtUtc,
+        ];
+    }
+
+    /**
+     * Shift identity for the common shift: the stored published Shift row
+     * whose timings equal office hours (materialized by CommonShiftSync on
+     * every office-hours change and by the backfill migration), so future
+     * attendance_days.shift_id carries the true timings. Falls back to the
+     * common schedule's day shift with office-hours timings applied, then to
+     * a synthetic identity when no shift records exist at all.
+     *
+     * @param  array{start: string, end: string, timezone: string}  $officeHours
+     * @return array<string, int|string|null>
+     */
+    private function commonShiftIdentity(?Shift $dayShift, array $officeHours): array
+    {
+        if ($dayShift !== null
+            && substr($dayShift->start_time, 0, 5) === $officeHours['start']
+            && substr($dayShift->end_time, 0, 5) === $officeHours['end']) {
+            return $this->serializeShift($dayShift);
+        }
+
+        if (RequestMemo::hasTable('shifts')
+            && RequestMemo::hasColumn('shifts', 'code')
+            && RequestMemo::hasColumn('shifts', 'status')
+            && RequestMemo::hasColumn('shifts', 'start_time')
+            && RequestMemo::hasColumn('shifts', 'end_time')) {
+            $materialized = Shift::query()
+                ->where('status', 'published')
+                ->whereIn('start_time', [$officeHours['start'], $officeHours['start'].':00'])
+                ->whereIn('end_time', [$officeHours['end'], $officeHours['end'].':00'])
+                ->orderByRaw("CASE WHEN code LIKE 'COMMON-%' THEN 0 ELSE 1 END")
+                ->orderBy('id')
+                ->first();
+            if ($materialized !== null) {
+                return $this->serializeShift($materialized);
+            }
+        }
+
+        $duration = $this->minutes($officeHours['end']) - $this->minutes($officeHours['start']);
+        $break = min($dayShift !== null ? (int) $dayShift->break_duration_minutes : 45, max(0, $duration - 1));
+
+        return [
+            'id' => $dayShift !== null ? (int) $dayShift->getKey() : null,
+            'code' => $dayShift?->code ?? 'COMMON',
+            'version' => $dayShift !== null ? (int) $dayShift->version : 1,
+            'name' => $dayShift?->name ?? 'Common shift (office hours)',
+            'start_time' => $officeHours['start'],
+            'end_time' => $officeHours['end'],
+            'break_duration_minutes' => $break,
+            'arrival_grace_minutes' => $dayShift !== null ? (int) $dayShift->arrival_grace_minutes : 10,
+            'departure_grace_minutes' => $dayShift !== null ? (int) $dayShift->departure_grace_minutes : 0,
+            'expected_working_minutes' => max(0, $duration - $break),
+        ];
+    }
+
+    /** @return array<string, mixed>|null */
+    private function resolveLegacy(Employee $employee, string $workDate, ?int $assignmentId): ?array
+    {
         $assignments = EmployeeShiftAssignment::query()
             ->with(['schedule.days.shift', 'schedule.days.additionalShifts'])
             ->where('employee_id', $employee->getKey())
@@ -154,12 +307,14 @@ class WorkScheduleResolver
         ];
     }
 
-    /** The published common/default schedule, if Admin configured one. */
+    /** The published common/default schedule, if one is configured. */
     public function commonSchedule(): ?WeeklyWorkSchedule
     {
         // Partial test schemas and pre-migration installs may not have the
-        // flag yet; in that state there is simply no common shift.
-        if (! RequestMemo::hasColumn('weekly_work_schedules', 'is_default')) {
+        // tables/flag yet; the common shift still resolves from office
+        // hours, just without a stored day pattern.
+        if (! RequestMemo::hasTable('weekly_work_schedules')
+            || ! RequestMemo::hasColumn('weekly_work_schedules', 'is_default')) {
             return null;
         }
 
@@ -199,6 +354,13 @@ class WorkScheduleResolver
         }
 
         return $dateTime;
+    }
+
+    private function minutes(string $time): int
+    {
+        [$hours, $mins] = explode(':', $time);
+
+        return ((int) $hours) * 60 + (int) $mins;
     }
 
     private function employeeBelongsToTeamAt(int $employeeId, int $teamId, CarbonImmutable $instantUtc): bool

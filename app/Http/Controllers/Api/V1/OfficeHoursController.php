@@ -13,77 +13,56 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use App\Support\RequestMemo;
 
-/** Read-only office-hours view for any signed-in user (login gate + overtime flag). */
+/**
+ * Read-only office-hours view for any signed-in user (login gate + overtime
+ * flag). Office hours are also every employee's one common shift; when
+ * Admin never configured them the 09:00-18:00 Asia/Kolkata default applies.
+ */
 class OfficeHoursController extends Controller
 {
     public function show(Request $request, OfficeHoursSetting $officeHours): JsonResponse
     {
         $actor = $request->user();
         abort_unless($actor instanceof User, 401);
-        $setting = $officeHours->get();
+        $configured = $officeHours->get();
+        $setting = $officeHours->effective();
         $now = CarbonImmutable::now('UTC');
 
-        if ($setting !== null) {
-            $isAfterHours = $officeHours->isAfterHours($now, $setting);
-            $source = 'office_hours_setting';
-        } else {
-            // Fresh install (no office.hours row — the live portal's state):
-            // the overtime flag must still work, or the portal never sends
-            // the logout overtime report. Fall back to the employee's
-            // resolved schedule for today (explicit assignment or the
-            // common/default shift), then to the default 09:00-18:00 window.
-            [$isAfterHours, $source] = $this->scheduleAfterHours($actor, $now, $officeHours);
-        }
+        $isAfterHours = $officeHours->isAfterHours($now, $setting)
+            || $this->isHolidayOrWeeklyOff($actor, $now, $setting['timezone']);
 
         return response()->json(['data' => [
-            'configured' => $setting !== null,
-            'start' => $setting['start'] ?? OfficeHoursSetting::DEFAULT_START,
-            'end' => $setting['end'] ?? OfficeHoursSetting::DEFAULT_END,
-            'timezone' => $setting['timezone'] ?? OfficeHoursSetting::DEFAULT_TIMEZONE,
+            'configured' => $configured !== null,
+            'start' => $setting['start'],
+            'end' => $setting['end'],
+            'timezone' => $setting['timezone'],
             'is_after_hours' => $isAfterHours,
-            'source' => $source,
+            'source' => $configured !== null ? 'office_hours_setting' : 'default_window',
             'server_now_utc' => $now->toIso8601String(),
         ]])->header('Cache-Control', 'private, no-store');
     }
 
-    /** @return array{0: bool, 1: string} */
-    private function scheduleAfterHours(User $actor, CarbonImmutable $now, OfficeHoursSetting $officeHours): array
+    /** Holidays and weekly-off days are after-hours all day (overtime). */
+    private function isHolidayOrWeeklyOff(User $actor, CarbonImmutable $now, string $timezone): bool
     {
         try {
+            $workDate = $now->setTimezone($timezone)->toDateString();
+            if (RequestMemo::hasTable('holidays')
+                && DB::table('holidays')->where('holiday_date', $workDate)->where('status', 'active')->exists()) {
+                return true;
+            }
             $employee = Employee::query()->where('user_id', $actor->getKey())
                 ->where('status', 'active')->whereNull('archived_at')->whereNull('employment_ended_at')
                 ->first();
             if ($employee !== null) {
-                $timezone = (string) config('app.business_timezone', 'Asia/Kolkata');
-                $workDate = $now->setTimezone($timezone)->toDateString();
                 $resolved = app(WorkScheduleResolver::class)->resolve($employee, $workDate);
-                if ($resolved !== null) {
-                    if (($resolved['is_weekly_off'] ?? false) === true) {
-                        return [true, 'employee_schedule'];
-                    }
-                    $start = $resolved['start_at_utc'] ?? null;
-                    $end = $resolved['end_at_utc'] ?? null;
-                    if (is_string($start) && is_string($end)) {
-                        $grace = (int) ($resolved['shift']['arrival_grace_minutes'] ?? 0);
-                        $inside = $now->greaterThanOrEqualTo(CarbonImmutable::parse($start)->utc()->subMinutes($grace))
-                            && $now->lessThan(CarbonImmutable::parse($end)->utc());
 
-                        return [! $inside, 'employee_schedule'];
-                    }
-                }
-                if (RequestMemo::hasTable('holidays')
-                    && DB::table('holidays')->where('holiday_date', $workDate)->where('status', 'active')->exists()) {
-                    return [true, 'employee_schedule'];
-                }
+                return ($resolved['is_weekly_off'] ?? false) === true;
             }
         } catch (\Throwable) {
-            // Fall through to the default window; never 500 the flag.
+            // Never 500 the flag; the plain office-hours window still applies.
         }
 
-        return [$officeHours->isAfterHours($now, [
-            'start' => OfficeHoursSetting::DEFAULT_START,
-            'end' => OfficeHoursSetting::DEFAULT_END,
-            'timezone' => OfficeHoursSetting::DEFAULT_TIMEZONE,
-        ]), 'default_window'];
+        return false;
     }
 }

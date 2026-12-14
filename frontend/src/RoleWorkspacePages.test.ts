@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { attendanceExportApi, automationApi, dashboardPresentation, employeeExitApi, employeeInvitationIdentity, expandPanelRows, notificationAction, notificationRuleApi, officeGeofenceApi, roleWorkspacePanels, safeFields, shiftScheduleApi, teamLeadershipApi, teamMembershipApi } from './RoleWorkspacePages';
+import { allocationPercentError, attendanceExportApi, automationApi, financeBudgetPayload, financeDateRangeError, financeExportApi, financeMoneyError, dashboardPresentation, employeeExitApi, employeeInvitationIdentity, expandPanelRows, notificationAction, notificationRuleApi, officeGeofenceApi, roleWorkspacePanels, safeFields, shiftScheduleApi, teamLeadershipApi, teamMembershipApi } from './RoleWorkspacePages';
 
 describe('employee invitation identity display', () => {
   it('keeps the employee number separate from the one-time activation code', () => {
@@ -119,13 +119,10 @@ describe('role workspace API contracts', () => {
     ]);
   });
 
-  it('uses the existing versioned shift and effective schedule assignment contracts', () => {
-    expect(shiftScheduleApi.shifts).toBe('/api/v1/shifts?per_page=100');
-    expect(shiftScheduleApi.createShift).toBe('/api/v1/shifts');
-    expect(shiftScheduleApi.publishShift('7')).toBe('/api/v1/shifts/7/publish');
+  it('exposes only the read-only common shift view (office hours, no assignment)', () => {
+    expect(shiftScheduleApi.officeHours).toBe('/api/v1/office-hours');
     expect(shiftScheduleApi.schedules).toBe('/api/v1/work-schedules?per_page=100');
-    expect(shiftScheduleApi.setDay('8', '1')).toBe('/api/v1/work-schedules/8/days/1');
-    expect(shiftScheduleApi.assignEmployee('9')).toBe('/api/v1/employees/9/shift-assignments');
+    expect(shiftScheduleApi).not.toHaveProperty('assignEmployee');
   });
 
   it('uses the existing team leadership membership, history and lifecycle APIs', () => {
@@ -154,5 +151,46 @@ describe('role workspace API contracts', () => {
     expect(expanded).toEqual([
       { id: 'work_summaries', title: 'Work summaries', fields: [['Submitted summaries', '5']] },
     ]);
+  });
+});
+
+describe('finance and allocation form guards', () => {
+  it('validates money amounts the way the backend decimal regex does', () => {
+    expect(financeMoneyError('1250.50')).toBeNull();
+    expect(financeMoneyError('0')).toMatch(/more than zero/);
+    expect(financeMoneyError('0', true)).toBeNull();
+    expect(financeMoneyError('-5')).toMatch(/valid amount/);
+    expect(financeMoneyError('10.999')).toMatch(/valid amount/);
+    expect(financeMoneyError('')).toMatch(/Enter an amount/);
+  });
+
+  it('never clears the approved budget when only expected revenue is saved', () => {
+    expect(financeBudgetPayload({ approved_budget: '', expected_revenue: '90000', reason: 'Revised forecast' }, '80000.00'))
+      .toEqual({ approved_budget: '80000.00', expected_revenue: '90000', reason: 'Revised forecast' });
+    expect(financeBudgetPayload({ approved_budget: '70000', expected_revenue: '', reason: 'Cut' }, '80000.00'))
+      .toEqual({ approved_budget: '70000', reason: 'Cut' });
+    expect(financeBudgetPayload({ approved_budget: '', expected_revenue: '90000', reason: 'First' }, null).approved_budget).toBeNull();
+  });
+
+  it('builds export URLs for csv, xlsx and pdf with the date range', () => {
+    expect(financeExportApi('5', '', '', 'csv')).toBe('/api/v1/projects/5/finance/export');
+    expect(financeExportApi('5', '2026-12-01', '2026-12-31', 'xlsx'))
+      .toBe('/api/v1/projects/5/finance/export?from=2026-12-01&to=2026-12-31&format=xlsx');
+    expect(financeExportApi('5', '', '', 'pdf')).toBe('/api/v1/projects/5/finance/export?format=pdf');
+  });
+
+  it('rejects reversed or over-long finance date ranges before querying', () => {
+    expect(financeDateRangeError('2026-12-10', '2026-12-01')).toMatch(/before the From date/);
+    expect(financeDateRangeError('2025-01-01', '2026-12-31')).toMatch(/366 days/);
+    expect(financeDateRangeError('2026-12-01', '2026-12-31')).toBeNull();
+    expect(financeDateRangeError('', '2026-12-31')).toBeNull();
+  });
+
+  it('requires whole-number allocation between 1 and 100 (0 must not become 100)', () => {
+    expect(allocationPercentError('50')).toBeNull();
+    expect(allocationPercentError('0')).toMatch(/between 1% and 100%/);
+    expect(allocationPercentError('101')).toMatch(/between 1% and 100%/);
+    expect(allocationPercentError('50.5')).toMatch(/whole number/);
+    expect(allocationPercentError('')).toMatch(/whole number/);
   });
 });

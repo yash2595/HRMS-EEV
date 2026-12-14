@@ -14,8 +14,8 @@ use App\Services\Attendance\WorkModeService;
 use App\Services\Employees\PolicySettings;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Validation\ValidationException;
-use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 
 class DesktopActivitySyncService
 {
@@ -29,7 +29,7 @@ class DesktopActivitySyncService
         $now = CarbonImmutable::now('UTC');
         $lease = $data['offline_lease'] ?? null;
         if (! is_array($lease) || ! $this->leaseSigner->verify($lease)) {
-            throw ValidationException::withMessages(['offline_lease' => 'The offline authorization is invalid.']);
+            throw $this->reject('offline_lease', 'OFFLINE_LEASE_INVALID', 'The offline authorization is invalid.');
         }
 
         $leaseIssuedAt = $this->parseUtc($lease['issued_at_utc'] ?? null, 'offline_lease');
@@ -47,7 +47,7 @@ class DesktopActivitySyncService
             || ($leaseExpiresAt->getPreciseTimestamp(6) - $leaseIssuedAt->getPreciseTimestamp(6)) > $maximumLeaseSeconds * 1_000_000
             || $leaseIssuedAt->greaterThan($now->addSeconds($maximumSkew))
         ) {
-            throw ValidationException::withMessages(['offline_lease' => 'The offline authorization is invalid.']);
+            throw $this->reject('offline_lease', 'OFFLINE_LEASE_INVALID', 'The offline authorization is invalid.');
         }
 
         // Retroactive idle (Dec 2026): explicit `reclassifications` are
@@ -59,14 +59,14 @@ class DesktopActivitySyncService
         $reclassifications = $this->normalizeIntervals($data['reclassifications'] ?? [], $lease, $leaseIssuedAt, $leaseExpiresAt, $now, $maximumAge, $maximumSkew, true);
         foreach ($reclassifications as $reclassification) {
             if ($reclassification['activity_state'] !== 'system_idle') {
-                throw ValidationException::withMessages(['reclassifications' => 'Only idle reclassifications are accepted.']);
+                throw $this->reject('reclassifications', 'RECLASSIFY_NOT_IDLE', 'Only idle reclassifications are accepted.');
             }
         }
         $intervals = array_merge($intervals, $reclassifications);
         usort($intervals, static fn (array $left, array $right): int => $left['started_at_utc']->getTimestamp() <=> $right['started_at_utc']->getTimestamp());
         $mergedEventIds = array_column($intervals, 'client_event_uuid');
         if (count($mergedEventIds) !== count(array_unique($mergedEventIds))) {
-            throw ValidationException::withMessages(['intervals' => 'Duplicate event identifiers are not allowed in one batch.']);
+            throw $this->reject('intervals', 'INTERVAL_DUPLICATE_EVENT', 'Duplicate event identifiers are not allowed in one batch.');
         }
         $this->assertNoBatchOverlap($intervals);
 
@@ -93,13 +93,13 @@ class DesktopActivitySyncService
                 ->first(['logged_in_at_utc', 'logged_out_at_utc']);
             if ($systemAccessSession === null
                 || $leaseIssuedAt->lessThan(CarbonImmutable::parse($systemAccessSession->logged_in_at_utc)->utc())) {
-                throw ValidationException::withMessages(['offline_lease' => 'The offline authorization is not linked to this employee browser session.']);
+                throw $this->reject('offline_lease', 'OFFLINE_LEASE_BROWSER_SESSION_MISMATCH', 'The offline authorization is not linked to this employee browser session.');
             }
             if ($systemAccessSession->logged_out_at_utc !== null) {
                 $loggedOutAt = CarbonImmutable::parse($systemAccessSession->logged_out_at_utc)->utc();
                 foreach ($intervals as $interval) {
                     if ($interval['ended_at_utc']->greaterThan($loggedOutAt)) {
-                        throw ValidationException::withMessages(['intervals' => 'Activity cannot be recorded after the linked browser session ended.']);
+                        throw $this->reject('intervals', 'INTERVAL_AFTER_BROWSER_LOGOUT', 'Activity cannot be recorded after the linked browser session ended.');
                     }
                 }
             }
@@ -124,7 +124,7 @@ class DesktopActivitySyncService
                 || $leaseIssuedAt->lessThan(CarbonImmutable::parse($mode->started_at_utc)->utc())
                 || ($mode->ended_at_utc !== null && $leaseIssuedAt->greaterThan(CarbonImmutable::parse($mode->ended_at_utc)->utc()))
                 || ($session->check_out_at_utc !== null && $leaseIssuedAt->greaterThan(CarbonImmutable::parse($session->check_out_at_utc)->utc()))) {
-                throw ValidationException::withMessages(['attendance_session_id' => 'The recorded attendance session is no longer eligible for synchronization.']);
+                throw $this->reject('attendance_session_id', 'SESSION_NOT_ELIGIBLE_FOR_SYNC', 'The recorded attendance session is no longer eligible for synchronization (session closed, or its System Work segment had already ended when the lease was issued).');
             }
 
             $eventIds = array_column($intervals, 'client_event_uuid');
@@ -143,7 +143,7 @@ class DesktopActivitySyncService
                 $prior = $existing->get($interval['client_event_uuid']);
                 if ($prior === null) {
                     if ($interval['reclassify']) {
-                        throw ValidationException::withMessages(['reclassifications' => 'A reclassified activity interval was never accepted by the server.']);
+                        throw $this->reject('reclassifications', 'RECLASSIFY_NEVER_ACCEPTED', 'A reclassified activity interval was never accepted by the server.');
                     }
                     $newIntervals[] = $interval;
 
@@ -167,7 +167,7 @@ class DesktopActivitySyncService
 
                         continue;
                     }
-                    throw new ConflictHttpException('A previously used event identifier has different content.');
+                    throw $this->conflict('EVENT_CONTENT_CONFLICT', 'A previously used event identifier has different content.');
                 }
                 $duplicates[] = $interval['client_event_uuid'];
             }
@@ -291,7 +291,7 @@ class DesktopActivitySyncService
                     || $end->greaterThan($sessionEnd)
                     || ! $this->coveredByRanges($start, $end, $authorizedModeRanges, $now)
                 ) {
-                    throw ValidationException::withMessages(['intervals' => 'An activity interval falls outside its authorized System Work session.']);
+                    throw $this->reject('intervals', 'INTERVAL_OUTSIDE_SYSTEM_WORK', 'An activity interval falls outside its authorized System Work session (before check-in, after check-out, or during Non-System Work / break time).');
                 }
 
                 // Throughput (remote 79c8b2e): break overlap against the
@@ -306,7 +306,7 @@ class DesktopActivitySyncService
                     }
                 }
                 if ($breakOverlap) {
-                    throw ValidationException::withMessages(['intervals' => 'An activity interval overlaps a break.']);
+                    throw $this->reject('intervals', 'INTERVAL_OVERLAPS_BREAK', 'An activity interval overlaps a break.');
                 }
 
                 $wfhApproval = null;
@@ -334,7 +334,7 @@ class DesktopActivitySyncService
                     }
                 }
                 if ($overlap) {
-                    throw new ConflictHttpException('Activity intervals cannot overlap within an attendance session.');
+                    throw $this->conflict('INTERVAL_OVERLAP_CONFLICT', 'Activity intervals cannot overlap within an attendance session.');
                 }
 
                 $row = new DesktopActivityInterval;
@@ -500,7 +500,7 @@ class DesktopActivitySyncService
             ->where(fn ($query) => $query->whereNull('ended_at_utc')->orWhere('ended_at_utc', '>', $start->format('Y-m-d H:i:s.u')))
             ->exists();
         if ($breakOverlap) {
-            throw ValidationException::withMessages(['intervals' => 'An activity interval overlaps a break.']);
+            throw $this->reject('intervals', 'INTERVAL_OVERLAPS_BREAK', 'An activity interval overlaps a break.');
         }
     }
 
@@ -706,12 +706,12 @@ class DesktopActivitySyncService
         foreach ($rawIntervals as $raw) {
             $eventId = (string) $raw['client_event_uuid'];
             if (isset($seen[$eventId])) {
-                throw ValidationException::withMessages(['intervals' => 'Duplicate event identifiers are not allowed in one batch.']);
+                throw $this->reject('intervals', 'INTERVAL_DUPLICATE_EVENT', 'Duplicate event identifiers are not allowed in one batch.');
             }
             $seen[$eventId] = true;
             $activityState = (string) ($raw['activity_state'] ?? '');
             if (! in_array($activityState, ['system_active', 'system_idle'], true)) {
-                throw ValidationException::withMessages(['intervals' => 'An activity interval has an unsupported activity state.']);
+                throw $this->reject('intervals', 'INTERVAL_UNSUPPORTED_STATE', 'An activity interval has an unsupported activity state.');
             }
             $maxDuration = $activityState === 'system_idle' ? $maxIdleDuration : $maxActiveDuration;
             $start = $this->parseUtc($raw['started_at_utc'], 'intervals');
@@ -726,7 +726,7 @@ class DesktopActivitySyncService
                 || $end->greaterThan($now->addSeconds($maximumSkew))
                 || $now->getTimestamp() - $start->getTimestamp() > $maximumAge
             ) {
-                throw ValidationException::withMessages(['intervals' => 'An activity interval has invalid or stale UTC boundaries.']);
+                throw $this->reject('intervals', 'INTERVAL_INVALID_BOUNDARIES', 'An activity interval has invalid or stale UTC boundaries.');
             }
 
             $canonical = [
@@ -770,7 +770,7 @@ class DesktopActivitySyncService
         $previousEnd = null;
         foreach ($intervals as $interval) {
             if ($previousEnd !== null && $interval['started_at_utc']->lessThan($previousEnd)) {
-                throw ValidationException::withMessages(['intervals' => 'Activity intervals in a batch cannot overlap.']);
+                throw $this->reject('intervals', 'INTERVAL_BATCH_OVERLAP', 'Activity intervals in a batch cannot overlap.');
             }
             $previousEnd = $interval['ended_at_utc'];
         }
@@ -779,12 +779,39 @@ class DesktopActivitySyncService
     private function parseUtc(mixed $value, string $field): CarbonImmutable
     {
         if (! is_string($value)) {
-            throw ValidationException::withMessages([$field => 'A valid UTC timestamp is required.']);
+            throw $this->reject($field, 'TIMESTAMP_INVALID', 'A valid UTC timestamp is required.');
         }
         try {
             return CarbonImmutable::parse($value, 'UTC')->utc();
         } catch (\Throwable) {
-            throw ValidationException::withMessages([$field => 'A valid UTC timestamp is required.']);
+            throw $this->reject($field, 'TIMESTAMP_INVALID', 'A valid UTC timestamp is required.');
         }
+    }
+
+    /**
+     * 422 rejection carrying a machine-readable error_code alongside the
+     * standard Laravel validation shape, so the companion can store and
+     * show the exact reason a retained interval was rejected instead of
+     * an unexplained count (2026-12-14: "4 rejected retained", no reason
+     * visible anywhere). Exception type stays ValidationException.
+     */
+    private function reject(string $field, string $errorCode, string $message): ValidationException
+    {
+        $exception = ValidationException::withMessages([$field => $message]);
+        $exception->response = response()->json([
+            'message' => $message,
+            'error_code' => $errorCode,
+            'errors' => [$field => [$message]],
+        ], 422);
+
+        return $exception;
+    }
+
+    private function conflict(string $errorCode, string $message): HttpResponseException
+    {
+        return new HttpResponseException(response()->json([
+            'message' => $message,
+            'error_code' => $errorCode,
+        ], 409));
     }
 }

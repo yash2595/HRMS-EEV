@@ -7359,3 +7359,202 @@ button:disabled {
 .role-subsection { margin-bottom: 16px; }
 .onboarding-stage h3 { margin: 0 0 10px; font-size: 14px; font-weight: 700; }
 .status.error button, .form-error button { margin-left: 10px; }
+
+/* Clock-out work summary (2026-12-14 redesign): one shared form on the
+   dashboard and Attendance. Dedicated class so it never inherits the
+   Attendance 2-column .employee-action-form grid or the narrow .role-form
+   max-width, in either theme (theme vars only; red reserved for errors). */
+form.clock-out-summary.role-form,
+.employee-action-form form.clock-out-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.employee-action-form form.clock-out-summary button,
+.employee-action-form form.clock-out-summary textarea {
+  grid-column: auto;
+}
+.clock-out-summary *,
+.clock-out-summary *::before,
+.clock-out-summary *::after { box-sizing: border-box; }
+.clock-out-header { display: grid; gap: 8px; min-width: 0; }
+.clock-out-title { margin: 0; font-size: 17px; font-weight: 750; color: var(--ink); overflow-wrap: anywhere; }
+.clock-out-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+.clock-out-pill {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 3px 10px; border: 1px solid var(--ln); border-radius: 999px;
+  background: color-mix(in srgb, var(--a) 10%, var(--cd));
+  color: var(--ink); font-size: 12px; font-weight: 600; white-space: nowrap;
+}
+.clock-out-pill-overtime { border-color: color-mix(in srgb, var(--a) 55%, var(--ln)); }
+.clock-out-instruction { margin: 0; font-size: 13px; line-height: 1.45; color: var(--mu); }
+.clock-out-loading { margin: 0; font-size: 13px; color: var(--mu); }
+.clock-out-banner {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+  padding: 11px 14px; border: 1px solid var(--ln); border-radius: 12px;
+  background: var(--cd); color: var(--ink); font-size: 13px; line-height: 1.45;
+}
+.clock-out-banner-error {
+  border-color: color-mix(in srgb, #dc2626 55%, var(--ln));
+  background: color-mix(in srgb, #dc2626 14%, var(--cd));
+  font-weight: 550;
+}
+.clock-out-banner-actions { display: inline-flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+.clock-out-entry { min-width: 0; margin: 0; }
+.clock-out-entry.is-invalid {
+  border-color: color-mix(in srgb, #dc2626 60%, var(--ln));
+  box-shadow: inset 3px 0 0 #dc2626;
+}
+.clock-out-entry-header {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0;
+}
+.clock-out-entry-label {
+  flex: 1 1 180px; min-width: 0; font-weight: 700; color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.clock-out-entry-action { min-height: 32px; padding: 4px 10px; }
+.clock-out-entry-body {
+  display: grid; grid-template-columns: 140px minmax(0, 1fr);
+  gap: 12px; align-items: start; min-width: 0;
+}
+.clock-out-entry-body label { min-width: 0; }
+.clock-out-minutes-field input { font-size: 16px; font-weight: 650; width: 100%; }
+.clock-out-note-field textarea { min-height: 76px; width: 100%; resize: vertical; }
+.clock-out-field-hint { color: var(--mu); font-size: 12px; font-weight: 500; }
+.clock-out-field-error {
+  margin: 0; color: var(--ink); font-size: 12.5px; font-weight: 650; line-height: 1.4;
+}
+.clock-out-entry input[aria-invalid="true"],
+.clock-out-entry textarea[aria-invalid="true"] {
+  border-color: #dc2626;
+  box-shadow: 0 0 0 1px color-mix(in srgb, #dc2626 55%, transparent);
+}
+.clock-out-empty {
+  display: grid; gap: 10px; padding: 16px;
+  border: 1px dashed var(--ln); border-radius: 14px; background: var(--cd);
+}
+.clock-out-empty p { margin: 0; color: var(--mu); font-size: 13px; }
+.clock-out-empty-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.clock-out-add {
+  display: flex; flex-wrap: wrap; align-items: end; gap: 12px; min-width: 0;
+}
+.clock-out-add-task {
+  flex: 1 1 480px; min-width: 0;
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 12px; align-items: end;
+}
+.clock-out-add-task label { min-width: 0; }
+.clock-out-add-task select { width: 100%; min-width: 0; }
+.clock-out-add-status { grid-column: 1 / -1; display: grid; gap: 4px; }
+.clock-out-add-status small { color: var(--mu); font-size: 12.5px; }
+.clock-out-add-status small.clock-out-field-error { color: var(--ink); }
+.clock-out-inline-retry { min-height: 28px; padding: 2px 10px; }
+.clock-out-add-general { flex: none; }
+.clock-out-overtime-note { display: grid; gap: 6px; font-size: 12px; font-weight: 650; min-width: 0; }
+.clock-out-overtime-note textarea { min-height: 76px; resize: vertical; width: 100%; }
+.clock-out-footer {
+  position: sticky; bottom: 0; z-index: 2;
+  display: grid; gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--ln); border-radius: 14px;
+  background: color-mix(in srgb, var(--cd) 88%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+.clock-out-total {
+  display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 14px;
+  font-size: 13.5px; color: var(--ink);
+}
+.clock-out-remaining-text { color: var(--mu); font-weight: 600; }
+.clock-out-over-text { color: var(--ink); font-weight: 750; }
+.clock-out-progress { width: 100%; }
+.clock-out-progress.is-over i { background: #dc2626; }
+.clock-out-checklist {
+  margin: 0; padding: 0 0 0 18px; display: grid; gap: 3px;
+  color: var(--ink); font-size: 13px; font-weight: 550; line-height: 1.45;
+}
+.clock-out-footer-actions {
+  display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px;
+}
+.clock-out-footer-actions .primary-button { margin-top: 0; }
+@media (max-width: 719px) {
+  .clock-out-entry-body { grid-template-columns: minmax(0, 1fr); }
+  .clock-out-add-task { grid-template-columns: minmax(0, 1fr); flex-basis: 100%; }
+  .clock-out-add-general { width: 100%; }
+  .clock-out-footer-actions { justify-content: stretch; }
+  .clock-out-footer-actions button { flex: 1 1 140px; }
+  .clock-out-banner-actions { margin-left: 0; }
+}
+
+/* Finance + Project Allocation Manager redesign (2026-12-14): scoped classes
+   only, theme vars only (--ink/--mu/--ln/--cd/--a), no global restyle. */
+.finance-page .glass-card > h2,
+.allocation-manager > h2 { margin-bottom: 6px; }
+.finance-page .glass-card > p:not(.status),
+.allocation-manager > p:not(.status) { color: var(--mu); line-height: 1.5; }
+.finance-page .role-form,
+.allocation-manager .role-form {
+  margin-top: 18px;
+  padding: 16px;
+  border: 1px solid var(--ln);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--cd) 72%, transparent);
+  box-sizing: border-box;
+  min-width: 0;
+}
+.finance-page .role-filter-bar { align-items: end; }
+.finance-clear-range { align-self: end; white-space: nowrap; }
+.finance-page .role-form h3,
+.allocation-manager .role-form h3 { margin: 0; font-size: 15px; color: var(--ink); }
+.finance-hint { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--mu); }
+.finance-notice {
+  padding: 10px 14px;
+  border: 1px solid var(--ln);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--a) 10%, var(--cd));
+  color: var(--ink);
+  line-height: 1.45;
+}
+.finance-notice.error {
+  border-color: color-mix(in srgb, #dc2626 55%, var(--ln));
+  background: color-mix(in srgb, #dc2626 12%, var(--cd));
+}
+.finance-export-actions { align-items: center; flex-wrap: wrap; margin: 10px 0 14px; }
+.finance-export-label { color: var(--mu); font-size: 13px; font-weight: 600; }
+.finance-page .dashboard-metric dd { font-variant-numeric: tabular-nums; }
+.finance-aging dd { display: grid; gap: 4px; font-size: 13px; font-weight: 500; color: var(--mu); }
+.finance-aging dd span { display: flex; justify-content: space-between; gap: 10px; }
+.finance-aging dd strong { color: var(--ink); font-size: 14px; font-variant-numeric: tabular-nums; }
+.finance-table-wrap { max-height: 420px; overflow: auto; border: 1px solid var(--ln); border-radius: 12px; }
+.finance-table-wrap table { min-width: 560px; }
+.finance-table-wrap thead th {
+  position: sticky; top: 0; z-index: 1;
+  background: var(--cd);
+  color: var(--ink);
+  backdrop-filter: blur(6px);
+}
+.finance-table-wrap td { overflow-wrap: anywhere; }
+.finance-num { text-align: right !important; font-variant-numeric: tabular-nums; white-space: nowrap; }
+th.finance-num { text-align: right; }
+.finance-page h3, .allocation-manager h3 { margin: 20px 0 10px; color: var(--ink); }
+.allocation-manager .record-list li {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 10px; justify-content: space-between;
+}
+.allocation-manager .record-list select { max-width: 190px; }
+.allocation-bar {
+  display: inline-block; vertical-align: middle;
+  width: 56px; height: 7px; margin-right: 8px;
+  border-radius: 999px; overflow: hidden;
+  background: color-mix(in srgb, var(--ink) 14%, transparent);
+}
+.allocation-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--a); }
+@media (max-width: 720px) {
+  .finance-page .role-form, .allocation-manager .role-form { padding: 13px; }
+  .finance-table-wrap table { min-width: 520px; }
+  .allocation-bar { width: 38px; }
+  .finance-export-actions .secondary-button { flex: 1 1 72px; text-align: center; }
+}

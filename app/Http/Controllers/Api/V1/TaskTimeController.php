@@ -23,9 +23,21 @@ class TaskTimeController extends Controller
 
     public function day(Request $request, string $date, EmployeeTaskTimeTrackingService $timers): JsonResponse
     {
-        validator(['work_date' => $date], ['work_date' => ['required', 'date_format:Y-m-d']])->validate();
+        $validated = validator(
+            ['work_date' => $date, 'attendance_session_id' => $request->query('attendance_session_id')],
+            [
+                'work_date' => ['required', 'date_format:Y-m-d'],
+                // Optional session scope for the clock-out pre-fill: a second
+                // same-day session must only see its own tracked intervals,
+                // not the morning session's (2026-12-14).
+                'attendance_session_id' => ['sometimes', 'nullable', 'integer', 'min:1'],
+            ],
+        )->validate();
 
-        return response()->json(['data' => $timers->daily($this->actor($request), $date)]);
+        $sessionId = isset($validated['attendance_session_id']) && $validated['attendance_session_id'] !== null
+            ? (int) $validated['attendance_session_id'] : null;
+
+        return response()->json(['data' => $timers->daily($this->actor($request), $date, $sessionId)]);
     }
 
     public function start(Request $request, string $project, string $task, EmployeeTaskTimeTrackingService $timers, DesktopSessionHandoffService $handoffs): JsonResponse

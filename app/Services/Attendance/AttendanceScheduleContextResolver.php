@@ -175,7 +175,7 @@ class AttendanceScheduleContextResolver
             $endDate.' '.$schedule['shift']['end_time'].':00',
         ] as $wallTime) {
             if ($this->localTimeCandidateCount($wallTime, $timezone) !== 1) {
-                throw ValidationException::withMessages(['work_date' => 'The assigned shift has an ambiguous or nonexistent local time.']);
+                throw ValidationException::withMessages(['work_date' => 'The common shift has an ambiguous or nonexistent local time.']);
             }
         }
     }

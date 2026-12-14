@@ -25,8 +25,9 @@ use Tests\TestCase;
  * - Emp B (Bala): open session, clock-in 09:10 IST → inside grace, not
  *   late; device fresh, last state active; countable active interval 1800s.
  * - Emp C (Chetan): no device, no session → offline, no late row.
- * - Emp D (Deepa): open session but heartbeat 2h stale → offline; has a
- *   session but no shift assignment → no late row.
+ * - Emp D (Deepa): open session but heartbeat 2h stale → offline; no
+ *   individual assignment, but the common shift (= office hours) applies
+ *   to her too, so her 09:20 IST clock-in is 5 min late past grace.
  *
  * Overtime today: A submitted 120 min; B approved 90 of 120; C rejected 60.
  */
@@ -86,14 +87,18 @@ class AdminDashboardLiveTest extends TestCase
         $this->assertFalse($chetan['clocked_in']);
         $this->assertSame(0, $chetan['today_active_seconds']);
 
-        // Late logins: only Asha, 15 minutes past shift start + 15 min grace.
-        $this->assertSame(1, $data['late_logins']['count']);
+        // Late logins: Asha 15 min past common-shift start + 15 min grace,
+        // and Deepa 5 min — the common shift applies without any assignment.
+        $this->assertSame(2, $data['late_logins']['count']);
         $late = $data['late_logins']['rows'][0];
         $this->assertSame('Asha', $late['full_name']);
         $this->assertSame(15, $late['late_by_minutes']);
         $this->assertSame(15, $late['arrival_grace_minutes']);
         $this->assertSame('09:00', $late['shift_start_local']);
         $this->assertSame('2026-12-12T04:00:00+00:00', $late['first_check_in_at_utc']);
+        $deepaLate = $data['late_logins']['rows'][1];
+        $this->assertSame('Deepa', $deepaLate['full_name']);
+        $this->assertSame(5, $deepaLate['late_by_minutes']);
 
         // Overtime panel.
         $overtime = $data['overtime'];
@@ -179,7 +184,7 @@ class AdminDashboardLiveTest extends TestCase
                 'shift_id' => $shiftId, 'is_weekly_off' => false,
             ]);
         }
-        // Asha + Bala have the schedule; Deepa has a session but no assignment.
+        // Asha + Bala have legacy assignments; Deepa has none (common shift).
         foreach (['Asha', 'Bala'] as $name) {
             DB::table('employee_shift_assignments')->insert([
                 'employee_id' => $ids[$name], 'weekly_work_schedule_id' => $scheduleId,

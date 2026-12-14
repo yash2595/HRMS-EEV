@@ -24,6 +24,13 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         config()->set('desktop.pairing_enforced_after_utc', '2020-01-01T00:00:00Z');
     }
 
+    protected function tearDown(): void
+    {
+        CarbonImmutable::setTestNow();
+        \Carbon\Carbon::setTestNow();
+        parent::tearDown();
+    }
+
     public function test_review_required_day_keeps_an_active_system_work_session_eligible(): void
     {
         $user = User::factory()->create(['email' => 'review-worker@example.com']);
@@ -213,8 +220,19 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             $table->id();
             $table->unsignedBigInteger('employee_id');
             $table->string('status')->default('approved');
+            $table->date('duty_date')->nullable();
+            $table->string('work_timezone', 64)->nullable();
             $table->timestamp('starts_at_utc')->nullable();
             $table->timestamp('ends_at_utc')->nullable();
+            $table->timestamp('decided_at_utc')->nullable();
+            $table->timestamps();
+        });
+        Schema::create('official_duty_intervals', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('official_duty_request_id');
+            $table->unsignedBigInteger('employee_id');
+            $table->timestamp('starts_at_utc');
+            $table->timestamp('ends_at_utc');
             $table->timestamps();
         });
         Schema::create('employee_shift_assignments', function (Blueprint $table): void {
@@ -229,10 +247,25 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         Schema::create('employee_task_time_intervals', function (Blueprint $table): void {
             $table->id();
             $table->unsignedBigInteger('employee_id');
+            $table->unsignedBigInteger('project_id')->nullable();
+            $table->unsignedBigInteger('project_task_id')->nullable();
+            $table->unsignedBigInteger('project_task_assignment_id')->nullable();
+            $table->unsignedBigInteger('attendance_day_id')->nullable();
             $table->unsignedBigInteger('attendance_session_id')->nullable();
+            $table->unsignedBigInteger('official_duty_request_id')->nullable();
+            $table->unsignedBigInteger('system_access_session_id')->nullable();
+            $table->unsignedBigInteger('desktop_device_id')->nullable();
+            $table->unsignedBigInteger('started_by_user_id')->nullable();
+            $table->unsignedBigInteger('ended_by_user_id')->nullable();
+            $table->string('source')->default('browser');
             $table->timestamp('started_at_utc')->nullable();
             $table->timestamp('ended_at_utc')->nullable();
+            $table->string('end_reason')->nullable();
             $table->string('close_reason')->nullable();
+            $table->string('started_event_id')->nullable();
+            $table->string('started_event_hash')->nullable();
+            $table->string('ended_event_id')->nullable();
+            $table->string('ended_event_hash')->nullable();
             $table->timestamps();
         });
         Schema::create('employee_work_schedules', function (Blueprint $table): void {
@@ -336,6 +369,7 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             $table->string('task_code')->nullable();
             $table->string('title')->default('Test Task');
             $table->unsignedBigInteger('assigned_employee_id')->nullable();
+            $table->unsignedBigInteger('assigned_by_user_id')->nullable();
             $table->timestamps();
         });
         Schema::create('project_task_assignments', function (Blueprint $table): void {
@@ -520,6 +554,26 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             $table->unsignedBigInteger('attendance_day_id');
             $table->unsignedBigInteger('employee_id');
             $table->string('status')->default('draft');
+            $table->timestamps();
+        });
+        // Needed by the submitted-TCR clock-out fallback (2026-12-14):
+        // mirrors the real migration's columns incl. submission stamps.
+        Schema::create('attendance_session_work_summaries', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('attendance_session_id')->unique();
+            $table->unsignedBigInteger('attendance_day_id');
+            $table->unsignedBigInteger('employee_id');
+            $table->string('status')->default('draft');
+            $table->unsignedInteger('version')->default(1);
+            $table->text('completed_work')->nullable();
+            $table->text('pending_work')->nullable();
+            $table->text('progress_outcome')->nullable();
+            $table->text('challenges')->nullable();
+            $table->text('remarks')->nullable();
+            $table->unsignedSmallInteger('regular_minutes')->default(0);
+            $table->unsignedSmallInteger('after_hours_minutes')->default(0);
+            $table->unsignedBigInteger('submitted_by_user_id')->nullable();
+            $table->dateTime('submitted_at_utc')->nullable();
             $table->timestamps();
         });
         Schema::create('desktop_devices', function (Blueprint $table): void {
@@ -1412,6 +1466,337 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         $this->assertSame(1, DB::table('audit_logs')->where('action', 'tcr.draft.logout_summary_appended')->count());
     }
 
+    /**
+     * Freeze a midday-IST instant and build an employee who can clock out.
+     *
+     * @return array{user: User, employee_id: int, day_id: int, work_date: string, now: CarbonImmutable}
+     */
+    private function logoutWorker(string $suffix, string $freezeUtc = '2026-12-14 08:00:00'): array
+    {
+        $now = CarbonImmutable::parse($freezeUtc, 'UTC');
+        CarbonImmutable::setTestNow($now);
+        \Carbon\Carbon::setTestNow($now);
+
+        foreach (['attendance.sessions.manage-own', 'tcr.manage.own', 'tcr.view.own'] as $permission) {
+            Permission::findOrCreate($permission, 'web');
+        }
+        $role = Role::findOrCreate('Employee', 'web');
+        $role->syncPermissions(['attendance.sessions.manage-own', 'tcr.manage.own', 'tcr.view.own']);
+        app(\Spatie\Permission\PermissionRegistrar::class)->forgetCachedPermissions();
+
+        $email = "logout-{$suffix}@example.com";
+        $user = User::factory()->create([
+            'email' => $email, 'account_status' => 'active',
+            'must_change_password' => false, 'email_verified_at' => $now,
+        ]);
+        $user->assignRole($role);
+        $employeeId = DB::table('employees')->insertGetId([
+            'user_id' => $user->id, 'employee_number' => 'EMP-'.strtoupper($suffix),
+            'full_name' => 'Logout '.ucfirst($suffix), 'official_email' => $email, 'status' => 'active',
+        ]);
+        DB::table('employee_onboarding_records')->insert(['employee_id' => $employeeId, 'status' => 'approved']);
+        $shiftId = DB::table('shifts')->insertGetId(['name' => 'General', 'timezone' => 'Asia/Kolkata']);
+        DB::table('employee_work_schedules')->insert(['employee_id' => $employeeId, 'shift_id' => $shiftId, 'status' => 'active']);
+        DB::table('employee_wfh_requests')->insert([
+            'employee_id' => $employeeId, 'status' => 'approved',
+            'starts_at_utc' => $now->subDay()->format('Y-m-d H:i:s.u'),
+            'ends_at_utc' => $now->addDay()->format('Y-m-d H:i:s.u'),
+        ]);
+        $workDate = $now->setTimezone('Asia/Kolkata')->toDateString();
+        $dayId = DB::table('attendance_days')->insertGetId([
+            'employee_id' => $employeeId, 'shift_id' => $shiftId, 'work_date' => $workDate,
+            'work_timezone' => 'Asia/Kolkata', 'status' => 'open',
+        ]);
+
+        $this->actAsLogoutWorker($user);
+
+        return ['user' => $user, 'employee_id' => $employeeId, 'day_id' => $dayId,
+            'work_date' => $workDate, 'now' => $now];
+    }
+
+    private function actAsLogoutWorker(User $user): void
+    {
+        app('auth')->forgetGuards();
+        $this->selectWorkspaceForTest($user, 'Employee');
+        Sanctum::actingAs($user->fresh(), [], 'web');
+        app(\Illuminate\Cache\RateLimiter::class)->clear(sha1((string) $user->getKey()));
+    }
+
+    private function logoutSession(array $worker, int $number, CarbonImmutable $checkIn, ?CarbonImmutable $checkOut = null): int
+    {
+        return DB::table('attendance_sessions')->insertGetId([
+            'attendance_day_id' => $worker['day_id'], 'employee_id' => $worker['employee_id'],
+            'session_number' => $number,
+            'check_in_at_utc' => $checkIn->format('Y-m-d H:i:s.u'),
+            'check_out_at_utc' => $checkOut?->format('Y-m-d H:i:s.u'),
+            'check_out_source' => $checkOut === null ? null : 'manual_entry',
+            'work_mode' => 'remote', 'status' => 'active',
+        ]);
+    }
+
+    public function test_task_time_day_can_be_scoped_to_one_attendance_session(): void
+    {
+        // Yash 2026-12-14: second same-day clock-out pre-filled the morning
+        // session's tracked time, blowing the per-session cap.
+        $worker = $this->logoutWorker('scope');
+        $now = $worker['now'];
+        $projectId = DB::table('projects')->insertGetId(['name' => 'Scope Project', 'project_code' => 'SC-1']);
+        $taskId = DB::table('project_tasks')->insertGetId([
+            'project_id' => $projectId, 'title' => 'Scope task', 'task_code' => 'SC-T1',
+            'assigned_employee_id' => $worker['employee_id'],
+        ]);
+        $morning = $this->logoutSession($worker, 1, $now->subMinutes(240), $now->subMinutes(120));
+        $afternoon = $this->logoutSession($worker, 2, $now->subMinutes(50));
+        $morningInterval = DB::table('employee_task_time_intervals')->insertGetId([
+            'employee_id' => $worker['employee_id'], 'project_id' => $projectId, 'project_task_id' => $taskId,
+            'attendance_day_id' => $worker['day_id'], 'attendance_session_id' => $morning,
+            'started_at_utc' => $now->subMinutes(230)->format('Y-m-d H:i:s.u'),
+            'ended_at_utc' => $now->subMinutes(140)->format('Y-m-d H:i:s.u'), 'end_reason' => 'stopped',
+        ]);
+        $afternoonInterval = DB::table('employee_task_time_intervals')->insertGetId([
+            'employee_id' => $worker['employee_id'], 'project_id' => $projectId, 'project_task_id' => $taskId,
+            'attendance_day_id' => $worker['day_id'], 'attendance_session_id' => $afternoon,
+            'started_at_utc' => $now->subMinutes(45)->format('Y-m-d H:i:s.u'),
+            'ended_at_utc' => $now->subMinutes(15)->format('Y-m-d H:i:s.u'), 'end_reason' => 'stopped',
+        ]);
+
+        // Another employee's session must never leak through the scope.
+        $other = $this->logoutWorker('scope-other');
+        $otherSession = $this->logoutSession($other, 1, $now->subMinutes(50));
+        DB::table('employee_task_time_intervals')->insert([
+            'employee_id' => $other['employee_id'], 'project_id' => $projectId, 'project_task_id' => $taskId,
+            'attendance_day_id' => $other['day_id'], 'attendance_session_id' => $otherSession,
+            'started_at_utc' => $now->subMinutes(40)->format('Y-m-d H:i:s.u'),
+            'ended_at_utc' => $now->subMinutes(10)->format('Y-m-d H:i:s.u'), 'end_reason' => 'stopped',
+        ]);
+        $this->actAsLogoutWorker($worker['user']);
+
+        $url = "/api/v1/attendance/me/task-time/days/{$worker['work_date']}";
+
+        // Without the param: whole-day behaviour is unchanged.
+        $whole = $this->getJson($url)->assertOk();
+        $this->assertSame([$morningInterval, $afternoonInterval],
+            array_column($whole->json('data.intervals'), 'id'));
+        $this->assertSame(7200, $whole->json('data.recorded_task_seconds'));
+        $this->assertNull($whole->json('data.attendance_session_id'));
+
+        // With the param: only the afternoon session's interval and totals.
+        $scoped = $this->getJson("{$url}?attendance_session_id={$afternoon}")->assertOk();
+        $this->assertSame([$afternoonInterval], array_column($scoped->json('data.intervals'), 'id'));
+        $this->assertSame($afternoon, $scoped->json('data.attendance_session_id'));
+        $this->assertSame($afternoon, $scoped->json('data.intervals.0.attendance_session_id'));
+        $this->assertSame(1800, $scoped->json('data.recorded_task_seconds'));
+        $this->assertSame(3000, $scoped->json('data.eligible_work_seconds'));
+        $this->assertSame(1200, $scoped->json('data.unallocated_work_seconds'));
+
+        // Another employee's session id: 404, no intervals leaked.
+        $this->getJson("{$url}?attendance_session_id={$otherSession}")->assertNotFound();
+        // A malformed scope is a validation error, not a silent whole day.
+        $this->getJson("{$url}?attendance_session_id=abc")
+            ->assertUnprocessable()->assertJsonValidationErrors('attendance_session_id');
+    }
+
+    public function test_second_same_day_clock_out_appends_only_its_own_summary_without_duplicates(): void
+    {
+        $worker = $this->logoutWorker('second', '2026-12-14 06:00:00');
+        $now = $worker['now'];
+        $projectId = DB::table('projects')->insertGetId(['name' => 'Second Project', 'project_code' => 'SE-1']);
+        $taskId = DB::table('project_tasks')->insertGetId([
+            'project_id' => $projectId, 'title' => 'Second task', 'task_code' => 'SE-T1',
+            'assigned_employee_id' => $worker['employee_id'], 'assigned_by_user_id' => $worker['user']->id,
+        ]);
+        DB::table('project_members')->insert([
+            'project_id' => $projectId, 'employee_id' => $worker['employee_id'], 'status' => 'active',
+            'effective_from_utc' => $now->subDay()->format('Y-m-d H:i:s.u'),
+        ]);
+
+        // Morning session: clock out with its own 90-minute summary.
+        $morning = $this->logoutSession($worker, 1, $now->subMinutes(120));
+        DB::table('employee_task_time_intervals')->insert([
+            'employee_id' => $worker['employee_id'], 'project_id' => $projectId, 'project_task_id' => $taskId,
+            'attendance_day_id' => $worker['day_id'], 'attendance_session_id' => $morning,
+            'started_at_utc' => $now->subMinutes(110)->format('Y-m-d H:i:s.u'),
+            'ended_at_utc' => $now->subMinutes(20)->format('Y-m-d H:i:s.u'), 'end_reason' => 'stopped',
+        ]);
+        $this->postJson("/api/v1/attendance/work-sessions/{$morning}/end", [
+            'work_summary' => [['project_task_id' => $taskId, 'minutes' => 90, 'work_done' => 'Morning session work on the task.']],
+        ])->assertOk()->assertJsonPath('data.work_summary_outcome.tcr_total_minutes', 90);
+
+        // Afternoon session (the Yash case): pre-fill is session-scoped, so
+        // its 30 minutes fit the ~50-minute cap and append exactly once.
+        $later = $now->addMinutes(120);
+        CarbonImmutable::setTestNow($later);
+        \Carbon\Carbon::setTestNow($later);
+        $afternoon = $this->logoutSession($worker, 2, $later->subMinutes(50));
+        $afternoonInterval = DB::table('employee_task_time_intervals')->insertGetId([
+            'employee_id' => $worker['employee_id'], 'project_id' => $projectId, 'project_task_id' => $taskId,
+            'attendance_day_id' => $worker['day_id'], 'attendance_session_id' => $afternoon,
+            'started_at_utc' => $later->subMinutes(45)->format('Y-m-d H:i:s.u'),
+            'ended_at_utc' => $later->subMinutes(15)->format('Y-m-d H:i:s.u'), 'end_reason' => 'stopped',
+        ]);
+        $scoped = $this->getJson("/api/v1/attendance/me/task-time/days/{$worker['work_date']}?attendance_session_id={$afternoon}")
+            ->assertOk();
+        $this->assertSame([$afternoonInterval], array_column($scoped->json('data.intervals'), 'id'));
+
+        app(\Illuminate\Cache\RateLimiter::class)->clear(sha1((string) $worker['user']->getKey()));
+        $this->postJson("/api/v1/attendance/work-sessions/{$afternoon}/end", [
+            'work_summary' => [['project_task_id' => $taskId, 'minutes' => 30, 'work_done' => 'Afternoon session work on the task.']],
+        ])->assertOk()
+            ->assertJsonPath('data.work_summary_outcome.tcr_status', 'draft')
+            ->assertJsonPath('data.work_summary_outcome.entries_added', 1)
+            ->assertJsonPath('data.work_summary_outcome.tcr_total_minutes', 120);
+
+        $report = DB::table('daily_tcr_reports')->where('employee_id', $worker['employee_id'])->first();
+        $this->assertSame('draft', $report->status);
+        $entries = DB::table('tcr_entries')->where('daily_tcr_report_id', $report->id)
+            ->orderBy('entry_number')->get();
+        $this->assertCount(2, $entries);
+        $this->assertSame([90, 30], $entries->map(fn ($entry): int => (int) $entry->duration_minutes)->all());
+        $this->assertSame(120, (int) $entries->sum('duration_minutes'));
+    }
+
+    public function test_logout_append_accepts_own_task_without_project_membership_but_not_another_employees(): void
+    {
+        $worker = $this->logoutWorker('member');
+        $now = $worker['now'];
+        $session = $this->logoutSession($worker, 1, $now->subMinutes(59));
+
+        // Own task, directly assigned, but NO project_members row and NO
+        // project_task_assignments row.
+        $ownProjectId = DB::table('projects')->insertGetId(['name' => 'Own Project', 'project_code' => 'OW-1']);
+        $ownTaskId = DB::table('project_tasks')->insertGetId([
+            'project_id' => $ownProjectId, 'title' => 'Own task', 'task_code' => 'OW-T1',
+            'assigned_employee_id' => $worker['employee_id'], 'assigned_by_user_id' => $worker['user']->id,
+        ]);
+        // Own task via an assignment row only, still no membership row.
+        $assignedProjectId = DB::table('projects')->insertGetId(['name' => 'Assigned Project', 'project_code' => 'OW-2']);
+        $assignedTaskId = DB::table('project_tasks')->insertGetId([
+            'project_id' => $assignedProjectId, 'title' => 'Assigned task', 'task_code' => 'OW-T2',
+        ]);
+        DB::table('project_task_assignments')->insert([
+            'project_task_id' => $assignedTaskId, 'employee_id' => $worker['employee_id'],
+            'assigned_by_user_id' => $worker['user']->id,
+            'effective_from_utc' => $now->subDay()->format('Y-m-d H:i:s.u'),
+        ]);
+        // Another employee's task: still rejected, session stays open, and
+        // the error is keyed for the clock-out form (work_summary.*).
+        $otherEmployeeId = DB::table('employees')->insertGetId([
+            'employee_number' => 'EMP-MEMBER-OTHER', 'full_name' => 'Member Other',
+            'official_email' => 'member-other@example.com', 'status' => 'active',
+        ]);
+        $otherProjectId = DB::table('projects')->insertGetId(['name' => 'Other Project', 'project_code' => 'OW-3']);
+        $otherTaskId = DB::table('project_tasks')->insertGetId([
+            'project_id' => $otherProjectId, 'title' => 'Other task', 'task_code' => 'OW-T3',
+            'assigned_employee_id' => $otherEmployeeId,
+        ]);
+        $this->postJson("/api/v1/attendance/work-sessions/{$session}/end", [
+            'work_summary' => [['project_task_id' => $otherTaskId, 'minutes' => 10, 'work_done' => 'Claiming another employee task.']],
+        ])->assertUnprocessable()->assertJsonValidationErrors('work_summary.0.project_id');
+        $this->assertNull(DB::table('attendance_sessions')->where('id', $session)->value('check_out_at_utc'));
+
+        // The relaxation is logout-append only: the general TCR editor still
+        // requires project membership for the same own task.
+        try {
+            app(\App\Services\Attendance\TcrDraftService::class)->save($worker['user']->fresh(), $worker['work_date'], [[
+                'project_id' => $ownProjectId, 'project_task_id' => $ownTaskId,
+                'work_description' => 'Editor entry without membership', 'hours' => 0, 'minutes' => 10,
+            ]]);
+            $this->fail('The TCR editor must still require project membership.');
+        } catch (\Illuminate\Validation\ValidationException $exception) {
+            $this->assertArrayHasKey('entries.0.project_id', $exception->errors());
+        }
+
+        app(\Illuminate\Cache\RateLimiter::class)->clear(sha1((string) $worker['user']->getKey()));
+        $this->postJson("/api/v1/attendance/work-sessions/{$session}/end", [
+            'work_summary' => [
+                ['project_task_id' => $ownTaskId, 'minutes' => 20, 'work_done' => 'Worked on my directly assigned task.'],
+                ['project_task_id' => $assignedTaskId, 'minutes' => 10, 'work_done' => 'Worked on my assignment-row task.'],
+            ],
+        ])->assertOk()->assertJsonPath('data.work_summary_outcome.tcr_total_minutes', 30);
+        $this->assertNotNull(DB::table('attendance_sessions')->where('id', $session)->value('check_out_at_utc'));
+        $this->assertSame(30, (int) DB::table('tcr_entries')->where('employee_id', $worker['employee_id'])->sum('duration_minutes'));
+    }
+
+    public function test_submitted_tcr_clock_out_falls_back_even_when_entry_would_fail_validation(): void
+    {
+        $worker = $this->logoutWorker('submitted');
+        $now = $worker['now'];
+        $session = $this->logoutSession($worker, 1, $now->subMinutes(59));
+
+        $reportId = DB::table('daily_tcr_reports')->insertGetId([
+            'employee_id' => $worker['employee_id'], 'work_date' => $worker['work_date'],
+            'work_timezone' => 'Asia/Kolkata', 'version' => 1, 'status' => 'submitted',
+            'submitted_by_user_id' => $worker['user']->id,
+            'submitted_at_utc' => $now->subMinutes(30)->format('Y-m-d H:i:s.u'),
+            'created_at' => $now->subHour(), 'updated_at' => $now->subMinutes(30),
+        ]);
+        DB::table('tcr_entries')->insert([
+            'daily_tcr_report_id' => $reportId, 'employee_id' => $worker['employee_id'],
+            'entry_number' => 1, 'work_description' => 'Already submitted work',
+            'duration_minutes' => 60, 'created_at' => $now->subHour(), 'updated_at' => $now->subHour(),
+        ]);
+        // A previously submitted session summary: the fallback reset to
+        // draft must clear its submission stamps.
+        DB::table('attendance_session_work_summaries')->insert([
+            'attendance_session_id' => $session, 'attendance_day_id' => $worker['day_id'],
+            'employee_id' => $worker['employee_id'], 'status' => 'submitted', 'version' => 1,
+            'completed_work' => 'Earlier submitted summary', 'regular_minutes' => 5,
+            'submitted_by_user_id' => $worker['user']->id,
+            'submitted_at_utc' => $now->subMinutes(20)->format('Y-m-d H:i:s.u'),
+            'created_at' => $now->subMinutes(20), 'updated_at' => $now->subMinutes(20),
+        ]);
+
+        // Membership-failing entry (another employee's task, no membership):
+        // before the fix this 422'd in normalizeEntries and blocked
+        // clock-out; now the submitted check runs first and falls back.
+        $otherEmployeeId = DB::table('employees')->insertGetId([
+            'employee_number' => 'EMP-SUBMITTED-OTHER', 'full_name' => 'Submitted Other',
+            'official_email' => 'submitted-other@example.com', 'status' => 'active',
+        ]);
+        $otherProjectId = DB::table('projects')->insertGetId(['name' => 'Submitted Other Project', 'project_code' => 'SU-1']);
+        $otherTaskId = DB::table('project_tasks')->insertGetId([
+            'project_id' => $otherProjectId, 'title' => 'Submitted other task', 'task_code' => 'SU-T1',
+            'assigned_employee_id' => $otherEmployeeId,
+        ]);
+
+        $this->postJson("/api/v1/attendance/work-sessions/{$session}/end", [
+            'work_summary' => [['project_task_id' => $otherTaskId, 'minutes' => 20, 'work_done' => 'Late work after TCR submission.']],
+        ])->assertOk()
+            ->assertJsonPath('data.work_summary_outcome.tcr_status', 'submitted')
+            ->assertJsonPath('data.work_summary_outcome.entries_added', 0)
+            ->assertJsonPath('data.work_summary_outcome.total_minutes', 20);
+        $this->assertNotNull(DB::table('attendance_sessions')->where('id', $session)->value('check_out_at_utc'));
+
+        $fallback = DB::table('attendance_session_work_summaries')
+            ->where('attendance_session_id', $session)->first();
+        $this->assertSame('draft', $fallback->status);
+        $this->assertNull($fallback->submitted_at_utc);
+        $this->assertNull($fallback->submitted_by_user_id);
+        $this->assertSame(20, (int) $fallback->regular_minutes);
+        $this->assertStringContainsString('Late work after TCR submission.', $fallback->completed_work);
+
+        // The submitted TCR itself is untouched.
+        $this->assertSame(1, DB::table('tcr_entries')->where('daily_tcr_report_id', $reportId)->count());
+        $this->assertSame(60, (int) DB::table('tcr_entries')->where('daily_tcr_report_id', $reportId)->sum('duration_minutes'));
+    }
+
+    public function test_long_logout_note_is_truncated_in_work_description_but_kept_full_in_work_completed(): void
+    {
+        $worker = $this->logoutWorker('longnote');
+        $session = $this->logoutSession($worker, 1, $worker['now']->subMinutes(59));
+        $note = str_repeat('Detailed logout note. ', 75); // 1650 chars, trimmed below
+        $note = mb_substr(trim($note), 0, 1500);
+        $this->assertSame(1500, mb_strlen($note));
+
+        $this->postJson("/api/v1/attendance/work-sessions/{$session}/end", [
+            'work_summary' => [['minutes' => 10, 'work_done' => $note]],
+        ])->assertOk()->assertJsonPath('data.work_summary_outcome.tcr_status', 'draft');
+
+        $entry = DB::table('tcr_entries')->where('employee_id', $worker['employee_id'])->first();
+        $this->assertSame(1000, mb_strlen($entry->work_description));
+        $this->assertSame($note, $entry->work_completed);
+    }
+
     public function test_activity_sync_rejects_a_non_system_work_lease(): void
     {
         // Yash's check (2026-12-13): an employee who works ONLY in Non
@@ -1956,8 +2341,11 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         // and Electron tracked nothing. The heartbeat withheld the
         // collection lease pending office location verification, violating
         // the rule that outside the shift no location may be demanded.
-        // No shift is assigned in this fixture, so the moment is outside
-        // the shift and the lease must issue with no location at all.
+        // Pin the clock after the common shift (office hours 09:00-18:00):
+        // the lease must issue with no location at all.
+        $afterHours = CarbonImmutable::parse('2026-12-14 20:00:00', 'Asia/Kolkata');
+        CarbonImmutable::setTestNow($afterHours);
+        \Carbon\Carbon::setTestNow($afterHours);
         $fixture = $this->bindingResilienceFixture('lease');
         $this->putConfirmedBinding($fixture);
         $now = CarbonImmutable::now('UTC');
@@ -2002,7 +2390,11 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         // Disconnect gap (2026-12-13 23:08 IST): heartbeat loss opened a
         // NON_SYSTEM_WORK desktop-disconnected gap; the next heartbeat with
         // a valid binding closes it and resumes SYSTEM_WORK in the same
-        // cycle, so collection is authorized again immediately.
+        // cycle, so collection is authorized again immediately. Pinned
+        // after the common shift so no office location sample is demanded.
+        $afterHours = CarbonImmutable::parse('2026-12-14 20:00:00', 'Asia/Kolkata');
+        CarbonImmutable::setTestNow($afterHours);
+        \Carbon\Carbon::setTestNow($afterHours);
         $fixture = $this->bindingResilienceFixture('gap');
         $this->putConfirmedBinding($fixture);
         $now = CarbonImmutable::now('UTC');
@@ -2057,6 +2449,196 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         $this->assertNull($modes[2]->ended_at_utc);
         $this->assertNull(DB::table('attendance_sessions')->where('id', $sessionId)->value('check_out_at_utc'));
         $this->assertSame(1, DB::table('audit_logs')->where('action', 'attendance.work_mode.desktop_reconnected')->count());
+    }
+
+    // ---- Lease authorization reasons (2026-12-14 Yash video) ----
+    // Companion showed "Browser session linked; collection paused" +
+    // generic "server has not authorized" while he was simply not
+    // clocked in (session 16 out 12:13 IST, no new clock-in). Every
+    // heartbeat must now carry the exact machine code + next action.
+
+    private function leaseHeartbeat(array $fixture, CarbonImmutable $now, array $extra = []): array
+    {
+        return app(\App\Services\Desktop\DesktopDeviceService::class)->heartbeat(
+            $fixture['user']->fresh(),
+            \App\Models\DesktopDevice::query()->findOrFail($fixture['device_id']),
+            [
+                'activity_state' => 'system_active',
+                'client_time_utc' => $now->format('Y-m-d\TH:i:s.u\Z'),
+                'system_access_session_id' => $fixture['access_session_id'],
+                'location_sharing_enabled' => false,
+                ...$extra,
+            ],
+            202,
+        );
+    }
+
+    private function leaseSession(array $fixture, CarbonImmutable $now, string $workMode, string $activityMode, ?string $category = null): int
+    {
+        $dayId = DB::table('attendance_days')->insertGetId([
+            'employee_id' => $fixture['employee_id'],
+            'work_date' => $now->setTimezone('Asia/Kolkata')->toDateString(),
+            'work_timezone' => 'Asia/Kolkata', 'status' => 'open',
+        ]);
+        $sessionId = DB::table('attendance_sessions')->insertGetId([
+            'attendance_day_id' => $dayId, 'employee_id' => $fixture['employee_id'],
+            'check_in_at_utc' => $now->subMinutes(10)->format('Y-m-d H:i:s.u'),
+            'work_mode' => $workMode, 'status' => 'active',
+            'desktop_device_id' => $fixture['device_id'],
+        ]);
+        DB::table('attendance_work_mode_intervals')->insert([
+            'employee_id' => $fixture['employee_id'], 'attendance_day_id' => $dayId,
+            'attendance_session_id' => $sessionId, 'mode' => $activityMode,
+            'non_system_category' => $category,
+            'started_at_utc' => $now->subMinutes(9)->format('Y-m-d H:i:s.u'),
+        ]);
+
+        return $sessionId;
+    }
+
+    public function test_heartbeat_without_clock_in_reports_no_active_session_and_records_app_version(): void
+    {
+        $now = CarbonImmutable::parse('2026-12-14T08:36:00Z'); // Mon 14:06 IST
+        CarbonImmutable::setTestNow($now);
+        \Carbon\Carbon::setTestNow($now);
+        $fixture = $this->bindingResilienceFixture('noclockin');
+        $this->putConfirmedBinding($fixture);
+
+        $response = $this->leaseHeartbeat($fixture, $now, ['app_version' => '0.1.17']);
+
+        $this->assertTrue($response['browser_session_active']);
+        $this->assertFalse($response['authorized_for_collection']);
+        $this->assertSame('NO_ACTIVE_SESSION', $response['authorization_reason_code']);
+        $this->assertStringContainsString('not clocked in', $response['authorization_message']);
+        $this->assertStringContainsString('Clock in', $response['authorization_next_action']);
+        $this->assertNull($response['offline_authorization']);
+        $this->assertSame('0.1.17', DB::table('desktop_devices')->where('id', $fixture['device_id'])->value('app_version'));
+    }
+
+    public function test_heartbeat_non_system_work_reports_reason_then_system_work_wfh_authorizes_in_office_hours(): void
+    {
+        $now = CarbonImmutable::parse('2026-12-14T04:30:00Z'); // Mon 10:00 IST, common shift 09-18
+        CarbonImmutable::setTestNow($now);
+        \Carbon\Carbon::setTestNow($now);
+        $fixture = $this->bindingResilienceFixture('wfhlease');
+        $this->putConfirmedBinding($fixture);
+        DB::table('employee_wfh_requests')->insert([
+            'employee_id' => $fixture['employee_id'], 'status' => 'approved',
+            'starts_at_utc' => $now->subDay()->format('Y-m-d H:i:s.u'),
+            'ends_at_utc' => $now->addDay()->format('Y-m-d H:i:s.u'),
+        ]);
+        $sessionId = $this->leaseSession($fixture, $now, 'remote', 'NON_SYSTEM_WORK', 'meeting');
+
+        $response = $this->leaseHeartbeat($fixture, $now);
+        $this->assertFalse($response['authorized_for_collection']);
+        $this->assertSame('NON_SYSTEM_WORK', $response['authorization_reason_code']);
+        $this->assertSame('non_system_work', $response['work_state']);
+        $this->assertSame('meeting', $response['non_system_category']);
+        $this->assertSame($sessionId, $response['attendance_session_id']);
+
+        DB::table('attendance_work_mode_intervals')->where('attendance_session_id', $sessionId)
+            ->update(['ended_at_utc' => $now->format('Y-m-d H:i:s.u'), 'ended_reason' => 'switched']);
+        $dayId = (int) DB::table('attendance_sessions')->where('id', $sessionId)->value('attendance_day_id');
+        DB::table('attendance_work_mode_intervals')->insert([
+            'employee_id' => $fixture['employee_id'], 'attendance_day_id' => $dayId,
+            'attendance_session_id' => $sessionId, 'mode' => 'SYSTEM_WORK',
+            'started_at_utc' => $now->format('Y-m-d H:i:s.u'),
+        ]);
+
+        $response = $this->leaseHeartbeat($fixture, $now);
+        $this->assertTrue($response['authorized_for_collection']);
+        $this->assertSame('AUTHORIZED', $response['authorization_reason_code']);
+        $this->assertNotNull($response['offline_authorization']);
+        $this->assertFalse($response['location_sample_required']);
+    }
+
+    public function test_heartbeat_break_pauses_lease_with_reason_and_resume_reauthorizes(): void
+    {
+        $now = CarbonImmutable::parse('2026-12-14T15:30:00Z'); // Mon 21:00 IST, after hours
+        CarbonImmutable::setTestNow($now);
+        \Carbon\Carbon::setTestNow($now);
+        $fixture = $this->bindingResilienceFixture('breaklease');
+        $this->putConfirmedBinding($fixture);
+        $sessionId = $this->leaseSession($fixture, $now, 'office', 'SYSTEM_WORK');
+        $breakId = DB::table('attendance_break_sessions')->insertGetId([
+            'attendance_session_id' => $sessionId, 'employee_id' => $fixture['employee_id'],
+            'break_type' => 'unscheduled', 'started_at_utc' => $now->subMinutes(5)->format('Y-m-d H:i:s.u'),
+            'status' => 'active',
+        ]);
+
+        $response = $this->leaseHeartbeat($fixture, $now);
+        $this->assertFalse($response['authorized_for_collection']);
+        $this->assertSame('ON_BREAK', $response['authorization_reason_code']);
+        $this->assertSame('break', $response['work_state']);
+
+        DB::table('attendance_break_sessions')->where('id', $breakId)->update([
+            'status' => 'ended', 'ended_at_utc' => $now->format('Y-m-d H:i:s.u'),
+        ]);
+        $response = $this->leaseHeartbeat($fixture, $now);
+        $this->assertTrue($response['authorized_for_collection']);
+        $this->assertSame('AUTHORIZED', $response['authorization_reason_code']);
+    }
+
+    public function test_remote_system_work_needs_wfh_in_office_hours_but_not_after_hours(): void
+    {
+        // In common-shift hours, Remote without approved WFH: no lease,
+        // exact reason (never a generic refusal).
+        $now = CarbonImmutable::parse('2026-12-14T04:30:00Z'); // Mon 10:00 IST
+        CarbonImmutable::setTestNow($now);
+        \Carbon\Carbon::setTestNow($now);
+        $fixture = $this->bindingResilienceFixture('nowfh');
+        $this->putConfirmedBinding($fixture);
+        $this->leaseSession($fixture, $now, 'remote', 'SYSTEM_WORK');
+
+        $response = $this->leaseHeartbeat($fixture, $now);
+        $this->assertFalse($response['authorized_for_collection']);
+        $this->assertSame('WFH_APPROVAL_MISSING', $response['authorization_reason_code']);
+        $this->assertSame('remote', $response['session_work_mode']);
+
+        // After hours the same Remote overtime clock-in from home must
+        // authorize with no WFH approval and no location (overtime rule).
+        $night = CarbonImmutable::parse('2026-12-14T15:30:00Z'); // Mon 21:00 IST
+        CarbonImmutable::setTestNow($night);
+        \Carbon\Carbon::setTestNow($night);
+        $nightFixture = $this->bindingResilienceFixture('nightremote');
+        $this->putConfirmedBinding($nightFixture);
+        $this->leaseSession($nightFixture, $night, 'remote', 'SYSTEM_WORK');
+
+        $response = $this->leaseHeartbeat($nightFixture, $night);
+        $this->assertTrue($response['authorized_for_collection']);
+        $this->assertSame('AUTHORIZED', $response['authorization_reason_code']);
+        $this->assertNotNull($response['offline_authorization']);
+        $this->assertFalse($response['location_sample_required']);
+    }
+
+    public function test_sync_rejection_carries_machine_readable_error_code(): void
+    {
+        // Interval recorded during user-chosen Non-System Work (the shape
+        // of retained rejected rows): 422 + INTERVAL_OUTSIDE_SYSTEM_WORK.
+        // Common-shift resolver (parallel work) reads shifts.code; the
+        // fixture schema may not carry it yet.
+        if (! Schema::hasColumn('shifts', 'code')) {
+            Schema::table('shifts', function (Blueprint $table): void {
+                $table->string('code')->nullable();
+                $table->unsignedInteger('version')->default(1);
+                $table->unsignedInteger('break_duration_minutes')->default(45);
+            });
+        }
+        $fixture = $this->lateSyncFixture('rejectcode');
+        $now = $fixture['now'];
+        // Close the desktop-disconnected gap into a meeting segment so the
+        // buffered interval is outside authorized System Work time.
+        DB::table('attendance_work_mode_intervals')->where('id', $fixture['gap_id'])
+            ->update(['non_system_category' => 'meeting']);
+        try {
+            $this->syncLateInterval($fixture, $now->subMinutes(90), $now->subMinutes(85));
+            $this->fail('Interval outside System Work must be rejected.');
+        } catch (\Illuminate\Validation\ValidationException $exception) {
+            $this->assertSame(422, $exception->status);
+            $payload = json_decode((string) $exception->response?->getContent(), true);
+            $this->assertSame('INTERVAL_OUTSIDE_SYSTEM_WORK', $payload['error_code'] ?? null);
+            $this->assertStringContainsString('Non-System Work', (string) ($payload['message'] ?? ''));
+        }
     }
 
     /** @return array<string, mixed> */

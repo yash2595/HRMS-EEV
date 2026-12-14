@@ -64,7 +64,7 @@ class AttendancePolicyEngine
             if (($input['attendance_session_start'] ?? false) === true
                 && $location === 'INSIDE'
                 && ($config['pending_login_on_missing_shift'] ?? false) === true) {
-                return $this->decision(true, 'UNKNOWN', $location, false, 'NO_SHIFT_ASSIGNED', null, 'ASSIGN_SHIFT',
+                return $this->decision(true, 'UNKNOWN', $location, false, 'NO_SHIFT_ASSIGNED', null, 'CONTACT_HR',
                     ['NO_SHIFT_ASSIGNED', 'PENDING_REVIEW'], $policyVersion);
             }
 

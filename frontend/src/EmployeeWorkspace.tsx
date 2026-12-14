@@ -4,7 +4,12 @@ import { Link } from 'react-router-dom';
 import { ApiError, api } from './api';
 import { captureLoginLocation, formatLocationCaptureError } from './auth';
 import { attendanceDaysFromResponse } from './EmployeeWorkspacePages';
-import { ClockOutWorkSummaryForm, type LogoutWorkSummaryEntry } from './ClockOutWorkSummary';
+import {
+  ClockOutWorkSummaryForm,
+  composeOvertimeReport,
+  isOvertimeSessionFor,
+  type LogoutWorkSummaryEntry,
+} from './ClockOutWorkSummary';
 import { useLiveUpdates } from './liveUpdates';
 import {
   DonutChart,
@@ -101,6 +106,10 @@ export function EmployeeWorkspaceDashboard({
   const weekFrom = istDate(-6);
 
   const [workModeChoice, setWorkModeChoice] = useState<'office' | 'remote'>(() => (officeId ? 'office' : 'remote'));
+  // True once the employee picks Office/WFH themselves — the WFH-approval
+  // auto-default below must never override an explicit choice.
+  const [workModeTouched, setWorkModeTouched] = useState(false);
+  const chooseWorkMode = (mode: 'office' | 'remote') => { setWorkModeTouched(true); setWorkModeChoice(mode); };
   const effectiveWorkMode: 'office' | 'remote' = workModeChoice === 'office' && !officeId ? 'remote' : workModeChoice;
   const [activityModeOverride, setActivityModeOverride] = useState<'SYSTEM_WORK' | 'NON_SYSTEM_WORK' | null>(null);
   const [queueTab, setQueueTab] = useState<'meetings' | 'tasks'>('meetings');
@@ -115,6 +124,7 @@ export function EmployeeWorkspaceDashboard({
   // the Team Lead after the session closes.
   const [clockOutSummaryOpen, setClockOutSummaryOpen] = useState(false);
   const [clockOutServerError, setClockOutServerError] = useState<string | null>(null);
+  const [clockOutFieldErrors, setClockOutFieldErrors] = useState<Record<string, string[]> | null>(null);
   const [pendingOvertimeReport, setPendingOvertimeReport] = useState<{ dayId: number; sessionId: number; workSummary: string } | null>(null);
 
   const dashboardQuery = useQuery({
@@ -245,21 +255,13 @@ export function EmployeeWorkspaceDashboard({
   // after hours. No office.hours setting is required: the server falls
   // back to the employee/common schedule for is_after_hours, and the
   // check-in comparison uses the effective start/end window it returns.
-  const isOvertimeSession = (() => {
-    if (!activeSession) return false;
-    if (officeHours?.is_after_hours === true) return true;
-    const checkInMs = utcMilliseconds(activeSession.check_in_at_utc);
-    if (!Number.isFinite(checkInMs)) return false;
-    const start = officeHours?.start ?? '09:00';
-    const end = officeHours?.end ?? '18:00';
-    const local = new Date(checkInMs + 5.5 * 60 * 60 * 1000); // IST (Asia/Kolkata, no DST)
-    // No weekend shortcut: the common shift may cover all 7 days, and the
-    // server flag already reports weekly-off/holiday as after-hours.
-    const minutes = local.getUTCHours() * 60 + local.getUTCMinutes();
-    const [startH, startM] = start.split(':').map(Number);
-    const [endH, endM] = end.split(':').map(Number);
-    return minutes < startH * 60 + startM || minutes >= endH * 60 + endM;
-  })();
+  const isOvertimeSession = isOvertimeSessionFor(activeSession?.check_in_at_utc, officeHours);
+  // The session's own attendance day (yesterday when it crossed midnight),
+  // not necessarily today — the summary pre-fill must use this date.
+  const activeSessionDay = useMemo(
+    () => (activeSession ? days.find((d) => d.sessions.some((session) => session.id === activeSession.id)) ?? null : null),
+    [days, activeSession],
+  );
   const activeBreak = useMemo(
     () => activeSession?.breaks.find((b) => b.ended_at_utc === null) ?? null,
     [activeSession],
@@ -292,6 +294,26 @@ export function EmployeeWorkspaceDashboard({
     retry: false,
   });
   const activityMode = activityModeOverride ?? currentWorkModeQuery.data?.data?.mode ?? 'SYSTEM_WORK';
+
+  // Clock-in location default: an approved WFH period covering right now
+  // means Remote/WFH is pre-selected (defaulting to Office at home traps
+  // the employee in the geofence block). After-hours alone does NOT default
+  // to Remote: a remote session's tracking lease requires WFH approval, so
+  // after-hours overtime without approval must stay Office-mode (no location
+  // is demanded after hours) or tracking would never start.
+  const wfhRequestsQuery = useQuery({
+    queryKey: ['employee-wfh-requests-clockin'],
+    queryFn: () => api<{ data?: { status?: string; starts_at_utc?: string; ends_at_utc?: string }[] }>('/api/v1/wfh-requests?per_page=30'),
+    staleTime: 60_000,
+    retry: false,
+  });
+  const wfhApprovedNow = (Array.isArray(wfhRequestsQuery.data?.data) ? wfhRequestsQuery.data.data : [])
+    .some((r) => r.status === 'approved'
+      && Date.parse(r.starts_at_utc ?? '') <= Date.now()
+      && Date.parse(r.ends_at_utc ?? '') > Date.now());
+  useEffect(() => {
+    if (!activeSession && !workModeTouched && wfhApprovedNow) setWorkModeChoice('remote');
+  }, [activeSession, workModeTouched, wfhApprovedNow]);
 
   // Live updates (SSE) + polling fallback: the SSE stream only triggers early
   // refetches of the queries below. Every refetchInterval above stays exactly
@@ -640,6 +662,7 @@ export function EmployeeWorkspaceDashboard({
         setActivityModeOverride(null);
         setClockOutSummaryOpen(false);
         setClockOutServerError(null);
+        setClockOutFieldErrors(null);
       }
       if (kind === 'checkin' && response.activityStarted !== true && typeof response.activityError === 'string') {
         setActionNotice({ text: `${label} ${response.activityError}`, error: true });
@@ -651,7 +674,7 @@ export function EmployeeWorkspaceDashboard({
         ? ` ${summaryOutcome.note}`
         : '';
       const notice = kind === 'checkin' && policyOutcome.count_reason === 'NO_SHIFT_ASSIGNED'
-        ? `${label} No shift is assigned, so today's attendance is saved pending review and won't count toward approved shift time. Ask your team lead or HR to assign your shift.`
+        ? `${label} Today's attendance is saved pending review and won't count toward common-shift time yet. Please contact HR.`
         : locationOutcome.geofence_test_bypassed === true
           ? `${label} Temporary geofence test mode was used; this location is pending review.`
           : `${label}${summaryNote}`;
@@ -699,7 +722,14 @@ export function EmployeeWorkspaceDashboard({
       // summary form open with the server's message inside it, so the
       // employee can correct the entries and retry — the session is still
       // open on the server.
-      if (kind === 'checkout') setClockOutServerError(message);
+      if (kind === 'checkout') {
+        setClockOutServerError(message);
+        // Row-level server errors (work_summary.N.*) map onto the form rows.
+        setClockOutFieldErrors(err instanceof ApiError ? err.errors ?? null : null);
+        // The session is still open; a stale overtime report must never be
+        // sent for a later, unrelated clock-out.
+        setPendingOvertimeReport(null);
+      }
       setActionNotice({ text: message, error: true });
     },
   });
@@ -711,6 +741,7 @@ export function EmployeeWorkspaceDashboard({
   // Team Lead after the session closes (see onSuccess).
   const requestClockOut = () => {
     setClockOutServerError(null);
+    setClockOutFieldErrors(null);
     setClockOutSummaryOpen(true);
   };
 
@@ -718,18 +749,19 @@ export function EmployeeWorkspaceDashboard({
     if (!activeSession) return;
     // The session's own attendance day (yesterday when it crossed
     // midnight), not necessarily today's record.
-    const sessionDay = days.find((d) => d.sessions.some((s) => s.id === activeSession.id)) ?? todayRecord;
+    const sessionDay = activeSessionDay ?? todayRecord;
     if (isOvertimeSession && sessionDay) {
-      const composed = entries
-        .map((entry) => `${entry.project_task_id ? `Task #${entry.project_task_id}` : 'General work'} — ${entry.minutes} min: ${entry.work_done}`)
-        .join('\n');
       setPendingOvertimeReport({
         dayId: sessionDay.id,
         sessionId: activeSession.id,
-        workSummary: overtimeNote || composed,
+        // Typed note wins; composed report capped at 4000 chars.
+        workSummary: composeOvertimeReport(entries, overtimeNote),
       });
+    } else {
+      setPendingOvertimeReport(null);
     }
     setClockOutServerError(null);
+    setClockOutFieldErrors(null);
     sessionActionMutation.mutate({ kind: 'checkout', workSummary: entries });
   };
 
@@ -769,7 +801,9 @@ export function EmployeeWorkspaceDashboard({
         setActionNotice({ text: `Work activity mode switched to ${nextMode === 'SYSTEM_WORK' ? 'System Work' : 'Non-System Work'}.` });
         await refreshAll();
       } else {
-        setActionNotice({ text: 'Preference noted. Check in on Attendance to apply live session tracking.' });
+        setActionNotice({ text: nextMode === 'SYSTEM_WORK'
+          ? 'System Work selected for clock-in — EEV tracking will run after you click “Clock in”.'
+          : 'Non-System Work selected for clock-in — no EEV tracking will run; time will be manual Non-System Work.' });
       }
     },
     onError: (err) => {
@@ -857,7 +891,7 @@ export function EmployeeWorkspaceDashboard({
   const policyExclusionReasons = asRecord(actSource.policy_exclusion_reasons);
   const policyExclusionReasonLabels = Object.entries(policyExclusionReasons)
     .filter(([, seconds]) => Number(seconds) > 0)
-    .map(([reason]) => formatEnumText(reason.toLowerCase()));
+    .map(([reason]) => reason === 'NO_SHIFT_ASSIGNED' ? 'Common shift unresolved' : formatEnumText(reason.toLowerCase()));
   const totalBreakDownSec = sysSec + idleSec + nonSysSec + brkSec + offSec;
   const pctOf = (v: number) => (totalBreakDownSec > 0 ? Math.round((v / totalBreakDownSec) * 100) : 0);
   const fmtSecOrMin = (s: number) => formatSecondsClock(Math.floor(Math.max(0, s)));
@@ -1065,6 +1099,21 @@ export function EmployeeWorkspaceDashboard({
         </div>
       )}
 
+      {/* Companion + selection state BEFORE clock-in, so the employee knows
+          exactly what will happen when they click Clock in. */}
+      {desktopReady && !activeSession && (
+        <div className="bn2" role="status" style={{ padding: '12px 18px' }}>
+          <span className="f1">
+            <strong>EEV Desktop connected ✓ — ready to clock in.</strong>{' '}
+            Selected: <strong>{activityMode === 'SYSTEM_WORK' ? 'System Work (EEV tracking will run)' : 'Non-System Work (no tracking)'}</strong>
+            {' · '}<strong>{effectiveWorkMode === 'office' ? 'Office' : 'Remote / WFH'}</strong>.
+            {activityMode === 'SYSTEM_WORK'
+              ? ' Click “Clock in” and tracking starts automatically within about 10 seconds.'
+              : ' Click “Clock in” to start manual Non-System Work time; switch to System Work first if you want tracking.'}
+          </span>
+        </div>
+      )}
+
       {/* After-hours overtime: this open session counts as overtime once the Team Lead approves it. */}
       {isOvertimeSession && (
         <div className="bn2" role="status" style={{ padding: '12px 18px' }}>
@@ -1078,17 +1127,21 @@ export function EmployeeWorkspaceDashboard({
 
       {clockOutSummaryOpen && activeSession && (
         <section className="c" aria-label="Clock-out work summary">
-          <div className="hd"><h3>{isOvertimeSession ? 'Overtime logout — fill today\u2019s work summary' : 'Clock out — fill today\u2019s work summary'}</h3></div>
           <ClockOutWorkSummaryForm
-            workDate={todayRecord?.work_date ?? todayStr}
+            key={activeSession.id}
+            title={isOvertimeSession ? 'Overtime logout — work summary' : 'Clock out — work summary'}
+            workDate={activeSessionDay?.work_date ?? todayStr}
+            sessionId={activeSession.id}
             sessionStartedAtUtc={activeSession.check_in_at_utc}
             employeeId={asNumber(profile.employee_id)}
             overtime={isOvertimeSession}
             submitLabel={isOvertimeSession ? 'Clock out & send overtime report' : 'Clock out'}
             submitting={sessionActionMutation.isPending}
             serverError={clockOutServerError}
+            serverFieldErrors={clockOutFieldErrors}
+            onClearServerError={() => setClockOutServerError(null)}
             onSubmit={submitClockOut}
-            onCancel={() => { setClockOutSummaryOpen(false); setClockOutServerError(null); }}
+            onCancel={() => { setClockOutSummaryOpen(false); setClockOutServerError(null); setClockOutFieldErrors(null); }}
           />
         </section>
       )}
@@ -1127,12 +1180,21 @@ export function EmployeeWorkspaceDashboard({
           </div>
           <div className="er" style={{ borderTop: '1px solid var(--ln)', flexWrap: 'wrap', gap: 8 }}>
             <b style={{ marginRight: 'auto', whiteSpace: 'nowrap' }}>Work Mode:</b>
-            <button type="button" disabled={!officeId} title={!officeId ? 'No office geofence assigned — using WFH' : undefined} className={`chp ${effectiveWorkMode === 'office' ? 'on' : ''}`} onClick={() => setWorkModeChoice('office')}>
+            <button type="button" disabled={!officeId} title={!officeId ? 'No office geofence assigned — using WFH' : undefined} className={`chp ${effectiveWorkMode === 'office' ? 'on' : ''}`} onClick={() => chooseWorkMode('office')}>
               <PortalIcon name="brief" size={14} /> Office
             </button>
-            <button type="button" className={`chp ${effectiveWorkMode === 'remote' ? 'on' : ''}`} onClick={() => setWorkModeChoice('remote')}>
-              <PortalIcon name="home" size={14} /> WFH
+            <button type="button" className={`chp ${effectiveWorkMode === 'remote' ? 'on' : ''}`} onClick={() => chooseWorkMode('remote')}>
+              <PortalIcon name="home" size={14} /> Remote / WFH
             </button>
+            {!activeSession && (
+              <small style={{ flexBasis: '100%' }}>
+                {effectiveWorkMode === 'office'
+                  ? 'Office: inside office hours your location must be inside the office geofence to clock in and track.'
+                  : wfhApprovedNow
+                    ? 'Remote / WFH: your WFH approval covers right now, so Remote/WFH is selected — no office location needed.'
+                    : 'Remote / WFH: inside office hours this needs an approved WFH request covering right now, otherwise clock-in/tracking is blocked. After office hours, work from anywhere counts as overtime.'}
+              </small>
+            )}
           </div>
         </section>
 
@@ -1262,7 +1324,7 @@ export function EmployeeWorkspaceDashboard({
             >
               <PortalIcon name="mon" size={22} />
               <div>System Work</div>
-              <small>(Tracked)</small>
+              <small>EEV tracking will run</small>
             </button>
             <button
               type="button"
@@ -1273,9 +1335,14 @@ export function EmployeeWorkspaceDashboard({
             >
               <PortalIcon name="clip" size={22} />
               <div>Non-System Work</div>
-              <small>(Manual)</small>
+              <small>No tracking — manual time</small>
             </button>
           </div>
+          <small style={{ display: 'block', marginTop: 10 }}>
+            {activityMode === 'SYSTEM_WORK'
+              ? 'System Work selected: after clock-in, EEV Desktop tracking (active/idle) will run automatically.'
+              : 'Non-System Work selected: EEV tracking will NOT run; this time is recorded as manual Non-System Work. Switch to System Work to track.'}
+          </small>
           <div className="ch" style={{ marginTop: 12, fontSize: 12, borderRadius: 14 }}>
             {presenceDevice ? (
               <div>

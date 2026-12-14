@@ -178,6 +178,10 @@ function snapshot() {
   try { resolvedUrl = resolveApiBaseUrl() || ''; } catch { resolvedUrl = ''; }
   return {
     ...status,
+    // Always show the installed companion version in the UI: without it an
+    // employee (or support) cannot tell an old installer from the current
+    // one when totals/status look stale (2026-12-14 v6-vs-v7 confusion).
+    appVersion: typeof app.getVersion === 'function' ? app.getVersion() : null,
     paired: Boolean(credentials?.accessToken),
     credentialEncryptionAvailable: credentialStore?.available() === true,
     deviceUuid,
@@ -694,7 +698,7 @@ async function flushPending({ maxBatches = MAX_BATCHES_PER_SYNC, timeoutMs = ACT
             for (const row of rows) recovered += await sendBatch([row]);
             return recovered;
           }
-          store.markRejected(rows.map((row) => row.sync_id), error.message);
+          store.markRejected(rows.map((row) => row.sync_id), error.code ? `[${error.code}] ${error.message}` : error.message);
           lastMessage = `${rows.length} activity record(s) were rejected by the HRMS and kept on this computer for review. ${String(error.message || '').slice(0, 220)}`;
           publish();
           return 0;
@@ -779,7 +783,7 @@ async function heartbeatNow() {
         normalizeServerState(activityState),
         new Date().toISOString(),
         sentSessionId,
-        { locationSharingEnabled, locationSample },
+        { locationSharingEnabled, locationSample, appVersion: typeof app.getVersion === 'function' ? app.getVersion() : null },
       ),
       rotate: rotateCredential,
       onRevoked: async () => {
@@ -879,15 +883,26 @@ async function heartbeatNow() {
         credentials.offlineAuthorization = null;
         saveCredentials();
       }
-      lastMessage = handoffRetrying
+      lastMessage = (!handoffRetrying && !handoffLinkFailed && !collectionPaused
+          && typeof response?.authorization_message === 'string' && response.authorization_message)
+        ? `${response.authorization_message} ${response.authorization_next_action ?? ''}`.trim()
+        : handoffRetrying
         ? `The HRMS is reachable, but the secure portal link is still retrying (${requestFailureReason(handoffResult.error)}). Keep the portal and companion open; no work time is recorded until the session is confirmed.`
         : handoffLinkFailed
           ? 'The secure portal link expired or was rejected. Keep the signed-in portal open so it can create a fresh link; activity remains paused until the session is confirmed.'
+        : collectionPaused
+          ? 'Collection is paused by you on this computer. Click “Resume collection” to restart tracking (you must also be clocked in to System Work in the portal).'
         : response?.work_state === 'break'
-        ? 'Collection is paused during the recorded break.'
+        ? 'On break in the portal — tracking is paused. Click “End Break” in the portal and tracking resumes automatically.'
+        : response?.work_state === 'non_system_work'
+          ? 'Portal session is in Non-System Work mode — EEV tracking is off by that mode choice. Switch Work Activity Mode to “System Work” in the portal to start tracking.'
+        : response?.work_state === 'system_work'
+          ? (locationSampleRequired
+            ? 'Clocked in to System Work (Office), but office location is not verified yet — enable location sharing below and stay inside the office geofence; tracking starts once location verifies.'
+            : 'Clocked in to System Work, but the server has not issued tracking permission yet; EEV retries every 5 seconds. If this stays over a minute, check your WFH approval covers right now (Remote/WFH) and that this computer’s clock is correct.')
         : !Number.isInteger(credentials.systemAccessSessionId)
           ? 'EEV is online. Sign in to the portal with the same employee account; it will connect automatically. Clock in and select System Work to start tracking.'
-          : 'The server has not authorized System Work collection.';
+          : 'Portal linked, but not clocked in to System Work — select System Work (and Office or Remote/WFH) in the portal and click “Clock in”; tracking starts within about 10 seconds.';
     }
     publish();
     void pendingSync.then(() => publish());

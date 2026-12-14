@@ -149,7 +149,7 @@ class AdminConfigurationController extends Controller
         'attendance.max_ot_per_week_minutes' => ['attendance_overtime', 'Maximum overtime per week (minutes)'],
         'attendance.ot_autoclose_minutes_before_next_shift' => ['attendance_overtime', 'Overtime auto-close before next shift (minutes)'],
         'attendance.pending_login_on_unverifiable' => ['attendance_overtime', 'Pending login when location unverifiable'],
-        'attendance.pending_login_on_missing_shift' => ['attendance_overtime', 'Pending login when no shift assigned'],
+        'attendance.pending_login_on_missing_shift' => ['attendance_overtime', 'Pending login when common shift unresolved'],
         'attendance.location_max_age_seconds' => ['attendance_overtime', 'Location sample max age (seconds)'],
         'attendance.location_max_accuracy_meters' => ['attendance_overtime', 'Location sample max accuracy (metres)'],
         'attendance.outside_confirmation_samples' => ['attendance_overtime', 'Outside-geofence confirmation samples'],
@@ -295,8 +295,8 @@ class AdminConfigurationController extends Controller
         $storedHours = $officeHours->get();
         $hoursUpdatedAt = $updatedAt[OfficeHoursSetting::KEY] ?? null;
         foreach ([
-            'office_hours_start' => ['Office start', 'time', $storedHours['start'] ?? OfficeHoursSetting::DEFAULT_START, OfficeHoursSetting::DEFAULT_START, 'Start of the org-wide office window. Inside these hours, login needs the office geofence (unless approved WFH).'],
-            'office_hours_end' => ['Office end', 'time', $storedHours['end'] ?? OfficeHoursSetting::DEFAULT_END, OfficeHoursSetting::DEFAULT_END, 'End of the org-wide office window. After this, login from anywhere counts as overtime.'],
+            'office_hours_start' => ['Office start', 'time', $storedHours['start'] ?? OfficeHoursSetting::DEFAULT_START, OfficeHoursSetting::DEFAULT_START, 'Start of the org-wide office window — also the start of every employee\'s common shift. Inside these hours, login needs the office geofence (unless approved WFH).'],
+            'office_hours_end' => ['Office end', 'time', $storedHours['end'] ?? OfficeHoursSetting::DEFAULT_END, OfficeHoursSetting::DEFAULT_END, 'End of the org-wide office window — also the end of every employee\'s common shift. After this, login from anywhere counts as overtime.'],
             'office_hours_timezone' => ['Office timezone', 'timezone', $storedHours['timezone'] ?? OfficeHoursSetting::DEFAULT_TIMEZONE, OfficeHoursSetting::DEFAULT_TIMEZONE, 'Timezone the office window is evaluated in.'],
         ] as $name => [$label, $type, $value, $default, $description]) {
             $byGroup['office_time'][] = [

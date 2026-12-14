@@ -103,7 +103,7 @@ class AttendancePolicyEngineTest extends TestCase
         $this->assertTrue($pendingOfficeCheckIn['allowed']);
         $this->assertFalse($pendingOfficeCheckIn['countable']);
         $this->assertSame('NO_SHIFT_ASSIGNED', $pendingOfficeCheckIn['count_reason']);
-        $this->assertSame('ASSIGN_SHIFT', $pendingOfficeCheckIn['required_action']);
+        $this->assertSame('CONTACT_HR', $pendingOfficeCheckIn['required_action']);
 
         $unverifiedOfficeCheckIn = $engine->evaluate($this->input('07:00:00Z', 'UNVERIFIABLE', false, false, false, [
             'shift_instance' => ['start_at_utc' => null, 'end_at_utc' => null],

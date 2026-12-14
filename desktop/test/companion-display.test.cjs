@@ -37,10 +37,38 @@ test('locally detected idle is visible without claiming recorded work time', () 
 
 test('linked session without a server lease explains that System Work authorization is needed', () => {
   const view = connectionPresentation({ paired: true, sessionBound: true, eligible: false, networkState: 'online' });
-  assert.equal(view.heading, 'Browser session linked; collection paused');
-  assert.equal(view.pill, 'Waiting for System Work');
-  assert.equal(view.activityHint, 'Waiting for System Work authorization');
+  assert.equal(view.heading, 'Portal linked · not clocked in');
+  assert.equal(view.pill, 'Not clocked in');
+  assert.equal(view.activityHint, 'Starts after portal clock-in (System Work)');
   assert.equal(view.syncHint, 'Connected to server');
+  assert.match(view.detail, /not clocked in to System Work/);
+  assert.match(view.detail, /click “Clock in”/);
+});
+
+test('every paused state names the exact reason and next action', () => {
+  const base = { paired: true, sessionBound: true, eligible: false, networkState: 'online' };
+  const nonSystem = connectionPresentation({ ...base, serverWorkState: 'non_system_work' });
+  assert.equal(nonSystem.heading, 'Non-System Work · tracking off');
+  assert.match(nonSystem.detail, /off by that mode choice/);
+  assert.match(nonSystem.detail, /switch Work Activity Mode to “System Work”/);
+
+  const onBreak = connectionPresentation({ ...base, serverWorkState: 'break' });
+  assert.equal(onBreak.heading, 'On break · tracking paused');
+  assert.match(onBreak.detail, /End Break/);
+
+  const paused = connectionPresentation({ ...base, serverWorkState: 'system_work', collectionPaused: true });
+  assert.equal(paused.heading, 'Collection paused by you');
+  assert.match(paused.detail, /Resume collection/);
+
+  const lease = connectionPresentation({ ...base, serverWorkState: 'system_work' });
+  assert.equal(lease.heading, 'System Work · waiting for server permission');
+  assert.match(lease.detail, /retries every 5 seconds/);
+  assert.match(lease.detail, /WFH approval covers right now/);
+  assert.doesNotMatch(lease.detail, /has not authorized System Work collection/);
+
+  const location = connectionPresentation({ ...base, serverWorkState: 'system_work', locationSampleRequired: true });
+  assert.equal(location.heading, 'System Work · office location needed');
+  assert.match(location.detail, /office geofence/);
 });
 
 test('tracking and system security states take precedence over connection guidance', () => {

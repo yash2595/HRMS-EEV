@@ -131,7 +131,7 @@ describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
     );
 
     expect(await screen.findByText(/EEV observed 00:00:02 active and 00:05:01 idle/i)).toBeTruthy();
-    expect(screen.getByRole('status').textContent).toContain('No shift assigned');
+    expect(screen.getAllByRole('status').some((el) => el.textContent?.includes('Common shift unresolved'))).toBe(true);
   });
 
   it('checks attendance state and retries once after a Render 502 restart', async () => {
@@ -172,7 +172,7 @@ describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
     await waitFor(() => expect((clockInButton as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(clockInButton);
 
-    expect(await screen.findByText(/No shift is assigned, so today's attendance is saved pending review/i)).toBeTruthy();
+    expect(await screen.findByText(/Today's attendance is saved pending review/i)).toBeTruthy();
     expect(checkinAttempts).toBe(2);
   });
 
@@ -263,8 +263,8 @@ describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
 
   it('blocks clock-out until the task-wise work summary is filled, then posts it to /end', async () => {
     // Mandatory logout summary: Clock out opens the form pre-filled from
-    // the day's tracked task time; submit stays disabled until every entry
-    // has minutes + a work-done note within the session length.
+    // this session's tracked task time; submit stays clickable but the
+    // checklist names every blocker until entries are complete.
     mockedCaptureLoginLocation.mockClear();
     const endBodies: string[] = [];
     let ended = false;
@@ -287,6 +287,7 @@ describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
       }
       if (url.includes('/work-mode-summary')) return okJson({ data: { work_date: today, activity: {}, live_activity: {} } });
       if (url.includes('/api/v1/attendance/me/task-time/days/')) {
+        expect(url).toContain('attendance_session_id=55');
         return okJson({ data: { work_date: today, intervals: [{
           id: 1, project_id: 3, project_code: 'ALP', project_name: 'Alpha',
           task_id: 11, task_code: 'ALP-T1', task_title: 'Build logout summary',
@@ -332,21 +333,27 @@ describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
     const minutesInput = await within(form).findByLabelText(/Minutes for ALP-T1/i) as HTMLInputElement;
     expect(minutesInput.value).toBe('60'); // pre-filled from tracked task time
     const submit = within(form).getByRole('button', { name: /^Clock out/ }) as HTMLButtonElement;
-    expect(submit.disabled).toBe(true); // no work-done note yet — logout blocked
+    // Never silently disabled: clickable, with the blocker named exactly.
+    expect(submit.disabled).toBe(false);
+    expect(within(form).getByText(/1 entry needs a work-done note/i)).toBeTruthy();
+    fireEvent.click(submit);
+    expect(endBodies).toHaveLength(0); // invalid click posts nothing
+    expect(within(form).getByText(/Add a short work-done note \(at least 3 characters — currently 0\)/i)).toBeTruthy();
 
     fireEvent.change(within(form).getByLabelText(/Work done for ALP-T1/i), {
       target: { value: 'Implemented the logout summary gate.' },
     });
-    await waitFor(() => expect(submit.disabled).toBe(false));
+    await waitFor(() => expect(within(form).queryByText(/entry needs a work-done note/i)).toBeNull());
 
-    // Claiming more minutes than the 2-hour session blocks again.
+    // Claiming more minutes than the 2-hour session blocks again, with numbers.
     fireEvent.change(minutesInput, { target: { value: '999' } });
-    await waitFor(() => expect(submit.disabled).toBe(true));
-    expect(within(form).getByText(/more minutes than this session lasted/i)).toBeTruthy();
+    expect(await within(form).findByText(/Total 999 min is \d+ over this session \(\d+ min\)/i)).toBeTruthy();
+    fireEvent.click(submit);
+    expect(endBodies).toHaveLength(0);
 
     // Correcting the time unblocks; the corrected minutes are what posts.
     fireEvent.change(minutesInput, { target: { value: '45' } });
-    await waitFor(() => expect(submit.disabled).toBe(false));
+    await waitFor(() => expect(within(form).queryByText(/over this session/i)).toBeNull());
     fireEvent.click(submit);
 
     expect(await screen.findByText(/Added to today's TCR draft/i)).toBeTruthy();
