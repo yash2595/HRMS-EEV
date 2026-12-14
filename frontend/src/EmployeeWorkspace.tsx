@@ -11,6 +11,7 @@ import {
   type LogoutWorkSummaryEntry,
 } from './ClockOutWorkSummary';
 import { useLiveUpdates } from './liveUpdates';
+import { shiftTargetSeconds } from './workdayTimer';
 import {
   DonutChart,
   PortalIcon,
@@ -457,7 +458,11 @@ export function EmployeeWorkspaceDashboard({
       return seconds + Math.max(0, Math.floor((clippedEnd - clippedStart) / 1000));
     }, 0);
   }, 0), [workdaySessions, nowMs, dayStartMs, dayEndMs]);
-  const targetWorkdaySeconds = Math.max(28800, Number(taskTimeDay.eligible_work_seconds ?? 0) || 28800);
+  // Timer target is the common shift duration (= Admin office hours,
+  // default 09:00-18:00 = 9h). Never eligible_work_seconds: that task-time
+  // evidence figure grows through the day and inflated the target to
+  // 12:13:37 by 15:11 IST on 2026-12-14.
+  const targetWorkdaySeconds = shiftTargetSeconds(officeHours);
   const timerProgressRatio = Math.min(1, workdayElapsedSeconds / targetWorkdaySeconds);
   const workdayTimerStatus = activeSession ? (activeBreak ? 'On break' : 'Working') : (workdayElapsedSeconds > 0 ? 'Clocked out' : 'Not started');
   const workdayTimerColor = activeSession && !activeBreak ? '#1f9d63' : activeBreak ? '#d98a1f' : '#73818a';
@@ -1228,7 +1233,7 @@ export function EmployeeWorkspaceDashboard({
               <div className="dc">
                 <small>Elapsed Time</small>
                 <b style={{ fontSize: 17 }}>{formatSecondsClock(workdayElapsedSeconds)}</b>
-                <small>of {formatSecondsClock(targetWorkdaySeconds)}</small>
+                <small>of {formatSecondsClock(targetWorkdaySeconds)} shift</small>
               </div>
             </div>
             <div className="f1" style={{ minWidth: 118 }}>
@@ -1344,9 +1349,14 @@ export function EmployeeWorkspaceDashboard({
               : 'Non-System Work selected: EEV tracking will NOT run; this time is recorded as manual Non-System Work. Switch to System Work to track.'}
           </small>
           <div className="ch" style={{ marginTop: 12, fontSize: 12, borderRadius: 14 }}>
-            {presenceDevice ? (
+            {presenceDevice || desktopReady ? (
               <div>
-                <b>Desktop ({presenceDevice.device_name ?? 'Companion'})</b>: {formatEnumText(String(presenceDevice.connection_state ?? 'unknown'))} · {formatEnumText(String(presenceDevice.work_state ?? 'unknown'))}
+                {/* Same connected source as the banner (desktop/status): the
+                    presence list's first device can be a stale/other device
+                    and contradicted the banner with "Offline · Unknown". */}
+                <b>Desktop ({presenceDevice?.device_name ?? 'EEV Workforce Desktop'})</b>: {desktopReady
+                  ? <>Connected · {activeSession ? formatEnumText(activityMode.toLowerCase()) : 'Ready to clock in'}</>
+                  : <>{formatEnumText(String(presenceDevice?.connection_state ?? 'unknown'))} · {formatEnumText(String(presenceDevice?.work_state ?? 'unknown'))}</>}
                 {liveProductivityPct !== null ? <span style={{ color: '#5ee0a0', fontWeight: 700 }}> · {liveProductivityPct}% observed input</span> : null}
               </div>
             ) : 'EEV Workforce Desktop must be installed, paired, open, and connected before either work mode can clock in.'}
