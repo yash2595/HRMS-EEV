@@ -4,12 +4,14 @@ import { Link } from 'react-router-dom';
 import { ApiError, api } from './api';
 import { captureLoginLocation, formatLocationCaptureError } from './auth';
 import { attendanceDaysFromResponse } from './EmployeeWorkspacePages';
+import { LocationNoticeBanner } from './SpecCompliancePanels';
 import {
   ClockOutWorkSummaryForm,
   composeOvertimeReport,
   isOvertimeSessionFor,
   type LogoutWorkSummaryEntry,
 } from './ClockOutWorkSummary';
+import { PerformanceRecordsWidget, UpcomingMeetingsWidget } from './EmployeeDashboardWidgets';
 import { useLiveUpdates } from './liveUpdates';
 import { presenceRowForReadiness, useDesktopReadiness, type DesktopReadiness } from './desktopReadiness';
 import { shiftTargetSeconds } from './workdayTimer';
@@ -228,12 +230,6 @@ export function EmployeeWorkspaceDashboard({
     retry: false,
   });
 
-  const performanceRecordsQuery = useQuery({
-    queryKey: ['employee-dashboard-performance-records'],
-    queryFn: () => api<{ data?: Record<string, unknown>[] }>('/api/v1/performance/records?per_page=5'),
-    staleTime: 120_000,
-    retry: false,
-  });
 
   // Shared readiness truth — identical resolver to the App banner/topbar
   // and the TaskTimer, so the clock-in gate can never disagree with them.
@@ -1059,7 +1055,6 @@ export function EmployeeWorkspaceDashboard({
     .filter((h) => String(h.holiday_date ?? h.date ?? '') >= todayStr)
     .slice(0, 4);
   const noticesList = Array.isArray(noticesQuery.data?.data) ? noticesQuery.data.data : [];
-  const performanceRecordsList = Array.isArray(performanceRecordsQuery.data?.data) ? performanceRecordsQuery.data.data : [];
   const assignedProjectsList = projectsQuery.data?.data?.projects ?? [];
   const pendingReqItems = [
     { label: 'WFH requests pending', count: Number(pendingReqData.wfh ?? 0), color: '#2f80c4' },
@@ -1142,6 +1137,7 @@ export function EmployeeWorkspaceDashboard({
         </div>
       </div>
 
+      <LocationNoticeBanner />
       {dashboardQuery.isPending && <p role="status" className="dashboard-empty">Loading your workspace metrics…</p>}
       {(dashboardQuery.isError || dashboardOverviewUnavailable) && (
         <section className="c" role="status" aria-label="Workspace overview status" style={{ borderColor: '#c0392b' }}>
@@ -1832,16 +1828,12 @@ export function EmployeeWorkspaceDashboard({
               <small>KPI rules pending Director approval — not live scoring yet</small>
             </span>
           </div>
-          {performanceRecordsList.length > 0 && performanceRecordsList.slice(0, 2).map((rec, idx) => (
-            <div className="li" key={`perf-${rec.id ?? idx}`} style={{ '--c': '#8b6fd1' } as CSSProperties}>
-              <span className="dot"><i /></span>
-              <span>
-                <b>{formatEnumText(String(rec.plan_type ?? 'Performance'))} · {formatEnumText(String(rec.status ?? 'active'))}</b>
-                {rec.review_on ? <small>Review: {String(rec.review_on)}</small> : null}
-              </span>
-            </div>
-          ))}
         </section>
+      </div>
+
+      <div className="g2" style={{ marginTop: 14 }}>
+        <PerformanceRecordsWidget />
+        <UpcomingMeetingsWidget />
       </div>
     </div>
   );

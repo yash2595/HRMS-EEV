@@ -1,5 +1,5 @@
 {
-  "migration_files": 99,
+  "migration_files": 119,
   "tables": {
     "users": {
       "file": "0001_01_01_000000_create_users_table.php",
@@ -8402,6 +8402,163 @@
       ],
       "foreign_keys": []
     },
+    "idle_exceptions": {
+      "file": "2026_12_12_190000_create_idle_exceptions_and_idle_session_exclusions.php",
+      "columns": [
+        {
+          "name": "employee_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "attendance_day_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "attendance_session_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "desktop_activity_interval_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "started_at_utc",
+          "type": "dateTime"
+        },
+        {
+          "name": "ended_at_utc",
+          "type": "dateTime"
+        },
+        {
+          "name": "reason",
+          "type": "text"
+        },
+        {
+          "name": "status",
+          "type": "string"
+        },
+        {
+          "name": "requested_by_user_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "decided_by_user_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "decision_reason",
+          "type": "text"
+        },
+        {
+          "name": "decided_at_utc",
+          "type": "dateTime"
+        }
+      ],
+      "foreign_keys": [
+        {
+          "column": "employee_id",
+          "references_table": "employees",
+          "references_column": "id"
+        },
+        {
+          "column": "attendance_day_id",
+          "references_table": "attendance_days",
+          "references_column": "id"
+        },
+        {
+          "column": "attendance_session_id",
+          "references_table": "attendance_sessions",
+          "references_column": "id"
+        },
+        {
+          "column": "desktop_activity_interval_id",
+          "references_table": "desktop_activity_intervals",
+          "references_column": "id"
+        },
+        {
+          "column": "requested_by_user_id",
+          "references_table": "users",
+          "references_column": "id"
+        },
+        {
+          "column": "decided_by_user_id",
+          "references_table": "users",
+          "references_column": "id"
+        }
+      ]
+    },
+    "idle_session_exclusions": {
+      "file": "2026_12_12_190000_create_idle_exceptions_and_idle_session_exclusions.php",
+      "columns": [
+        {
+          "name": "idle_exception_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "employee_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "attendance_day_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "started_at_utc",
+          "type": "dateTime"
+        },
+        {
+          "name": "ended_at_utc",
+          "type": "dateTime"
+        },
+        {
+          "name": "approved_by_user_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "reason",
+          "type": "text"
+        },
+        {
+          "name": "revoked_by_user_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "revoke_reason",
+          "type": "text"
+        },
+        {
+          "name": "revoked_at_utc",
+          "type": "dateTime"
+        }
+      ],
+      "foreign_keys": [
+        {
+          "column": "idle_exception_id",
+          "references_table": "idle_exceptions",
+          "references_column": "id"
+        },
+        {
+          "column": "employee_id",
+          "references_table": "employees",
+          "references_column": "id"
+        },
+        {
+          "column": "attendance_day_id",
+          "references_table": "attendance_days",
+          "references_column": "id"
+        },
+        {
+          "column": "approved_by_user_id",
+          "references_table": "users",
+          "references_column": "id"
+        },
+        {
+          "column": "revoked_by_user_id",
+          "references_table": "users",
+          "references_column": "id"
+        }
+      ]
+    },
     "login_activity": {
       "file": "2026_12_12_190000_create_login_activity_table.php",
       "columns": [
@@ -8468,6 +8625,590 @@
         {
           "column": "system_access_session_id",
           "references_table": "system_access_sessions",
+          "references_column": "id"
+        }
+      ]
+    },
+    "first_login_otps": {
+      "file": "2026_12_12_200000_create_first_login_otps_table.php",
+      "columns": [
+        {
+          "name": "invitation_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "user_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "email",
+          "type": "string"
+        },
+        {
+          "name": "code_hash",
+          "type": "char"
+        },
+        {
+          "name": "expires_at_utc",
+          "type": "dateTime"
+        },
+        {
+          "name": "used_at_utc",
+          "type": "dateTime"
+        }
+      ],
+      "foreign_keys": [
+        {
+          "column": "invitation_id",
+          "references_table": "employee_invitations",
+          "references_column": "id"
+        },
+        {
+          "column": "user_id",
+          "references_table": "users",
+          "references_column": "id"
+        }
+      ]
+    },
+    "jwt_revoked_tokens": {
+      "file": "2026_12_12_200001_create_jwt_revoked_tokens_table.php",
+      "columns": [
+        {
+          "name": "jti",
+          "type": "string"
+        },
+        {
+          "name": "user_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "expires_at_utc",
+          "type": "dateTime"
+        },
+        {
+          "name": "revoked_at_utc",
+          "type": "dateTime"
+        }
+      ],
+      "foreign_keys": [
+        {
+          "column": "user_id",
+          "references_table": "users",
+          "references_column": "id"
+        }
+      ]
+    },
+    "orientation_greeting_audios": {
+      "file": "2026_12_13_210000_create_orientation_greeting_audios.php",
+      "columns": [
+        {
+          "name": "employee_id",
+          "type": "unsignedBigInteger"
+        },
+        {
+          "name": "candidate_name",
+          "type": "string"
+        },
+        {
+          "name": "candidate_names_json",
+          "type": "text"
+        },
+        {
+          "name": "source",
+          "type": "string"
+        },
+        {
+          "name": "storage_key",
+          "type": "string"
+        },
+        {
+          "name": "sha256",
+          "type": "char"
+        },
+        {
+          "name": "mime",
+          "type": "string"
+        },
+        {
+          "name": "uploaded_by_user_id",
+          "type": "unsignedBigInteger"
+        }
+      ],
+      "foreign_keys": []
+    },
+    "desktop_sync_rejections": {
+      "file": "2026_12_14_160100_create_desktop_sync_rejections_table.php",
+      "columns": [
+        {
+          "name": "employee_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "desktop_device_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "client_event_uuid",
+          "type": "string"
+        },
+        {
+          "name": "error_code",
+          "type": "string"
+        },
+        {
+          "name": "message",
+          "type": "string"
+        },
+        {
+          "name": "interval_started_at_utc",
+          "type": "dateTime"
+        },
+        {
+          "name": "interval_ended_at_utc",
+          "type": "dateTime"
+        },
+        {
+          "name": "created_at",
+          "type": "dateTime"
+        }
+      ],
+      "foreign_keys": [
+        {
+          "column": "employee_id",
+          "references_table": "employees",
+          "references_column": "id"
+        },
+        {
+          "column": "desktop_device_id",
+          "references_table": "desktop_devices",
+          "references_column": "id"
+        }
+      ]
+    },
+    "tcr_monthly_submissions": {
+      "file": "2026_12_14_210500_create_tcr_monthly_flow_tables.php",
+      "columns": [
+        {
+          "name": "employee_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "month",
+          "type": "char"
+        },
+        {
+          "name": "status",
+          "type": "enum"
+        },
+        {
+          "name": "submitted_by_user_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "submitted_at_utc",
+          "type": "dateTime"
+        },
+        {
+          "name": "deadline_date",
+          "type": "date"
+        },
+        {
+          "name": "total_minutes",
+          "type": "unsignedInteger"
+        },
+        {
+          "name": "tracked_minutes",
+          "type": "unsignedInteger"
+        },
+        {
+          "name": "mismatch",
+          "type": "boolean"
+        }
+      ],
+      "foreign_keys": [
+        {
+          "column": "employee_id",
+          "references_table": "employees",
+          "references_column": "id"
+        },
+        {
+          "column": "submitted_by_user_id",
+          "references_table": "users",
+          "references_column": "id"
+        }
+      ]
+    },
+    "tcr_correction_requests": {
+      "file": "2026_12_14_210500_create_tcr_monthly_flow_tables.php",
+      "columns": [
+        {
+          "name": "tcr_monthly_submission_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "employee_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "month",
+          "type": "char"
+        },
+        {
+          "name": "requested_by_user_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "reason",
+          "type": "text"
+        },
+        {
+          "name": "changes",
+          "type": "json"
+        },
+        {
+          "name": "status",
+          "type": "enum"
+        },
+        {
+          "name": "decided_by_user_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "decision_reason",
+          "type": "text"
+        },
+        {
+          "name": "decided_at_utc",
+          "type": "dateTime"
+        }
+      ],
+      "foreign_keys": [
+        {
+          "column": "tcr_monthly_submission_id",
+          "references_table": "tcr_monthly_submissions",
+          "references_column": "id"
+        },
+        {
+          "column": "employee_id",
+          "references_table": "employees",
+          "references_column": "id"
+        },
+        {
+          "column": "requested_by_user_id",
+          "references_table": "users",
+          "references_column": "id"
+        },
+        {
+          "column": "decided_by_user_id",
+          "references_table": "users",
+          "references_column": "id"
+        }
+      ]
+    },
+    "work_tasks": {
+      "file": "2026_12_14_220000_create_work_tasks_and_deadline_extensions.php",
+      "columns": [
+        {
+          "name": "title",
+          "type": "string"
+        },
+        {
+          "name": "description",
+          "type": "text"
+        },
+        {
+          "name": "assigner_employee_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "assignee_employee_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "project_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "due_date",
+          "type": "date"
+        },
+        {
+          "name": "original_due_date",
+          "type": "date"
+        },
+        {
+          "name": "priority",
+          "type": "string"
+        },
+        {
+          "name": "status",
+          "type": "string"
+        },
+        {
+          "name": "can_decline",
+          "type": "boolean"
+        },
+        {
+          "name": "decline_reason",
+          "type": "text"
+        },
+        {
+          "name": "declined_at_utc",
+          "type": "dateTime"
+        },
+        {
+          "name": "completed_at_utc",
+          "type": "dateTime"
+        }
+      ],
+      "foreign_keys": [
+        {
+          "column": "assigner_employee_id",
+          "references_table": "employees",
+          "references_column": "id"
+        },
+        {
+          "column": "assignee_employee_id",
+          "references_table": "employees",
+          "references_column": "id"
+        },
+        {
+          "column": "project_id",
+          "references_table": "projects",
+          "references_column": "id"
+        }
+      ]
+    },
+    "work_task_comments": {
+      "file": "2026_12_14_220000_create_work_tasks_and_deadline_extensions.php",
+      "columns": [
+        {
+          "name": "work_task_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "author_employee_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "body",
+          "type": "text"
+        }
+      ],
+      "foreign_keys": [
+        {
+          "column": "work_task_id",
+          "references_table": "work_tasks",
+          "references_column": "id"
+        },
+        {
+          "column": "author_employee_id",
+          "references_table": "employees",
+          "references_column": "id"
+        }
+      ]
+    },
+    "deadline_extension_requests": {
+      "file": "2026_12_14_220000_create_work_tasks_and_deadline_extensions.php",
+      "columns": [
+        {
+          "name": "subject_type",
+          "type": "string"
+        },
+        {
+          "name": "subject_id",
+          "type": "unsignedBigInteger"
+        },
+        {
+          "name": "requested_by_employee_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "decider_employee_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "forwarding_tl_employee_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "status",
+          "type": "string"
+        },
+        {
+          "name": "original_due_date",
+          "type": "date"
+        },
+        {
+          "name": "proposed_due_date",
+          "type": "date"
+        },
+        {
+          "name": "reason",
+          "type": "text"
+        },
+        {
+          "name": "tl_support",
+          "type": "boolean"
+        },
+        {
+          "name": "tl_note",
+          "type": "text"
+        },
+        {
+          "name": "tl_forwarded_at_utc",
+          "type": "dateTime"
+        },
+        {
+          "name": "decision_reason",
+          "type": "text"
+        },
+        {
+          "name": "decided_by_employee_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "decided_at_utc",
+          "type": "dateTime"
+        }
+      ],
+      "foreign_keys": [
+        {
+          "column": "requested_by_employee_id",
+          "references_table": "employees",
+          "references_column": "id"
+        },
+        {
+          "column": "decider_employee_id",
+          "references_table": "employees",
+          "references_column": "id"
+        },
+        {
+          "column": "forwarding_tl_employee_id",
+          "references_table": "employees",
+          "references_column": "id"
+        },
+        {
+          "column": "decided_by_employee_id",
+          "references_table": "employees",
+          "references_column": "id"
+        }
+      ]
+    },
+    "asset_documents": {
+      "file": "2026_12_14_231500_spec_compliance_worker2.php",
+      "columns": [
+        {
+          "name": "asset_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "uploaded_by_user_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "title",
+          "type": "string"
+        },
+        {
+          "name": "document_kind",
+          "type": "string"
+        },
+        {
+          "name": "original_filename",
+          "type": "string"
+        },
+        {
+          "name": "mime_type",
+          "type": "string"
+        },
+        {
+          "name": "size_bytes",
+          "type": "unsignedBigInteger"
+        },
+        {
+          "name": "sha256",
+          "type": "char"
+        },
+        {
+          "name": "status",
+          "type": "enum"
+        },
+        {
+          "name": "uploaded_at_utc",
+          "type": "dateTime"
+        }
+      ],
+      "foreign_keys": [
+        {
+          "column": "asset_id",
+          "references_table": "assets",
+          "references_column": "id"
+        },
+        {
+          "column": "uploaded_by_user_id",
+          "references_table": "users",
+          "references_column": "id"
+        }
+      ]
+    },
+    "asset_document_media_chunks": {
+      "file": "2026_12_14_231500_spec_compliance_worker2.php",
+      "columns": [
+        {
+          "name": "asset_document_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "chunk_index",
+          "type": "unsignedInteger"
+        }
+      ],
+      "foreign_keys": [
+        {
+          "column": "asset_document_id",
+          "references_table": "asset_documents",
+          "references_column": "id"
+        }
+      ]
+    },
+    "location_notice_acceptances": {
+      "file": "2026_12_14_231500_spec_compliance_worker2.php",
+      "columns": [
+        {
+          "name": "employee_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "user_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "notice_version",
+          "type": "string"
+        },
+        {
+          "name": "notice_text_sha256",
+          "type": "char"
+        },
+        {
+          "name": "accepted_at_utc",
+          "type": "dateTime"
+        },
+        {
+          "name": "evidence",
+          "type": "json"
+        }
+      ],
+      "foreign_keys": [
+        {
+          "column": "employee_id",
+          "references_table": "employees",
+          "references_column": "id"
+        },
+        {
+          "column": "user_id",
+          "references_table": "users",
           "references_column": "id"
         }
       ]

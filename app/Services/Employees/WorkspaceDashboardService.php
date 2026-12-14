@@ -150,7 +150,10 @@ class WorkspaceDashboardService
             ? CarbonImmutable::parse($employee->probation_extended_to, $tz)->startOfDay() : null;
         $probationEnds = in_array('probation_ends_on', $employeeColumns, true) && $employee->probation_ends_on
             ? CarbonImmutable::parse($employee->probation_ends_on, $tz)->startOfDay()
-            : ($joiningDate ? $joiningDate->addDays(90) : null);
+            // Admin-configured probation period; default 90 days preserves
+            // the historical joining + 90 fallback. Explicit per-employee
+            // probation_ends_on / probation_extended_to above still win.
+            : ($joiningDate ? $joiningDate->addDays(app(PolicySettings::class)->employmentProbationPeriodDays()) : null);
         $effectiveProbationEnd = $probationExtended ?? $probationEnds;
         $probationDaysLeft = $effectiveProbationEnd ? max(0, (int) $todayIst->diffInDays($effectiveProbationEnd, false)) : null;
         $probationStatus = $effectiveProbationEnd === null ? null

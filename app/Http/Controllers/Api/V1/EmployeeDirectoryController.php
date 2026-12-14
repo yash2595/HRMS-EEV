@@ -43,6 +43,14 @@ class EmployeeDirectoryController extends Controller
         $query = DB::table('employees')->join('users', 'users.id', '=', 'employees.user_id')
             ->join('designations', 'designations.id', '=', 'employees.designation_id')
             ->join('departments', 'departments.id', '=', 'designations.department_id');
+        // Latest exit record per employee, for the PRD exit-status label.
+        $hasExitTable = \App\Support\RequestMemo::hasTable('employee_exit_records');
+        if ($hasExitTable) {
+            $query->leftJoin('employee_exit_records as latest_exit', function ($join): void {
+                $join->on('latest_exit.employee_id', '=', 'employees.id')
+                    ->whereRaw('latest_exit.id = (SELECT MAX(exit_history.id) FROM employee_exit_records as exit_history WHERE exit_history.employee_id = employees.id)');
+            });
+        }
         if (isset($data['search'])) {
             $term = str_replace(['%', '_', '\\'], ['\\%', '\\_', '\\\\'], trim($data['search']));
             $query->where(fn ($q) => $q->where('users.name', 'like', '%'.$term.'%')
@@ -96,9 +104,19 @@ class EmployeeDirectoryController extends Controller
             'employees.id', 'employees.employee_number', 'users.name', 'designations.id as designation_id',
             'designations.name as designation_name', 'departments.id as department_id', 'departments.name as department_name',
             'employees.office_id', 'employees.employment_started_at', 'employees.employment_ended_at', 'employees.status',
+            'employees.archived_at',
+            ...($hasExitTable ? ['latest_exit.exit_type as exit_type', 'latest_exit.status as exit_status'] : []),
         ], $pageNum);
 
-        $payload = ['data' => $page->items(), 'meta' => [
+        $items = array_map(static function (object $row): array {
+            $item = (array) $row;
+            $item['exit_status_label'] = \App\Services\Employees\ExitStatusLabel::derive(
+                $row->status ?? null, $row->archived_at ?? null, $row->exit_type ?? null, $row->exit_status ?? null);
+            $item['employment_status_label'] = $item['exit_status_label'];
+
+            return $item;
+        }, $page->items());
+        $payload = ['data' => $items, 'meta' => [
             'current_page' => $page->currentPage(), 'per_page' => $page->perPage(), 'total' => $page->total(),
         ]];
         if ($canUseCache && isset($cacheKey)) {

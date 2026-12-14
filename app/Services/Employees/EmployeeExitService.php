@@ -41,6 +41,17 @@ class EmployeeExitService
             ]);
             $this->audit->record($actor, 'employee.exit.started', 'employee_exit_record', $id, null,
                 ['employee_id' => $employeeId, 'exit_type' => $data['exit_type'], 'last_working_day' => $data['last_working_day']]);
+            $notifier = app(WorkflowEventNotifier::class);
+            $name = $notifier->employeeName($employeeId);
+            $body = 'Exit process ('.$data['exit_type'].') for '.$name.' started; last working day '.$data['last_working_day'].'.';
+            $notifier->notifyEmployee($employeeId, 'employee.exit_initiated', 'exit', 'employee_exit_record', $id,
+                'Exit process initiated', 'Your exit process has been initiated. Last working day: '.$data['last_working_day'].'. Please complete asset return and handover.',
+                'exit-initiated-'.$id);
+            $notifier->notifyHr('employee-exits.manage', 'employee.exit_initiated', 'exit', 'employee_exit_record', $id,
+                'Employee exit initiated', $body, 'exit-initiated-'.$id, (int) $actor->id);
+            $notifier->notifyReviewer($employeeId, 'employees.reporting.view', 'employees.reporting.view', 'employee-exits.manage',
+                'employee.exit_initiated', 'exit', 'employee_exit_record', $id,
+                'Employee exit initiated', $body, 'exit-initiated-'.$id, (int) $actor->id);
 
             return $this->record($id);
         }, 3);
@@ -85,6 +96,15 @@ class EmployeeExitService
             ]);
             $this->audit->record($actor, 'employee.exit.completed', 'employee_exit_record', $id,
                 ['status' => $exit->status], ['status' => 'completed', 'confirmation_reason' => $confirmationReason]);
+            $notifier = app(WorkflowEventNotifier::class);
+            $body = 'Exit process for '.$notifier->employeeName((int) $exit->employee_id).' ('.$exit->exit_type.') is completed; the employee record is archived.';
+            // The exited employee's account is archived, so the publisher
+            // will not deliver to them; HR + reporting chain are notified.
+            $notifier->notifyHr('employee-exits.manage', 'employee.exit_completed', 'exit', 'employee_exit_record', $id,
+                'Employee exit completed', $body, 'exit-completed-'.$id, (int) $actor->id);
+            $notifier->notifyReviewer((int) $exit->employee_id, 'employees.reporting.view', 'employees.reporting.view', 'employee-exits.manage',
+                'employee.exit_completed', 'exit', 'employee_exit_record', $id,
+                'Employee exit completed', $body, 'exit-completed-'.$id, (int) $actor->id);
 
             return $this->record($id);
         });
@@ -102,9 +122,16 @@ class EmployeeExitService
 
     private function record(int $id): array
     {
-        return (array) DB::table('employee_exit_records')->where('id', $id)->first([
+        $row = DB::table('employee_exit_records')->where('id', $id)->first([
             'id', 'employee_id', 'initiated_by_user_id', 'completed_by_user_id', 'exit_type', 'status',
             'notice_given_on', 'last_working_day', 'asset_clearance_status', 'reason', 'completed_at_utc',
         ]);
+        abort_if($row === null, 404);
+        $employee = DB::table('employees')->where('id', $row->employee_id)->first(['status', 'archived_at']);
+        $record = (array) $row;
+        $record['exit_status_label'] = ExitStatusLabel::derive(
+            $employee?->status, $employee?->archived_at, $row->exit_type, $row->status);
+
+        return $record;
     }
 }

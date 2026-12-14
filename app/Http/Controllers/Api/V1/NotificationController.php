@@ -25,6 +25,13 @@ class NotificationController extends Controller
             'event_key' => ['sometimes', 'string', 'max:100'],
             'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
         ]);
+        // Lazy task-deadline reminders (no scheduler on Render free):
+        // evaluate the signed-in assignee's due/overdue tasks on inbox
+        // load, deduped per task per day inside WorkTaskService.
+        $actor = $request->user();
+        if ($actor instanceof User) {
+            app(\App\Services\WorkTasks\WorkTaskService::class)->evaluateDeadlineRemindersFor($actor);
+        }
         $query = $this->owned($request);
         if (isset($filters['state'])) {
             $filters['state'] === 'unread' ? $query->whereNull('read_at') : $query->whereNotNull('read_at');

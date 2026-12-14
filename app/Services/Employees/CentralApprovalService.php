@@ -32,7 +32,16 @@ class CentralApprovalService
         private readonly ProjectFinanceAuthorization $financeAuthorization,
         private readonly ProjectFinanceService $finance,
         private readonly OfficialDutyService $officialDuty,
+        private readonly PolicySettings $policies,
+        private readonly OrganizationAudit $audit,
     ) {}
+
+    /** Categories added by the spec-compliance approval-centre completion. */
+    public const CATEGORIES = [
+        'wfh', 'official_duty', 'overtime', 'attendance_correction', 'tcr', 'incentive', 'leave',
+        'finance_expense', 'finance_invoice', 'finance_revenue',
+        'document_verification', 'performance_review', 'salary_adjustment',
+    ];
 
     /** @param array<string, mixed> $filters */
     public function queue(User $actor, array $filters): array
@@ -43,6 +52,15 @@ class CentralApprovalService
         }
         if (isset($filters['status'])) {
             $query->where('status', $filters['status']);
+        }
+        if (! empty($filters['overdue'])) {
+            $slaHours = $this->policies->approvalsSlaHours();
+            // Overdue filter with SLA disabled matches nothing (nothing
+            // can be overdue), it never silently shows everything.
+            $query->where('status', 'pending')
+                ->where('submitted_at_utc', '<', $slaHours > 0
+                    ? CarbonImmutable::now('UTC')->subHours($slaHours)
+                    : CarbonImmutable::createFromTimestamp(0, 'UTC'));
         }
         // Same IST->UTC conversion as counts(): from/to are business
         // dates, submitted_at_utc is UTC. The queue previously treated
@@ -95,10 +113,24 @@ class CentralApprovalService
             $query->where(fn (Builder $scope) => $scope->whereIn('project_id', $projectScope)
                 ->orWhereIn('employee_id', $employeeScope));
         }
+        $slaHours = $this->policies->approvalsSlaHours();
+        $overdueRows = $slaHours > 0
+            ? (clone $query)
+                ->where('submitted_at_utc', '<', CarbonImmutable::now('UTC')->subHours($slaHours))
+                ->select('category')->selectRaw('COUNT(*) AS total')->groupBy('category')->get()
+            : collect();
         $rows = $query
             ->select('category')->selectRaw('COUNT(*) AS total')->groupBy('category')->get();
 
-        return ['total' => (int) $rows->sum('total'), 'by_category' => $rows->pluck('total', 'category')->map(fn ($count) => (int) $count)->all()];
+        return [
+            'total' => (int) $rows->sum('total'),
+            'by_category' => $rows->pluck('total', 'category')->map(fn ($count) => (int) $count)->all(),
+            // Overdue = pending longer than the Admin SLA (0 = disabled,
+            // counts stay zero and nothing is flagged).
+            'sla_hours' => $slaHours,
+            'overdue_total' => (int) $overdueRows->sum('total'),
+            'overdue_by_category' => $overdueRows->pluck('total', 'category')->map(fn ($count) => (int) $count)->all(),
+        ];
     }
 
     public function detail(User $actor, string $category, int $id): array
@@ -107,6 +139,35 @@ class CentralApprovalService
         abort_if($row === null, 404);
 
         $detail = $this->payload($row);
+        if (in_array($category, ['document_verification', 'performance_review', 'salary_adjustment'], true)) {
+            $detail['stage'] = 1;
+            $detail['assigned_to_user_id'] = null;
+            $detail['request'] = match ($category) {
+                'document_verification' => DB::table('employee_documents')->where('id', $id)->first([
+                    'document_type', 'original_filename', 'verification_status', 'uploaded_at_utc',
+                    'reviewed_at_utc', 'review_notes',
+                ]),
+                'performance_review' => DB::table('performance_reviews')->where('id', $id)->first([
+                    'performance_cycle_id', 'reviewer_employee_id', 'weighted_kpi_score',
+                    'manager_evaluation_score', 'final_score', 'reviewer_comments', 'status', 'reviewed_at_utc',
+                ]),
+                'salary_adjustment' => DB::table('salary_adjustment_requests')->where('id', $id)->first([
+                    'adjustment_type', 'amount', 'currency', 'effective_on', 'reason', 'status',
+                    'reviewed_at_utc', 'decided_at_utc', 'decision_reason',
+                ]),
+            };
+            abort_if($detail['request'] === null, 404);
+            $entityType = match ($category) {
+                'document_verification' => 'employee_document',
+                'performance_review' => 'performance_review',
+                'salary_adjustment' => 'salary_adjustment_request',
+            };
+            $detail['history'] = DB::table('audit_logs')->where('entity_type', $entityType)
+                ->where('entity_id', $id)->orderBy('occurred_at_utc')
+                ->get(['action', 'occurred_at_utc'])->all();
+
+            return $detail;
+        }
         if ($category === 'leave') {
             return [...$detail, ...$this->leaveApplications->reviewDetail($actor, $id)];
         }
@@ -228,6 +289,11 @@ class CentralApprovalService
         if ($category === 'incentive') {
             return $this->compensation->decideIncentive($actor, $id, $decision, (string) $reason);
         }
+        if (in_array($category, ['document_verification', 'performance_review', 'salary_adjustment'], true)) {
+            $this->decideCompletedCategory($actor, $category, $id, $decision, (string) $reason);
+
+            return $this->detail($actor, $category, $id);
+        }
 
         match ($category) {
             'wfh' => $decision === 'approved'
@@ -241,6 +307,69 @@ class CentralApprovalService
         };
 
         return $this->detail($actor, $category, $id);
+    }
+
+    /**
+     * Decide flow for the three completed categories, consistent with
+     * the other categories: the scoped-pending check in decide() has
+     * already enforced hierarchy scope + self-approval denial (own
+     * requests never enter the scoped query); here the row is locked,
+     * its pending state re-verified, the decision written and audited.
+     * Salary adjustment approval records the decision only — applying
+     * it to payroll waits for Director Sir's payroll rules.
+     */
+    private function decideCompletedCategory(User $actor, string $category, int $id, string $decision, string $reason): void
+    {
+        $now = CarbonImmutable::now('UTC');
+        DB::transaction(function () use ($actor, $category, $id, $decision, $reason, $now): void {
+            if ($category === 'document_verification') {
+                $row = DB::table('employee_documents')->where('id', $id)->lockForUpdate()->first();
+                abort_if($row === null, 404);
+                abort_unless($row->verification_status === 'pending', 409, 'This document has already been reviewed.');
+                $status = $decision === 'approved' ? 'verified' : 'rejected';
+                DB::table('employee_documents')->where('id', $id)->update([
+                    'verification_status' => $status,
+                    'reviewed_by_user_id' => $actor->getKey(),
+                    'reviewed_at_utc' => $now->format('Y-m-d H:i:s.u'),
+                    'review_notes' => $reason,
+                    'updated_at' => $now->format('Y-m-d H:i:s.u'),
+                ]);
+                $this->audit->record($actor, 'employee_document.'.$status, 'employee_document', $id,
+                    ['verification_status' => 'pending'],
+                    ['verification_status' => $status, 'employee_id' => (int) $row->employee_id,
+                        'document_type' => $row->document_type, 'via' => 'approval_centre', 'reason' => $reason]);
+            } elseif ($category === 'performance_review') {
+                $row = DB::table('performance_reviews')->where('id', $id)->lockForUpdate()->first();
+                abort_if($row === null, 404);
+                abort_unless(in_array($row->status, ['submitted', 'pending_approval'], true), 409, 'This performance review is not awaiting approval.');
+                DB::table('performance_reviews')->where('id', $id)->update([
+                    'status' => $decision,
+                    'reviewed_at_utc' => $now->format('Y-m-d H:i:s.u'),
+                    'updated_at' => $now->format('Y-m-d H:i:s.u'),
+                ]);
+                $this->audit->record($actor, 'performance_review.'.$decision, 'performance_review', $id,
+                    ['status' => $row->status],
+                    ['status' => $decision, 'employee_id' => (int) $row->employee_id,
+                        'via' => 'approval_centre', 'reason' => $reason]);
+            } else {
+                $row = DB::table('salary_adjustment_requests')->where('id', $id)->lockForUpdate()->first();
+                abort_if($row === null, 404);
+                abort_unless(in_array($row->status, ['submitted', 'hr_review', 'pending_approval'], true), 409, 'This salary adjustment is not awaiting approval.');
+                DB::table('salary_adjustment_requests')->where('id', $id)->update([
+                    'status' => $decision,
+                    'reviewed_by_user_id' => $actor->getKey(),
+                    'approved_by_user_id' => $decision === 'approved' ? $actor->getKey() : null,
+                    'reviewed_at_utc' => $now->format('Y-m-d H:i:s.u'),
+                    'decided_at_utc' => $now->format('Y-m-d H:i:s.u'),
+                    'decision_reason' => $reason,
+                    'updated_at' => $now->format('Y-m-d H:i:s.u'),
+                ]);
+                $this->audit->record($actor, 'salary_adjustment.'.$decision, 'salary_adjustment_request', $id,
+                    ['status' => $row->status],
+                    ['status' => $decision, 'employee_id' => (int) $row->employee_id,
+                        'adjustment_type' => $row->adjustment_type, 'via' => 'approval_centre', 'reason' => $reason]);
+            }
+        }, 3);
     }
 
     private function scopedQuery(User $actor): Builder
@@ -366,6 +495,67 @@ class CentralApprovalService
                 })
                 ->selectRaw("'leave' AS category, applications.id AS request_id, applications.employee_id, NULL AS project_id, leave_employees.user_id AS requested_by_user_id, 'pending' AS status, applications.submitted_at_utc");
         }
+        // Document verification (Admin/HR, org-wide). Salary-evidence
+        // document types stay hidden unless the actor also holds the
+        // salary-documents permission — same guard as the dedicated
+        // document review queue/policy. Own documents and documents the
+        // actor uploaded never enter their queue (self-approval denied).
+        if ($this->scope->hasPermission($actor, 'employees.documents.review.all')) {
+            $employees = $this->scope->employees($actor, 'employees.documents.review.all', ['organization'])->select('employees.id');
+            $salaryTypes = config('employee-documents.salary_evidence_types', []);
+            $canSeeSalaryDocs = $this->scope->hasPermission($actor, 'employees.documents.salary.manage');
+            $actorEmployeeId = $this->scope->activeEmployeeId($actor);
+            $queries[] = DB::table('employee_documents as documents')
+                ->join('employees as doc_employees', 'doc_employees.id', '=', 'documents.employee_id')
+                ->whereIn('documents.employee_id', $employees)
+                ->where('doc_employees.user_id', '!=', $actor->getKey())
+                ->where(fn (Builder $query) => $query->whereNull('documents.uploaded_by_user_id')
+                    ->orWhere('documents.uploaded_by_user_id', '!=', $actor->getKey()))
+                ->when($actorEmployeeId !== null, fn (Builder $query) => $query->where('documents.employee_id', '!=', $actorEmployeeId))
+                ->when(! $canSeeSalaryDocs && is_array($salaryTypes) && $salaryTypes !== [],
+                    fn (Builder $query) => $query->whereNotIn('documents.document_type', $salaryTypes))
+                ->selectRaw("'document_verification' AS category, documents.id AS request_id, documents.employee_id, NULL AS project_id, documents.uploaded_by_user_id AS requested_by_user_id, CASE WHEN documents.verification_status = 'pending' THEN 'pending' WHEN documents.verification_status = 'verified' THEN 'approved' ELSE documents.verification_status END AS status, documents.uploaded_at_utc AS submitted_at_utc");
+        }
+        // Performance reviews: Admin/HR org-wide, Manager/TL their teams.
+        // The reviewer and the reviewed employee can never decide it.
+        $performanceScopes = [];
+        if ($this->scope->hasPermission($actor, 'performance.review.all')) {
+            $performanceScopes[] = $this->scope->employees($actor, 'performance.review.all', ['organization'])->select('employees.id');
+        }
+        if ($this->scope->hasPermission($actor, 'performance.review.team')) {
+            $performanceScopes[] = $this->scope->employees($actor, 'performance.review.team', ['shared_teams'])->select('employees.id');
+        }
+        if ($performanceScopes !== []) {
+            $actorEmployeeId = $this->scope->activeEmployeeId($actor);
+            $queries[] = DB::table('performance_reviews as reviews')
+                ->join('employees as review_employees', 'review_employees.id', '=', 'reviews.employee_id')
+                ->whereIn('reviews.status', ['submitted', 'pending_approval', 'approved', 'rejected'])
+                ->where('review_employees.user_id', '!=', $actor->getKey())
+                ->when($actorEmployeeId !== null, fn (Builder $query) => $query
+                    ->where('reviews.employee_id', '!=', $actorEmployeeId)
+                    ->where('reviews.reviewer_employee_id', '!=', $actorEmployeeId))
+                ->where(function (Builder $query) use ($performanceScopes): void {
+                    foreach ($performanceScopes as $index => $employeeScope) {
+                        $method = $index === 0 ? 'whereIn' : 'orWhereIn';
+                        $query->{$method}('reviews.employee_id', $employeeScope);
+                    }
+                })
+                ->selectRaw("'performance_review' AS category, reviews.id AS request_id, reviews.employee_id, NULL AS project_id, NULL AS requested_by_user_id, CASE WHEN reviews.status IN ('submitted','pending_approval') THEN 'pending' ELSE reviews.status END AS status, reviews.created_at AS submitted_at_utc");
+        }
+        // Salary adjustments (Admin/HR with salary management, org-wide).
+        // Requester and the employee concerned can never decide it.
+        if ($this->scope->hasPermission($actor, 'salary.records.manage')) {
+            $employees = $this->scope->employees($actor, 'salary.records.manage', ['organization'])->select('employees.id');
+            $actorEmployeeId = $this->scope->activeEmployeeId($actor);
+            $queries[] = DB::table('salary_adjustment_requests as adjustments')
+                ->join('employees as adjustment_employees', 'adjustment_employees.id', '=', 'adjustments.employee_id')
+                ->whereIn('adjustments.employee_id', $employees)
+                ->whereIn('adjustments.status', ['submitted', 'hr_review', 'pending_approval', 'approved', 'rejected'])
+                ->where('adjustments.requested_by_user_id', '!=', $actor->getKey())
+                ->where('adjustment_employees.user_id', '!=', $actor->getKey())
+                ->when($actorEmployeeId !== null, fn (Builder $query) => $query->where('adjustments.employee_id', '!=', $actorEmployeeId))
+                ->selectRaw("'salary_adjustment' AS category, adjustments.id AS request_id, adjustments.employee_id, NULL AS project_id, adjustments.requested_by_user_id, CASE WHEN adjustments.status IN ('submitted','hr_review','pending_approval') THEN 'pending' ELSE adjustments.status END AS status, adjustments.created_at AS submitted_at_utc");
+        }
         abort_if($queries === [], 403);
 
         $union = array_shift($queries);
@@ -389,9 +579,18 @@ class CentralApprovalService
 
     private function payload(object $row): array
     {
+        $slaHours = $this->policies->approvalsSlaHours();
+        $submittedAt = $row->submitted_at_utc === null ? null : CarbonImmutable::parse((string) $row->submitted_at_utc, 'UTC');
+        $ageHours = $submittedAt === null ? null : round($submittedAt->diffInMinutes(CarbonImmutable::now('UTC')) / 60, 2);
+
         return ['category' => $row->category, 'request_id' => (int) $row->request_id,
             'employee_id' => $row->employee_id === null ? null : (int) $row->employee_id,
             'project_id' => $row->project_id === null ? null : (int) $row->project_id,
-            'status' => $row->status, 'submitted_at_utc' => $row->submitted_at_utc];
+            'status' => $row->status, 'submitted_at_utc' => $row->submitted_at_utc,
+            'age_hours' => $ageHours,
+            // Overdue flag only; SLA disabled (0) flags nothing.
+            'is_overdue' => $slaHours > 0 && $row->status === 'pending'
+                && $submittedAt !== null
+                && $submittedAt->lessThan(CarbonImmutable::now('UTC')->subHours($slaHours))];
     }
 }

@@ -667,6 +667,30 @@ class WorkTaskService
     // ------------------------------------------------------------------
 
     /**
+     * Lazy deadline-reminder evaluation for the signed-in assignee
+     * (no scheduler dependency): called on notification-inbox load so a
+     * due/overdue reminder appears even if the employee never opens
+     * the task list. Deduped per task per day by occurrence key.
+     */
+    public function evaluateDeadlineRemindersFor(User $actor): void
+    {
+        try {
+            $employeeId = $actor->employee()->value('id');
+            if ($employeeId === null || ! \Illuminate\Support\Facades\Schema::hasTable('work_tasks')) {
+                return;
+            }
+            $tomorrow = CarbonImmutable::parse($this->today())->addDay()->toDateString();
+            $tasks = WorkTask::query()->where('assignee_employee_id', (int) $employeeId)
+                ->whereNotIn('status', ['done', 'declined'])
+                ->where('due_date', '<=', $tomorrow)
+                ->orderBy('due_date')->limit(100)->get();
+            $this->lazyDueReminders($tasks->all());
+        } catch (\Throwable) {
+            // Reminder evaluation must never break the inbox request.
+        }
+    }
+
+    /**
      * Batched: TL ids and recipient user ids resolve in a constant
      * number of queries, and reminders already sent today are detected
      * with one notifications lookup so repeat list loads do not pay a

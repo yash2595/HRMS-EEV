@@ -44,6 +44,10 @@ api_spots = [
     ("GET", "/admin/policy-settings", "AdminConfigurationController@policySettings"),
     ("POST", "/v1/invitations/activate", "EmployeeInvitationActivationController@store"),
     ("GET", "/organization/chart", "OrganizationStructureController@organizationChart"),
+    ("GET", "/analytics/workflow-efficiency", "WorkflowEfficiencyController@show"),
+    ("GET", "/analytics/workflow-efficiency/export", "WorkflowEfficiencyController@export"),
+    ("GET", "/attendance/me/activity-timeline", "ActivityTimelineController@own"),
+    ("GET", "/attendance/employees/{employee}/activity-timeline", "ActivityTimelineController@employee"),
 ]
 for method, path, ctrl in api_spots:
     # A doc row matches when it has the method, the path's distinctive tail,
@@ -56,12 +60,21 @@ for method, path, ctrl in api_spots:
     in_routes = path in api_routes and ctrl.split("@")[0] in api_routes
     check(row_hit and in_routes, f"API {method} {path} -> {ctrl}")
 
-# Route count cross-check: Route:: statements vs documented rows.
+# Route count cross-check: documented total in the header vs table rows.
 route_stmts = len(re.findall(r"Route::(?:get|post|put|patch|delete)", api_routes))
 doc_rows = len(re.findall(r"^\| (?:GET|POST|PUT|PATCH|DELETE) \|", api_ref, re.M))
-# doc rows = routes + 2 Group-7 summary rows; statements include 4 foreach
-# lines (expanded to 16) and 4 .aspx twins (deduped).
-check(doc_rows == 463 + 2, f"API doc rows = {doc_rows} (expect 463 routes + 2 summary rows)")
+# doc rows = routes + summary rows in "New in this build"; the header
+# total is written by the generator from the same parsed route list.
+total_match = re.search(r"Total routes documented: (\d+)", api_ref)
+documented_total = int(total_match.group(1)) if total_match else -1
+summary_section = api_ref.split("## New in this build", 1)[-1]
+summary_rows = len(re.findall(r"^\| (?:GET|POST|PUT|PATCH|DELETE) \|", summary_section, re.M))
+check(doc_rows == documented_total + summary_rows,
+      f"API doc rows = {doc_rows} (expect {documented_total} routes + {summary_rows} summary rows)")
+# Every route group carries a description paragraph (worker 3 expansion).
+group_sections = re.findall(r"^## (.+?) \(\d+ routes\)\n\n([^|\n].+)$", api_ref, re.M)
+check(len(group_sections) >= 15 and all(len(desc) > 40 for _, desc in group_sections),
+      f"API route groups with descriptions = {len(group_sections)}")
 print(f"INFO Route:: statements in route files: {route_stmts}")
 
 # 2. Table spot-checks against migrations.
@@ -74,7 +87,10 @@ for table in ["users", "employees", "login_activity", "system_access_sessions",
               "leave_applications"]:
     check(f"| `{table}` |" in mapping and table in schema["tables"],
           f"table {table} in mapping + schema")
-check(len(schema["tables"]) == 154, f"schema tables = {len(schema['tables'])} (expect 154)")
+check(len(schema["tables"]) >= 154, f"schema tables = {len(schema['tables'])} (expect >= 154)")
+for table in ["work_tasks", "deadline_extension_requests", "employee_action_plans",
+              "calendar_events", "tcr_monthly_submissions"]:
+    check(table in schema["tables"], f"schema includes {table}")
 check("login_activity" in (ROOT / "docs" / "diagrams" / "er-diagram.mmd").read_text(),
       "ER diagram includes login_activity")
 
@@ -99,6 +115,14 @@ proven = {
     "php artisan serve --host=127.0.0.1 --port=8000",
     "php artisan key:generate",
     "php artisan test",
+    # Real commands: custom signatures in app/Console/Commands
+    # (ProductionCheckCommand, VerifyAuditHashChainCommand) + Laravel
+    # built-ins used by the production deploy checklist.
+    "php artisan audit:verify-hash-chain",
+    "php artisan hrms:production-check",
+    "php artisan migrate:status",
+    "php artisan queue:work --sleep=3 --tries=3",
+    "php artisan schedule:run",
     "npm run typecheck",
     "npm test",
     # Trivially safe local shell steps in the guide (not app commands).

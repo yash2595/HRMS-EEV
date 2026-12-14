@@ -189,15 +189,81 @@ def main():
         f"({', '.join(f'{k}: {len(v)}' for k, v in sorted(by_method.items()))}).",
         "",
     ]
+    # Ordered route groups with a description each. First match wins;
+    # the final catch-all guarantees every parsed route is documented.
+    def seg(*names):
+        return lambda r: any(r["path"].startswith(f"/api/v1/{name}") for name in names)
+
     groups = [
-        ("Authentication & invitations", lambda r: r["path"] in ("/login", "/logout", "/auth/login-requirements", "/two-factor-challenge", "/forgot-password", "/reset-password", "/activate-invitation") or r["path"].startswith("/api/v1/invitations")),
-        ("Desktop companion", lambda r: r["path"].startswith("/api/v1/desktop")),
-        ("ADMS biometric device (iclock protocol)", lambda r: r["path"].startswith("/iclock")),
-        ("Employee profile (own record, owner-gated)", lambda r: r["path"].startswith("/api/v1/employees/{employee}/")),
-        ("API v1 — all other routes", lambda r: True),
+        ("Authentication & invitations",
+         "Sign-in (with office-hours geofence), MFA challenge, password recovery and invitation activation. Web routes use the session cookie; activation is public but code-gated.",
+         lambda r: r["path"] in ("/login", "/logout", "/auth/login-requirements", "/two-factor-challenge", "/forgot-password", "/reset-password", "/activate-invitation") or r["path"].startswith(("/api/v1/invitations", "/api/v1/auth/"))),
+        ("Desktop companion",
+         "EEV Workforce Electron companion: enrollment/auto-pair, heartbeat, activity-batch sync, credential rotation and task-time control. Device routes require TLS + device token (AuthenticateDesktopDevice); portal-side status/handoff routes use the user session.",
+         seg("desktop", "enrollment")),
+        ("ADMS biometric device (iclock protocol)",
+         "Biometric device push protocol endpoints (cdata/getrequest/devicecmd, .aspx twins deduped). Device-credential authenticated; punches land in biometric_attendance_punches.",
+         lambda r: r["path"].startswith(("/iclock", "/cdata", "/getrequest", "/devicecmd"))),
+        ("Employee profile (own record, owner-gated)",
+         "Per-employee profile sections (personal, education, employment, documents, bank/payroll details) under employees/{employee}; owner-gated by EnsureEmployeeProfileOwner plus workspace context.",
+         lambda r: r["path"].startswith("/api/v1/employees/{employee}/")),
+        ("Attendance, tracking & work modes",
+         "Clock-in/out, breaks, work-mode intervals, activity report + day activity timeline, weekly score, login activity, attendance corrections/reconciliation and admin attendance records. Tracked-time buckets come from WorkModeSummaryCalculator via ProductivityAggregator.",
+         seg("attendance")),
+        ("Analytics, dashboards & live updates",
+         "Monthly/range analytics, team/department comparison, workflow efficiency report + CSV/XLSX/PDF export, admin dashboard (+export) and SSE/WebSocket live updates. Hierarchy-scoped: Admin/HR org, Manager subtree, TL team, Employee self.",
+         seg("analytics", "admin-dashboard", "dashboard", "live", "reporting")),
+        ("Work tasks & deadline extensions",
+         "Asana-style anyone-to-anyone tasks: create/assign, decline rules, comments, progress, and deadline-extension requests (employee -> TL -> assigner/Director routing).",
+         seg("work-tasks")),
+        ("Projects & project tasks",
+         "Project catalog, members, milestones, project tasks/assignments, task-time intervals, project dashboard and project finance (allocations, expenses, invoices, revenue).",
+         seg("projects", "project-dashboard")),
+        ("TCR (daily + monthly)",
+         "Daily TCR reports/entries and the month-end flow: logout reports compile to Excel/PDF, employee submits to TL + Manager + Admin, then locked with TL-approved corrections.",
+         seg("tcr")),
+        ("Leave, WFH, overtime & official duty",
+         "Leave applications/balances/calendar, WFH requests, after-hours overtime requests + logout work reports, official-duty requests and office-hours readout.",
+         seg("leave", "wfh-requests", "overtime", "official-duty-requests", "office-hours", "hr")),
+        ("Meetings & calendar",
+         "Meetings CRUD and the smart calendar (meeting/custom/leave/holiday/task/attendance/overtime sources, personal/team/organization visibility).",
+         seg("meetings", "calendar")),
+        ("Performance (KPI config + PIP/DAP/CAP/TAP)",
+         "KPI templates/cycles/records are configuration only until Director Sir approves KPI rules (no live scoring). Performance records are PIP/DAP/CAP/TAP plans: issue, acknowledge, transition; employees see only their released records.",
+         seg("performance")),
+        ("Employees, onboarding & lifecycle",
+         "Employee directory, invitations, bulk import, onboarding workflow, exits and employee administration outside the owner-gated profile group.",
+         seg("employees", "employee-directory", "employee-invitations", "employee-imports", "employee-exits", "onboarding")),
+        ("Organization, shifts & schedules",
+         "Departments/designations/offices/teams catalog (foreach-generated), org chart, reporting hierarchy, shifts, work schedules and shift assignments. Common shift equals Admin office hours.",
+         seg("organization", "shifts", "shift-assignments", "work-schedules")),
+        ("Approvals",
+         "Central approval queues/decisions across request types (leave, WFH, overtime, corrections, extensions) with hierarchy visibility.",
+         seg("approvals")),
+        ("Notifications & notices",
+         "In-app notifications (idle alerts, approvals, task assignment) and company notices/policies.",
+         seg("notifications", "notices")),
+        ("Finance, salary & incentives",
+         "Finance reports/exports, salary documents and incentives. Finance KPI integration is out of scope until rules are approved.",
+         seg("finance", "salary", "incentives")),
+        ("Assets",
+         "Asset catalog and assignments to employees/offices.",
+         seg("assets", "asset-assignments")),
+        ("Biometric management",
+         "Biometric device registry, credential/ADMS-secret rotation, employee-device mappings and ingestion history (device push itself is the ADMS group above).",
+         seg("biometric", "device-ingestion")),
+        ("Admin & system configuration",
+         "Admin-only configuration: policy settings, office hours, idle threshold, notification rules, location/desktop exemptions, login-activity and system settings. Permission-gated (system.configuration.manage etc.).",
+         seg("admin", "login-geofence-exemptions", "desktop-clock-in-exemptions", "recovery-codes")),
+        ("Workspace & own account (me)",
+         "Signed-in user's workspaces/role switching, own profile/sessions and AI assistant endpoints.",
+         seg("me", "ai", "colleagues")),
+        ("API v1 \u2014 all other routes",
+         "Anything not matched by the groups above (kept so no parsed route is ever dropped from this reference).",
+         lambda r: True),
     ]
     used = set()
-    for title, pred in groups:
+    for title, description, pred in groups:
         subset = [r for i, r in enumerate(routes) if pred(r) and i not in used]
         if not subset:
             continue
@@ -205,6 +271,8 @@ def main():
             if pred(r):
                 used.add(i)
         lines.append(f"## {title} ({len(subset)} routes)")
+        lines.append("")
+        lines.append(description)
         lines.append("")
         lines.append("| Method | Path | Controller@method | Route name | Auth / middleware | Throttle | Path params |")
         lines.append("|---|---|---|---|---|---|---|")
@@ -217,6 +285,10 @@ def main():
     lines.append("|---|---|---|")
     lines.append("| GET | `/api/v1/admin/login-activity` | Admin/HR list of login/logout events (permission `attendance.history.view.all`). Filters: `from`, `to`, `employee_id`, `user_id`, `event`, `location_result`, `per_page`. |")
     lines.append("| GET | `/api/v1/me/login-activity` | The signed-in user's own login/logout events. Filters: `from`, `to`, `event`, `per_page`. |")
+    lines.append("| GET | `/api/v1/analytics/workflow-efficiency` | Task completion (work + project tasks) vs tracked time per employee/team. Filters: `from`, `to` (max 31 days), `employee_id`, `team_id`. Hierarchy-scoped. |")
+    lines.append("| GET | `/api/v1/analytics/workflow-efficiency/export` | Same report as CSV/XLSX/PDF (`format` query). |")
+    lines.append("| GET | `/api/v1/attendance/me/activity-timeline` | Own day timeline: Gantt segments + exact activity-report bucket totals. Filter: `date`. |")
+    lines.append("| GET | `/api/v1/attendance/employees/{employee}/activity-timeline` | Hierarchy-visible employee day timeline. Filter: `date`. |")
     lines.append("")
     OUT.write_text("\n".join(lines))
     print(f"routes: {len(routes)}  wrote {OUT}")

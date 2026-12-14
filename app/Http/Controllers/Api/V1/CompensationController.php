@@ -48,6 +48,12 @@ class CompensationController extends Controller
         )])->header('Cache-Control', 'private, no-store');
     }
 
+    public function ownIncentives(Request $request, CompensationManagementService $compensation): JsonResponse
+    {
+        return response()->json($compensation->ownApprovedIncentives($this->actor($request)))
+            ->header('Cache-Control', 'private, no-store');
+    }
+
     public function requestIncentive(Request $request, CompensationManagementService $compensation): JsonResponse
     {
         $data = $request->validate([

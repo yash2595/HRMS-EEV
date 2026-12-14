@@ -26,6 +26,27 @@ class AdminConfigurationService
         'attendance.idle_alert' => ['employee', 'team_lead'],
         'attendance.logout_reminder' => ['employee'],
         'attendance.low_productivity' => ['employee', 'team_lead'],
+        // Attendance warnings + missing-TCR escalation (worker 1 build).
+        'attendance.absent' => ['employee', 'team_lead', 'reporting_manager'],
+        'attendance.missing_clock_in' => ['employee', 'team_lead'],
+        'attendance.missing_clock_out' => ['employee', 'team_lead', 'reporting_manager'],
+        'tcr.missing_escalation' => ['reporting_manager', 'hr'],
+        // Spec-compliance workflow events (worker 2, 2026-12-14): seeded
+        // active with in_app + email by migration; Admin can retune
+        // channels/enabled here like every other rule.
+        'onboarding.policy_accepted' => ['hr'],
+        'onboarding.orientation_completed' => ['employee', 'hr'],
+        'performance.plan_issued' => ['employee'],
+        'performance.plan_updated' => ['employee'],
+        'performance.plan_acknowledged' => ['issuer'],
+        'incentive.decided' => ['employee', 'requester'],
+        'salary.slip_uploaded' => ['employee'],
+        'employee.exit_initiated' => ['employee', 'hr', 'reporting_manager'],
+        'employee.exit_completed' => ['hr', 'reporting_manager'],
+        'performance.kpi_submitted' => ['reporting_manager'],
+        'performance.kpi_reviewed' => ['employee'],
+        'work_task.due_reminder' => ['assignee'],
+        'work_task.overdue' => ['assignee', 'assigner', 'team_lead'],
     ];
 
     public function __construct(

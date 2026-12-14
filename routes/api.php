@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Api\V1\AdminCompanyConfigController;
 use App\Http\Controllers\Api\V1\AdminConfigurationController;
 use App\Http\Controllers\Api\V1\AiAssistantController;
 use App\Http\Controllers\Api\V1\AssetController;
@@ -12,6 +13,7 @@ use App\Http\Controllers\Api\V1\AdminDashboardController;
 use App\Http\Controllers\Api\V1\AdminDashboardLiveController;
 use App\Http\Controllers\Api\V1\AttendanceSessionController;
 use App\Http\Controllers\Api\V1\DesktopClockInExemptionController;
+use App\Http\Controllers\Api\V1\ActivityTimelineController;
 use App\Http\Controllers\Api\V1\AttendanceWorkSummaryController;
 use App\Http\Controllers\Api\V1\BiometricDeviceIngestionController;
 use App\Http\Controllers\Api\V1\BiometricManagementController;
@@ -40,6 +42,7 @@ use App\Http\Controllers\Api\V1\HolidayManagementController;
 use App\Http\Controllers\Api\V1\IdleExceptionController;
 use App\Http\Controllers\Api\V1\JwtTokenController;
 use App\Http\Controllers\Api\V1\LeaveManagementController;
+use App\Http\Controllers\Api\V1\LocationNoticeController;
 use App\Http\Controllers\Api\V1\LiveUpdatesController;
 use App\Http\Controllers\Api\V1\LoginActivityController;
 use App\Http\Controllers\Api\V1\LoginGeofenceExemptionController;
@@ -71,6 +74,7 @@ use App\Http\Controllers\Api\V1\TaskTimeController;
 use App\Http\Controllers\Api\V1\TcrController;
 use App\Http\Controllers\Api\V1\TcrMonthlyController;
 use App\Http\Controllers\Api\V1\WorkModeController;
+use App\Http\Controllers\Api\V1\WorkflowEfficiencyController;
 use App\Http\Controllers\Api\V1\WorkTaskController;
 use App\Http\Controllers\Api\V1\WorkspaceController;
 use App\Http\Controllers\Api\V1\WorkspaceDashboardController;
@@ -250,6 +254,22 @@ Route::prefix('v1')
         // --- END Dec 2026 idle exceptions + approved exclusions ---
         // --- END Dec 2026 admin idle controls ---
         // --- BEGIN Dec 2026 admin policy settings (audit #24 + #26) ---
+        Route::get('/admin/company-profiles', [AdminCompanyConfigController::class, 'companyProfiles'])
+            ->middleware('permission:system.configuration.manage')->name('api.v1.admin.company-profiles.index');
+        Route::post('/admin/company-profiles', [AdminCompanyConfigController::class, 'storeCompanyProfile'])
+            ->middleware(['permission:system.configuration.manage', 'throttle:20,1,api.v1.admin.company-profiles.store'])->name('api.v1.admin.company-profiles.store');
+        Route::patch('/admin/company-profiles/{profile}', [AdminCompanyConfigController::class, 'updateCompanyProfile'])
+            ->whereNumber('profile')->middleware(['permission:system.configuration.manage', 'throttle:20,1,api.v1.admin.company-profiles.update'])->name('api.v1.admin.company-profiles.update');
+        Route::get('/admin/incentive-rules', [AdminCompanyConfigController::class, 'incentiveRules'])
+            ->middleware('permission:system.configuration.manage')->name('api.v1.admin.incentive-rules.index');
+        Route::post('/admin/incentive-rules', [AdminCompanyConfigController::class, 'storeIncentiveRule'])
+            ->middleware(['permission:system.configuration.manage', 'throttle:20,1,api.v1.admin.incentive-rules.store'])->name('api.v1.admin.incentive-rules.store');
+        Route::patch('/admin/incentive-rules/{rule}', [AdminCompanyConfigController::class, 'updateIncentiveRule'])
+            ->whereNumber('rule')->middleware(['permission:system.configuration.manage', 'throttle:20,1,api.v1.admin.incentive-rules.update'])->name('api.v1.admin.incentive-rules.update');
+        Route::get('/admin/company-config/policy', [AdminCompanyConfigController::class, 'policyValues'])
+            ->middleware('permission:system.configuration.manage')->name('api.v1.admin.company-config.policy.show');
+        Route::patch('/admin/company-config/policy', [AdminCompanyConfigController::class, 'updatePolicyValues'])
+            ->middleware(['permission:system.configuration.manage', 'throttle:10,1,api.v1.admin.company-config.policy.update'])->name('api.v1.admin.company-config.policy.update');
         Route::get('/admin/policy-settings', [AdminConfigurationController::class, 'policySettings'])
             ->middleware('permission:system.configuration.manage')->name('api.v1.admin.policy-settings.index');
         Route::patch('/admin/policy-settings', [AdminConfigurationController::class, 'updatePolicySettings'])
@@ -327,6 +347,9 @@ Route::prefix('v1')
         Route::patch('/onboarding/employment-history/{record}', [OnboardingEmploymentHistoryController::class, 'update'])->whereNumber('record')->middleware('throttle:30,1,api.v1.onboarding.employment-history.update')->name('api.v1.onboarding.employment-history.update');
         Route::delete('/onboarding/employment-history/{record}', [OnboardingEmploymentHistoryController::class, 'destroy'])->whereNumber('record')->middleware('throttle:20,1,api.v1.onboarding.employment-history.destroy')->name('api.v1.onboarding.employment-history.destroy');
         Route::get('/me', MeController::class)->name('api.v1.me');
+        Route::get('/me/location-notice', [LocationNoticeController::class, 'show'])->name('api.v1.me.location-notice.show');
+        Route::post('/me/location-notice/accept', [LocationNoticeController::class, 'accept'])
+            ->middleware('throttle:20,1,api.v1.me.location-notice.accept')->name('api.v1.me.location-notice.accept');
         Route::get('/onboarding', [EmployeeOnboardingController::class, 'show'])->name('api.v1.onboarding.show');
         Route::post('/onboarding/password', [EmployeeOnboardingController::class, 'password'])->middleware('throttle:10,1,api.v1.onboarding.password.update')->name('api.v1.onboarding.password.update');
         Route::post('/onboarding/profile-submit', [EmployeeOnboardingController::class, 'profile'])->middleware('throttle:10,1,api.v1.onboarding.profile')->name('api.v1.onboarding.profile');
@@ -436,9 +459,9 @@ Route::prefix('v1')
         Route::get('/approvals', [CentralApprovalController::class, 'index'])->name('api.v1.approvals.index');
         Route::get('/approvals/counts', [CentralApprovalController::class, 'counts'])->name('api.v1.approvals.counts');
         Route::get('/approvals/{category}/{id}', [CentralApprovalController::class, 'show'])
-            ->whereIn('category', ['wfh', 'official_duty', 'overtime', 'attendance_correction', 'tcr', 'incentive', 'leave', 'finance_expense', 'finance_invoice', 'finance_revenue'])->whereNumber('id')->name('api.v1.approvals.show');
+            ->whereIn('category', ['wfh', 'official_duty', 'overtime', 'attendance_correction', 'tcr', 'incentive', 'leave', 'finance_expense', 'finance_invoice', 'finance_revenue', 'document_verification', 'performance_review', 'salary_adjustment'])->whereNumber('id')->name('api.v1.approvals.show');
         Route::post('/approvals/{category}/{id}/decision', [CentralApprovalController::class, 'decide'])
-            ->whereIn('category', ['wfh', 'official_duty', 'overtime', 'attendance_correction', 'tcr', 'incentive', 'leave', 'finance_expense', 'finance_invoice', 'finance_revenue'])->whereNumber('id')
+            ->whereIn('category', ['wfh', 'official_duty', 'overtime', 'attendance_correction', 'tcr', 'incentive', 'leave', 'finance_expense', 'finance_invoice', 'finance_revenue', 'document_verification', 'performance_review', 'salary_adjustment'])->whereNumber('id')
             ->middleware('throttle:20,1,api.v1.approvals.decide')->name('api.v1.approvals.decide');
 
         Route::get('/finance/reports', [ProjectFinanceController::class, 'organizationReport'])
@@ -575,6 +598,11 @@ Route::prefix('v1')
             ->name('api.v1.me.login-activity.index');
         Route::get('/attendance/admin/exceptions', [AdminAttendanceController::class, 'exceptionsAndTcr'])
             ->middleware('permission:attendance.history.view.all|attendance.discrepancies.view.all')->name('api.v1.attendance.admin.exceptions');
+        // Dedicated missing login/logout/TCR report — hierarchy-scoped in
+        // the service (Admin/HR org, Manager subtree, TL team), so no
+        // view.all middleware here.
+        Route::get('/attendance/missing-report', [AdminAttendanceController::class, 'missingReport'])
+            ->middleware('throttle:30,1,api.v1.attendance.missing-report')->name('api.v1.attendance.missing-report');
         Route::get('/attendance/admin/overrides', [AdminAttendanceController::class, 'overrides'])
             ->middleware('permission:attendance.history.view.all')->name('api.v1.attendance.admin.overrides');
         Route::post('/attendance/admin/days/{day}/override', [AdminAttendanceController::class, 'overrideFinalStatus'])
@@ -688,6 +716,17 @@ Route::prefix('v1')
         // groups' frontends and tests pass against the same endpoint.
         Route::get('/analytics/range', [MonthlyAnalyticsController::class, 'range'])
             ->name('api.v1.analytics.range');
+        // --- BEGIN spec-compliance worker 3: workflow efficiency + activity timeline ---
+        Route::get('/analytics/workflow-efficiency', [WorkflowEfficiencyController::class, 'show'])
+            ->name('api.v1.analytics.workflow-efficiency');
+        Route::get('/analytics/workflow-efficiency/export', [WorkflowEfficiencyController::class, 'export'])
+            ->middleware('throttle:5,1,api.v1.analytics.workflow-efficiency.export')
+            ->name('api.v1.analytics.workflow-efficiency.export');
+        Route::get('/attendance/me/activity-timeline', [ActivityTimelineController::class, 'own'])
+            ->name('api.v1.attendance.me.activity-timeline');
+        Route::get('/attendance/employees/{employee}/activity-timeline', [ActivityTimelineController::class, 'employee'])
+            ->whereNumber('employee')->name('api.v1.attendance.employees.activity-timeline');
+        // --- END spec-compliance worker 3 ---
         Route::get('/admin-dashboard/live', AdminDashboardLiveController::class)
             ->middleware('permission:organization.dashboard.view')->name('api.v1.admin-dashboard.live');
         // --- END Dec 2026 spec-gaps Group 4 ---
@@ -922,6 +961,7 @@ Route::prefix('v1')
             ->middleware('throttle:10,1,api.v1.salary.records.store')->name('api.v1.salary.records.store');
         Route::post('/salary/records/{record}/activate', [CompensationController::class, 'activateSalary'])
             ->whereNumber('record')->middleware('throttle:10,1,api.v1.salary.records.activate')->name('api.v1.salary.records.activate');
+        Route::get('/incentives/mine', [CompensationController::class, 'ownIncentives'])->name('api.v1.incentives.mine');
         Route::post('/incentives', [CompensationController::class, 'requestIncentive'])
             ->middleware('throttle:10,1,api.v1.incentives.store')->name('api.v1.incentives.store');
 
@@ -938,6 +978,12 @@ Route::prefix('v1')
         Route::post('/assets', [AssetController::class, 'store'])->middleware('throttle:20,1,api.v1.assets.store')->name('api.v1.assets.store');
         Route::post('/assets/{asset}/issue', [AssetController::class, 'issue'])
             ->whereNumber('asset')->middleware('throttle:20,1,api.v1.assets.issue')->name('api.v1.assets.issue');
+        Route::get('/assets/{asset}/documents', [AssetController::class, 'documents'])
+            ->whereNumber('asset')->name('api.v1.assets.documents.index');
+        Route::post('/assets/{asset}/documents', [AssetController::class, 'uploadDocument'])
+            ->whereNumber('asset')->middleware('throttle:20,1,api.v1.assets.documents.store')->name('api.v1.assets.documents.store');
+        Route::get('/assets/{asset}/documents/{document}/download', [AssetController::class, 'downloadDocument'])
+            ->whereNumber(['asset', 'document'])->name('api.v1.assets.documents.download');
         Route::post('/asset-assignments/{assignment}/transfer', [AssetController::class, 'transfer'])
             ->whereNumber('assignment')->middleware('throttle:20,1,api.v1.asset-assignments.transfer')->name('api.v1.asset-assignments.transfer');
         Route::post('/asset-assignments/{assignment}/return', [AssetController::class, 'return'])

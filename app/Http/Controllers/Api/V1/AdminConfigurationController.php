@@ -154,6 +154,16 @@ class AdminConfigurationController extends Controller
         'attendance.location_max_accuracy_meters' => ['attendance_overtime', 'Location sample max accuracy (metres)'],
         'attendance.outside_confirmation_samples' => ['attendance_overtime', 'Outside-geofence confirmation samples'],
         'attendance.location_sample_interval_seconds' => ['attendance_overtime', 'Location sample interval (seconds)'],
+        // Configurable attendance policies (flag only, never pay
+        // deduction; 0 = disabled except half-day whose default is the
+        // historical 240 net minutes).
+        'attendance.half_day_threshold_minutes' => ['attendance_overtime', 'Half-day threshold (net worked minutes)'],
+        'attendance.min_working_minutes' => ['attendance_overtime', 'Minimum working minutes (flag only, 0 = off)'],
+        'attendance.allowed_idle_minutes' => ['idle_tracking', 'Allowed idle minutes per day (flag only, 0 = off)'],
+        'attendance.max_break_minutes_per_day' => ['breaks', 'Maximum break minutes per day (flag only, 0 = off)'],
+        'attendance.max_breaks_per_day' => ['breaks', 'Maximum breaks per day (flag only, 0 = off)'],
+        'tcr.missing_escalation_cutoff_hours' => ['attendance_overtime', 'Missing TCR escalation cutoff (hours, 0 = off)'],
+        'approvals.sla_hours' => ['attendance_overtime', 'Approval SLA (hours, 0 = off)'],
     ];
 
     /** Admin-only: every policy grouped, with effective value, default and source, plus reference documents. */

@@ -270,6 +270,12 @@ class PerformanceManagementService
             ]);
             $this->audit->record($actor, 'performance.kpi_cycle.submitted', 'performance_cycle', $cycleId,
                 null, ['employee_id' => $employeeId, 'record_count' => $records->count(), 'status' => 'submitted']);
+            $notifier = app(WorkflowEventNotifier::class);
+            $notifier->notifyReviewer($employeeId, 'performance.review.team', 'performance.review.team', 'performance.review.all',
+                'performance.kpi_submitted', 'performance', 'performance_cycle', $cycleId,
+                'KPI review submitted',
+                $notifier->employeeName($employeeId).' submitted '.$records->count().' KPI record(s) for review.',
+                'kpi-submitted-'.$cycleId.'-'.$employeeId, (int) $actor->id);
 
             return ['cycle_id' => $cycleId, 'status' => 'submitted', 'record_count' => $records->count()];
         }, 3);
@@ -300,6 +306,10 @@ class PerformanceManagementService
             ]);
             $this->audit->record($actor, 'performance.kpi.reviewed', 'employee_kpi_record', $recordId,
                 ['status' => 'submitted'], ['status' => 'reviewed', 'reviewer_employee_id' => $reviewerId]);
+            app(WorkflowEventNotifier::class)->notifyEmployee((int) $record->employee_id, 'performance.kpi_reviewed', 'performance',
+                'employee_kpi_record', $recordId, 'KPI review decided',
+                'Your submitted KPI record was reviewed.'.($comments ? ' Reviewer comments: '.$comments : ''),
+                'kpi-reviewed-'.$recordId);
 
             return $this->kpiRecord($recordId);
         }, 3);

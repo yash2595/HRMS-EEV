@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Models\User;
+use App\Services\Employees\AssetDocumentService;
 use App\Services\Employees\AssetManagementService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -67,6 +68,37 @@ class AssetController extends Controller
         ]);
 
         return response()->json(['data' => $assets->return($this->actor($request), (int) $assignment, $data)]);
+    }
+
+    public function documents(Request $request, string $asset, AssetDocumentService $documents): JsonResponse
+    {
+        return response()->json(['data' => $documents->index($this->actor($request), (int) $asset)])
+            ->header('Cache-Control', 'private, no-store');
+    }
+
+    public function uploadDocument(Request $request, string $asset, AssetDocumentService $documents): JsonResponse
+    {
+        $data = $request->validate([
+            'title' => ['required', 'string', 'min:3', 'max:190'],
+            'document_kind' => ['sometimes', Rule::in(['supporting', 'invoice', 'warranty', 'handover', 'condition_photo', 'other'])],
+            'file' => ['required', 'file', 'max:5120'],
+        ]);
+
+        return response()->json(['data' => $documents->upload(
+            $this->actor($request), (int) $asset, $data['title'], $data['document_kind'] ?? 'supporting', $request->file('file'),
+        )], 201)->header('Cache-Control', 'private, no-store');
+    }
+
+    public function downloadDocument(Request $request, string $asset, string $document, AssetDocumentService $documents): \Symfony\Component\HttpFoundation\Response
+    {
+        $result = $documents->download($this->actor($request), (int) $asset, (int) $document);
+
+        return response($result['content'], 200, [
+            'Content-Type' => $result['mime_type'],
+            'Content-Disposition' => 'attachment; filename="asset-document-'.(int) $document.'.'.$result['extension'].'"',
+            'Cache-Control' => 'private, no-store',
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
     }
 
     private function actor(Request $request): User

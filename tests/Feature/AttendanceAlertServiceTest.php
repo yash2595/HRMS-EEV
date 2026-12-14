@@ -93,7 +93,9 @@ class AttendanceAlertServiceTest extends TestCase
         $created = app(AttendanceAlertService::class)->evaluate();
 
         self::assertSame(0, $created[AttendanceAlertService::EVENT_LATE_LOGIN]);
-        self::assertSame(0, DB::table('notifications')->count());
+        // Scoped to late-login: the absent warning for yesterday
+        // (worker 1 build) legitimately notifies this employee.
+        self::assertSame(0, DB::table('notifications')->where('data->event_key', AttendanceAlertService::EVENT_LATE_LOGIN)->count());
     }
 
     public function test_disabled_late_login_rule_suppresses_the_automation(): void
@@ -106,7 +108,9 @@ class AttendanceAlertServiceTest extends TestCase
         $created = app(AttendanceAlertService::class)->evaluate();
 
         self::assertSame(0, $created[AttendanceAlertService::EVENT_LATE_LOGIN]);
-        self::assertSame(0, DB::table('notifications')->count());
+        // Scoped to late-login: the absent warning for yesterday
+        // (worker 1 build) legitimately notifies this employee.
+        self::assertSame(0, DB::table('notifications')->where('data->event_key', AttendanceAlertService::EVENT_LATE_LOGIN)->count());
     }
 
     // ------------------------------------------------------------------
@@ -357,7 +361,11 @@ class AttendanceAlertServiceTest extends TestCase
         self::assertSame(0, $exitCode);
         $output = Artisan::output();
         self::assertStringContainsString('attendance.late_login: 1 notification(s) created.', $output);
-        self::assertStringContainsString('Total: 1 notification(s) created.', $output);
+        // Total includes the worker-1 warnings (absent yesterday for
+        // both users + missing clock-in for the admin today).
+        self::assertStringContainsString('attendance.absent: 2 notification(s) created.', $output);
+        self::assertStringContainsString('attendance.missing_clock_in: 1 notification(s) created.', $output);
+        self::assertStringContainsString('Total: 4 notification(s) created.', $output);
 
         // Employee inbox, filtered by event. (The `data` column is a JSON
         // string in the response, so it is decoded here to assert on it.)
@@ -380,8 +388,9 @@ class AttendanceAlertServiceTest extends TestCase
         self::assertSame((int) $emp['user']->getKey(), (int) $log[0]['notifiable_id']);
         self::assertSame('in_app', $log[0]['channel']);
         self::assertNotEmpty($log[0]['created_at']);
+        // Late-login + yesterday's absent warning (worker 1 build).
         $this->getJson('/api/v1/admin/notifications?employee_id='.(int) $emp['employee_id'])
-            ->assertOk()->assertJsonPath('meta.total', 1);
+            ->assertOk()->assertJsonPath('meta.total', 2);
 
         // A non-admin cannot open the log.
         $this->authenticate($emp['user'], 'Employee');

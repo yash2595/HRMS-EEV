@@ -51,6 +51,11 @@ class SalaryDocumentService
                     ['employee_id' => $locked->id, 'period_year' => $year, 'period_month' => $month, 'document_id' => $document->id]);
             });
 
+        app(WorkflowEventNotifier::class)->notifyEmployee($employeeId, 'salary.slip_uploaded', 'salary',
+            'salary_slip', (int) $id, 'Salary slip available',
+            sprintf('Your salary slip for %04d-%02d is now available to download from your salary page.', $year, $month),
+            'salary-slip-'.$id);
+
         return $this->slip($id);
     }
 

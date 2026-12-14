@@ -55,6 +55,13 @@ class PolicySettings
 
     public const AUDIT_EVENT = 'policy.settings.configured';
 
+    /** Neutral default location notice — HR must review/replace the wording. */
+    public const DEFAULT_LOCATION_NOTICE_TEXT = 'Location notice (draft — pending HR review): '
+        .'This portal may capture your device location at login and clock-in to verify office attendance '
+        .'against the office geofence and approved work-from-home arrangements, in line with company policy. '
+        .'Location is used for attendance verification only. By acknowledging, you confirm this notice was shown to you. '
+        .'Acknowledging or not acknowledging does not block clock-in; please contact HR with any questions.';
+
     /**
      * @return array<string, array{type: string, config: string, default: mixed, min?: int|float, max?: int|float, label: string}>
      */
@@ -227,6 +234,68 @@ class PolicySettings
                 'min' => 1, 'max' => 28,
                 'label' => 'Monthly TCR: day of the next month by which the employee must submit the compiled monthly report.',
             ],
+            // Probation period (spec-compliance worker 2): default 90 days
+            // preserves the historical joining-date + 90 fallback exactly;
+            // an explicit per-employee probation_ends_on still wins.
+            'employment.probation_period_days' => [
+                'type' => 'int', 'config' => 'employment.probation_period_days', 'default' => 90,
+                'min' => 1, 'max' => 730,
+                'label' => 'Probation period (days from joining) used when no explicit probation end date is set for an employee.',
+            ],
+            // Location notice (spec-compliance worker 2): neutral default
+            // text, marked for HR review. Editing the text changes its
+            // derived version and re-prompts employees; acceptance never
+            // blocks clock-in or changes geofence rules.
+            'location.notice_text' => [
+                'type' => 'string', 'config' => 'location.notice_text',
+                'default' => self::DEFAULT_LOCATION_NOTICE_TEXT,
+                'label' => 'Location notice shown to employees at first login / clock-in (HR to review wording).',
+            ],
+            // Configurable attendance policies (spec-compliance build,
+            // worker 1). Enforcement is FLAG ONLY — a warning/exception
+            // flag in attendance views and summaries, never a pay
+            // deduction (Director KPI/payroll rules are still pending).
+            // Defaults preserve today's behaviour exactly: half-day keeps
+            // the historical 240 net minutes; every other rule defaults
+            // to 0 = disabled, so nothing flags until Admin sets a value.
+            'attendance.half_day_threshold_minutes' => [
+                'type' => 'int', 'config' => 'attendance.half_day_threshold_minutes', 'default' => 240,
+                'min' => 0, 'max' => 1440,
+                'label' => 'Half-day: a completed day with net worked minutes below this counts as Half-day (0 disables the half-day rule).',
+            ],
+            'attendance.min_working_minutes' => [
+                'type' => 'int', 'config' => 'attendance.min_working_minutes', 'default' => 0,
+                'min' => 0, 'max' => 1440,
+                'label' => 'Minimum working minutes: flag a completed day whose net worked minutes are below this (0 = disabled, flag only — no pay deduction).',
+            ],
+            'attendance.allowed_idle_minutes' => [
+                'type' => 'int', 'config' => 'attendance.allowed_idle_minutes', 'default' => 0,
+                'min' => 0, 'max' => 1440,
+                'label' => 'Allowed idle minutes: flag a day whose tracked idle minutes exceed this (0 = disabled, flag only).',
+            ],
+            'attendance.max_break_minutes_per_day' => [
+                'type' => 'int', 'config' => 'attendance.max_break_minutes_per_day', 'default' => 0,
+                'min' => 0, 'max' => 1440,
+                'label' => 'Break policy: flag a day whose total break minutes exceed this (0 = disabled, flag only).',
+            ],
+            'attendance.max_breaks_per_day' => [
+                'type' => 'int', 'config' => 'attendance.max_breaks_per_day', 'default' => 0,
+                'min' => 0, 'max' => 50,
+                'label' => 'Break policy: flag a day with more breaks than this count (0 = disabled, flag only).',
+            ],
+            // Missing-TCR escalation: no policy value is invented — the
+            // mechanism stays disabled (0) until Admin sets a cutoff.
+            'tcr.missing_escalation_cutoff_hours' => [
+                'type' => 'int', 'config' => 'tcr.missing_escalation_cutoff_hours', 'default' => 0,
+                'min' => 0, 'max' => 720,
+                'label' => 'Missing TCR escalation: hours after the work day ends before a still-missing TCR escalates to the reporting manager and HR (0 = disabled).',
+            ],
+            // Approval centre SLA: overdue flag only, off by default.
+            'approvals.sla_hours' => [
+                'type' => 'int', 'config' => 'approvals.sla_hours', 'default' => 0,
+                'min' => 0, 'max' => 2160,
+                'label' => 'Approval SLA: pending approvals older than this many hours are flagged overdue in the approval centre (0 = disabled).',
+            ],
         ];
     }
 
@@ -356,6 +425,13 @@ class PolicySettings
         }
 
         $type = $definition['type'];
+        if ($type === 'string') {
+            if (! is_string($value) || mb_strlen(trim($value)) < 20 || mb_strlen($value) > 5000) {
+                throw ValidationException::withMessages(['value' => "Policy {$suffix} must be text between 20 and 5000 characters."]);
+            }
+
+            return trim($value);
+        }
         if ($type === 'bool') {
             if (! is_bool($value)) {
                 throw ValidationException::withMessages(['value' => "Policy {$suffix} must be a boolean."]);
@@ -640,6 +716,61 @@ class PolicySettings
         return max(1, min(28, (int) $this->get('tcr.monthly_submit_deadline_day')));
     }
 
+    /** Probation length in days; default 90 preserves the historical fallback. */
+    public function employmentProbationPeriodDays(): int
+    {
+        return max(1, min(730, (int) $this->get('employment.probation_period_days')));
+    }
+
+    public function locationNoticeText(): string
+    {
+        $text = $this->get('location.notice_text');
+
+        return is_string($text) && trim($text) !== '' ? trim($text) : self::DEFAULT_LOCATION_NOTICE_TEXT;
+    }
+
+    /** Net worked minutes below this = Half-day. Default 240 (historical rule); 0 disables. */
+    public function attendanceHalfDayThresholdMinutes(): int
+    {
+        return max(0, (int) $this->get('attendance.half_day_threshold_minutes'));
+    }
+
+    /** Flag-only minimum working minutes. 0 = disabled. */
+    public function attendanceMinWorkingMinutes(): int
+    {
+        return max(0, (int) $this->get('attendance.min_working_minutes'));
+    }
+
+    /** Flag-only allowed idle minutes per day. 0 = disabled. */
+    public function attendanceAllowedIdleMinutes(): int
+    {
+        return max(0, (int) $this->get('attendance.allowed_idle_minutes'));
+    }
+
+    /** Flag-only maximum total break minutes per day. 0 = disabled. */
+    public function attendanceMaxBreakMinutesPerDay(): int
+    {
+        return max(0, (int) $this->get('attendance.max_break_minutes_per_day'));
+    }
+
+    /** Flag-only maximum breaks per day. 0 = disabled. */
+    public function attendanceMaxBreaksPerDay(): int
+    {
+        return max(0, (int) $this->get('attendance.max_breaks_per_day'));
+    }
+
+    /** Hours after work-day end before missing TCR escalates manager→HR. 0 = disabled. */
+    public function tcrMissingEscalationCutoffHours(): int
+    {
+        return max(0, (int) $this->get('tcr.missing_escalation_cutoff_hours'));
+    }
+
+    /** Pending-approval SLA in hours for the overdue flag. 0 = disabled. */
+    public function approvalsSlaHours(): int
+    {
+        return max(0, (int) $this->get('approvals.sla_hours'));
+    }
+
     /** Idle threshold stays owned by IdleControlSetting — delegate, do not duplicate. */
     public function idleThresholdSeconds(): int
     {
@@ -658,6 +789,9 @@ class PolicySettings
         }
         if ($definition['type'] === 'float') {
             return (float) $value;
+        }
+        if ($definition['type'] === 'string') {
+            return is_string($value) && trim($value) !== '' ? $value : (string) $definition['default'];
         }
         if ($definition['type'] === 'roles') {
             if (is_array($value)) {

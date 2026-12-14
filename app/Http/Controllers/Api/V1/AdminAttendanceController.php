@@ -5,8 +5,10 @@ namespace App\Http\Controllers\Api\V1;
 use App\Http\Controllers\Controller;
 use App\Models\User;
 use App\Services\Attendance\AdminAttendanceVisibilityService;
+use App\Services\Attendance\MissingAttendanceReportService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class AdminAttendanceController extends Controller
@@ -172,6 +174,44 @@ class AdminAttendanceController extends Controller
                 (int) ($filters['year'] ?? $now->year),
                 (int) ($filters['month'] ?? $now->month),
             ),
+        ]);
+    }
+
+    /**
+     * Dedicated missing login/logout/TCR report. Hierarchy-scoped in the
+     * service (Admin/HR org-wide, Manager subtree, TL team) — no
+     * view.all gate here or Manager/TL could never reach their scope.
+     */
+    public function missingReport(Request $request, MissingAttendanceReportService $service): JsonResponse|StreamedResponse|Response
+    {
+        $actor = $this->actor($request);
+
+        $filters = $request->validate([
+            'from' => ['sometimes', 'date_format:Y-m-d'],
+            'to' => ['sometimes', 'date_format:Y-m-d', 'after_or_equal:from'],
+            'employee_id' => ['sometimes', 'integer', 'min:1'],
+            'issue' => ['sometimes', 'string', 'in:missing_clock_in,missing_clock_out,missing_tcr'],
+            'page' => ['sometimes', 'integer', 'min:1'],
+            'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
+            'format' => ['sometimes', 'string', 'in:json,csv,xlsx'],
+        ]);
+
+        if (($filters['format'] ?? 'json') === 'csv') {
+            return $service->exportCsv($actor, $request, $filters);
+        }
+        if (($filters['format'] ?? 'json') === 'xlsx') {
+            return response($service->exportXlsx($actor, $request, $filters), 200, [
+                'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                'Content-Disposition' => 'attachment; filename="missing-login-logout-report.xlsx"',
+            ]);
+        }
+
+        $result = $service->report($actor, $request, $filters);
+
+        return response()->json([
+            'data' => $result['items'],
+            'summary' => $result['summary'],
+            'meta' => $result['meta'],
         ]);
     }
 

@@ -98,6 +98,13 @@ class AdminAttendanceVisibilityService
                 'half_day' => $rows->where('status', 'Half-day')->count(),
                 'holiday' => $rows->where('status', 'Holiday')->count(),
                 'weekend' => $rows->where('status', 'Weekend')->count(),
+                // Flag-only attendance policy warnings (Admin-configured
+                // in PolicySettings; all zero until Admin sets a value).
+                'policy_flagged' => $rows->filter(fn (array $row): bool => ($row['policy_flags'] ?? []) !== [])->count(),
+                'below_min_working' => $rows->filter(fn (array $row): bool => in_array('below_min_working_minutes', $row['policy_flags'] ?? [], true))->count(),
+                'excess_idle' => $rows->filter(fn (array $row): bool => in_array('excess_idle', $row['policy_flags'] ?? [], true))->count(),
+                'excess_break_minutes' => $rows->filter(fn (array $row): bool => in_array('excess_break_minutes', $row['policy_flags'] ?? [], true))->count(),
+                'excess_break_count' => $rows->filter(fn (array $row): bool => in_array('excess_break_count', $row['policy_flags'] ?? [], true))->count(),
             ],
         ];
     }
@@ -769,6 +776,30 @@ class AdminAttendanceVisibilityService
                 ->all()
             : [];
 
+        // Tracked idle per session for the allowed-idle flag. Guarded:
+        // minimal/legacy schemas without desktop telemetry simply have
+        // no idle data and therefore never flag.
+        $idleSecondsBySession = ($sessionIds === [] || ! RequestMemo::hasTable('desktop_activity_intervals'))
+            ? collect()
+            : DB::table('desktop_activity_intervals')
+                ->whereIn('attendance_session_id', $sessionIds)
+                ->where('activity_state', 'system_idle')
+                ->get(['attendance_session_id', 'started_at_utc', 'ended_at_utc'])
+                ->groupBy('attendance_session_id')
+                ->map(fn (Collection $intervals): int => (int) $intervals->sum(
+                    fn (object $interval): int => max(0, CarbonImmutable::parse($interval->started_at_utc, 'UTC')
+                        ->diffInSeconds(CarbonImmutable::parse($interval->ended_at_utc, 'UTC'), false))
+                ));
+
+        // Configurable attendance policies (flag only). Defaults keep
+        // today's behaviour: half-day at 240 net minutes, the rest off.
+        $policies = app(PolicySettings::class);
+        $halfDayThreshold = $policies->attendanceHalfDayThresholdMinutes();
+        $minWorkingMinutes = $policies->attendanceMinWorkingMinutes();
+        $allowedIdleMinutes = $policies->attendanceAllowedIdleMinutes();
+        $maxBreakMinutes = $policies->attendanceMaxBreakMinutesPerDay();
+        $maxBreaks = $policies->attendanceMaxBreaksPerDay();
+
         $nowUtc = CarbonImmutable::now('UTC');
         $result = collect();
 
@@ -796,6 +827,30 @@ class AdminAttendanceVisibilityService
                 }
                 $netWorkedMinutes = (int) floor(max(0, $workedSeconds - $breakSeconds) / 60);
                 $breakMinutes = (int) floor($breakSeconds / 60);
+                $breakCount = 0;
+                $idleSeconds = 0;
+                foreach ($daySessions as $s) {
+                    $breakCount += $breaksBySession->get($s->id, collect())->count();
+                    $idleSeconds += (int) $idleSecondsBySession->get($s->id, 0);
+                }
+                $idleMinutes = (int) floor($idleSeconds / 60);
+                $dayCompleted = $daySessions->isNotEmpty() && $lastSession->check_out_at_utc !== null;
+                // Flag-only policy warnings — never a pay deduction.
+                // Minimum-working only judges a completed day (an open
+                // session is still accumulating minutes).
+                $policyFlags = [];
+                if ($minWorkingMinutes > 0 && $dayCompleted && $netWorkedMinutes < $minWorkingMinutes) {
+                    $policyFlags[] = 'below_min_working_minutes';
+                }
+                if ($allowedIdleMinutes > 0 && $daySessions->isNotEmpty() && $idleMinutes > $allowedIdleMinutes) {
+                    $policyFlags[] = 'excess_idle';
+                }
+                if ($maxBreakMinutes > 0 && $breakMinutes > $maxBreakMinutes) {
+                    $policyFlags[] = 'excess_break_minutes';
+                }
+                if ($maxBreaks > 0 && $breakCount > $maxBreaks) {
+                    $policyFlags[] = 'excess_break_count';
+                }
 
                 $onLeave = $leaves->get($empId, collect())->contains(fn (object $l) => $l->starts_on <= $date && $l->ends_on >= $date);
                 $dayStartUtc = CarbonImmutable::parse($date, $tz)->startOfDay()->utc();
@@ -808,7 +863,7 @@ class AdminAttendanceVisibilityService
                 $status = match (true) {
                     $daySessions->isNotEmpty() && ($firstSession->work_mode === 'remote' || $hasWfh) => 'WFH',
                     $daySessions->isNotEmpty() && ($firstSession->work_mode === 'field' || $hasOd) => 'On Duty',
-                    $daySessions->isNotEmpty() && $lastSession->check_out_at_utc !== null && $netWorkedMinutes > 0 && $netWorkedMinutes < 240 => 'Half-day',
+                    $daySessions->isNotEmpty() && $lastSession->check_out_at_utc !== null && $netWorkedMinutes > 0 && $halfDayThreshold > 0 && $netWorkedMinutes < $halfDayThreshold => 'Half-day',
                     $daySessions->isNotEmpty() => 'Present',
                     $onLeave => 'On Leave',
                     $hasOd => 'On Duty',
@@ -853,6 +908,9 @@ class AdminAttendanceVisibilityService
                     'check_out_ist' => $outUtc?->setTimezone($tz)->format('h:i a'),
                     'worked_minutes' => $netWorkedMinutes,
                     'break_minutes' => $breakMinutes,
+                    'break_count' => $breakCount,
+                    'idle_minutes' => $idleMinutes,
+                    'policy_flags' => $policyFlags,
                     'biometric_status' => $rec?->biometric_status ?? 'unknown',
                     'system_session_status' => $rec?->system_session_status ?? 'unknown',
                     'tcr_status' => $rec?->tcr_status ?? 'unknown',

@@ -151,7 +151,7 @@ export function SparklineSvg({ values, color }: { values: number[]; color: strin
     return `${x.toFixed(1)},${y.toFixed(1)}`;
   });
   return (
-    <svg viewBox="0 0 100 34" preserveAspectRatio="none" aria-hidden="true">
+    <svg className="sparkline-draw" viewBox="0 0 100 34" preserveAspectRatio="none" aria-hidden="true">
       <path d={`M${points.join('L')}L100,34L0,34Z`} fill={color} opacity=".16" />
       <polyline points={points.join(' ')} fill="none" stroke={color} strokeWidth="1.9" vectorEffect="non-scaling-stroke" />
     </svg>

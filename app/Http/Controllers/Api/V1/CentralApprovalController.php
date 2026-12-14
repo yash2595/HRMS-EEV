@@ -50,13 +50,11 @@ class CentralApprovalController extends Controller
     private function filters(Request $request): array
     {
         $data = $request->validate([
-            'category' => ['sometimes', Rule::in([
-                'wfh', 'official_duty', 'overtime', 'attendance_correction', 'tcr', 'incentive', 'leave',
-                'finance_expense', 'finance_invoice', 'finance_revenue',
-            ])],
+            'category' => ['sometimes', Rule::in(CentralApprovalService::CATEGORIES)],
             'status' => ['sometimes', Rule::in([
                 'pending', 'approved', 'rejected', 'cancelled', 'withdrawn', 'clarification_requested', 'locked',
             ])],
+            'overdue' => ['sometimes', 'boolean'],
             'from' => ['sometimes', 'date_format:Y-m-d'],
             'to' => ['sometimes', 'date_format:Y-m-d', 'after_or_equal:from'],
             'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],

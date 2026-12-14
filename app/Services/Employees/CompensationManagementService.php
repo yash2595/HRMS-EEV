@@ -230,9 +230,50 @@ class CompensationManagementService
             }
             $this->audit->record($actor, 'incentive.'.$event, 'incentive_request', $requestId,
                 ['status' => $request->status], ['status' => $stage === 1 && $decision === 'approved' ? 'pending_authorized_approval' : $decision]);
+            $notifier = app(WorkflowEventNotifier::class);
+            $final = ! ($stage === 1 && $decision === 'approved');
+            $amount = $request->currency.' '.$request->requested_amount;
+            if ($final) {
+                $notifier->notifyEmployee((int) $request->employee_id, 'incentive.decided', 'incentive',
+                    'incentive_request', $requestId, 'Incentive '.$decision,
+                    'Your incentive ('.$amount.') was '.$decision.'. Reason: '.trim($reason),
+                    'incentive-decided-'.$requestId.'-'.$decision);
+            }
+            $notifier->notifyUser((int) $request->requested_by_user_id, 'incentive.decided', 'incentive',
+                'incentive_request', $requestId, 'Incentive '.($final ? $decision : 'review approved'),
+                $final
+                    ? 'The incentive you requested for '.$notifier->employeeName((int) $request->employee_id).' ('.$amount.') was '.$decision.'.'
+                    : 'HR review approved the incentive for '.$notifier->employeeName((int) $request->employee_id).' ('.$amount.'); it now awaits authorized approval.',
+                'incentive-decided-'.$requestId.'-stage'.$stage.'-'.$decision);
 
             return $this->incentive($requestId);
         }, 3);
+    }
+
+    /**
+     * The signed-in employee's own APPROVED incentives, for their salary
+     * page. Strictly self-scoped: there is no employee_id input, and
+     * pending/rejected requests are never exposed here. Admin/HR views
+     * (approval queue) are unchanged.
+     *
+     * @return array{data: list<array<string, mixed>>, meta: array{total: int}}
+     */
+    public function ownApprovedIncentives(User $actor): array
+    {
+        $this->requirePermission($actor, 'salary.records.view.own');
+        $employeeId = $this->scope->activeEmployeeId($actor);
+        abort_if($employeeId === null, 403);
+        $rows = DB::table('incentive_requests')->where('employee_id', $employeeId)
+            ->where('status', 'approved')->orderByDesc('decided_at_utc')->orderByDesc('id')->limit(100)
+            ->get(['id', 'project_id', 'requested_amount', 'currency', 'achievement', 'status',
+                'reviewed_at_utc', 'decided_at_utc', 'created_at']);
+
+        return ['data' => $rows->map(fn (object $row): array => [
+            'id' => (int) $row->id, 'project_id' => $row->project_id === null ? null : (int) $row->project_id,
+            'amount' => $row->requested_amount, 'currency' => $row->currency,
+            'achievement' => $row->achievement, 'status' => $row->status,
+            'decided_at_utc' => $row->decided_at_utc, 'created_at' => $row->created_at,
+        ])->all(), 'meta' => ['total' => $rows->count()]];
     }
 
     public function incentive(int $id): array

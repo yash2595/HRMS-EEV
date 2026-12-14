@@ -14,6 +14,15 @@ use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 
 class PerformanceRecordService
 {
+    /** DAP/CAP/TAP/PIP plans plus warning/appraisal/promotion letter records. */
+    public const PLAN_TYPES = ['pip', 'dap', 'cap', 'tap', 'warning_letter', 'appraisal_letter', 'promotion_letter'];
+
+    public const PLAN_LABELS = [
+        'pip' => 'PIP', 'dap' => 'DAP', 'cap' => 'CAP', 'tap' => 'TAP',
+        'warning_letter' => 'Warning letter', 'appraisal_letter' => 'Appraisal letter',
+        'promotion_letter' => 'Promotion letter',
+    ];
+
     public function __construct(
         private readonly EmployeeScopedAuthorization $scope,
         private readonly OrganizationAudit $audit,
@@ -108,6 +117,11 @@ class PerformanceRecordService
             ]);
             $this->audit->record($actor, 'performance.action_plan.issued', 'employee_action_plan', $id, null,
                 ['employee_id' => $employeeId, 'plan_type' => $data['plan_type'], 'status' => 'issued']);
+            $label = self::PLAN_LABELS[$data['plan_type']] ?? strtoupper((string) $data['plan_type']);
+            app(WorkflowEventNotifier::class)->notifyEmployee($employeeId, 'performance.plan_issued', 'performance',
+                'employee_action_plan', $id, $label.' issued',
+                'A '.$label.' record was issued to you effective '.$data['issued_on'].'. Please review and acknowledge it.',
+                'plan-issued-'.$id);
 
             return $this->record($id);
         }, 3);
@@ -131,6 +145,13 @@ class PerformanceRecordService
             ]);
             $this->audit->record($actor, 'performance.action_plan.acknowledged', 'employee_action_plan', $recordId,
                 ['status' => 'issued'], ['status' => 'acknowledged']);
+            $notifier = app(WorkflowEventNotifier::class);
+            $label = self::PLAN_LABELS[$record->plan_type] ?? strtoupper((string) $record->plan_type);
+            $notifier->notifyUser(isset($record->issued_by_user_id) ? (int) $record->issued_by_user_id : null,
+                'performance.plan_acknowledged', 'performance', 'employee_action_plan', $recordId,
+                $label.' acknowledged',
+                $notifier->employeeName($employeeId).' acknowledged the '.$label.' record.',
+                'plan-acknowledged-'.$recordId);
 
             return $this->record($recordId);
         }, 3);
@@ -167,6 +188,11 @@ class PerformanceRecordService
             ]);
             $this->audit->record($actor, 'performance.action_plan.status_changed', 'employee_action_plan', $recordId,
                 ['status' => $record->status], ['status' => $status, 'closure_remarks_present' => $status === 'closed']);
+            $label = self::PLAN_LABELS[$record->plan_type] ?? strtoupper((string) $record->plan_type);
+            app(WorkflowEventNotifier::class)->notifyEmployee((int) $record->employee_id, 'performance.plan_updated', 'performance',
+                'employee_action_plan', $recordId, $label.' updated',
+                'Your '.$label.' record status changed from '.$record->status.' to '.$status.'.',
+                'plan-updated-'.$recordId.'-'.$status);
 
             return $this->record($recordId);
         }, 3);

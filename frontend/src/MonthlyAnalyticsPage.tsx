@@ -1,6 +1,9 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { ActivityTimelinePanel } from './ActivityTimeline';
+import { AnimatedCounter } from './AnimatedCounter';
 import { ApiError, api } from './api';
+import { WorkflowEfficiencyPanel } from './WorkflowEfficiencyPanel';
 import { WeeklyHoursBars } from './charts';
 import { formatMinutesCompact, formatSecondsClock } from './format';
 import type { Role } from './workspace';
@@ -221,21 +224,24 @@ export function monthlyAnalyticsFromResponse(payload: unknown): MonthlyAnalytics
 }
 
 function SecondsCards({ title, block, caption }: { title: string; block: MonthlySecondsBlock; caption?: string }) {
-  const cards: { label: string; value: string; hint?: string }[] = [];
-  if (block.productive_seconds !== null) cards.push({ label: 'Productive', value: formatSecondsClock(block.productive_seconds), hint: `${formatMinutesCompact(Math.round(block.productive_seconds / 60))}` });
-  if (block.verified_productive_seconds !== null) cards.push({ label: 'Verified productive', value: formatSecondsClock(block.verified_productive_seconds) });
-  if (block.active_seconds !== null) cards.push({ label: 'Active', value: formatSecondsClock(block.active_seconds) });
-  if (block.idle_seconds !== null) cards.push({ label: 'Idle', value: formatSecondsClock(block.idle_seconds) });
-  if (block.break_seconds !== null) cards.push({ label: 'Break', value: formatSecondsClock(block.break_seconds) });
-  if (block.unknown_seconds !== null) cards.push({ label: 'Unverified', value: formatSecondsClock(block.unknown_seconds), hint: 'never hidden' });
-  if (block.lock_seconds !== null && block.lock_seconds > 0) cards.push({ label: 'System lock', value: formatSecondsClock(block.lock_seconds) });
-  if (block.productivity_percent !== null) cards.push({ label: 'Productivity', value: `${block.productivity_percent}%` });
-  if (block.worked_days !== null) cards.push({ label: 'Worked days', value: String(block.worked_days) });
+  const seconds = (value: number) => (
+    <AnimatedCounter value={value} format={(n) => formatSecondsClock(Math.round(n))} />
+  );
+  const cards: { label: string; value: React.ReactNode; hint?: string }[] = [];
+  if (block.productive_seconds !== null) cards.push({ label: 'Productive', value: seconds(block.productive_seconds), hint: `${formatMinutesCompact(Math.round(block.productive_seconds / 60))}` });
+  if (block.verified_productive_seconds !== null) cards.push({ label: 'Verified productive', value: seconds(block.verified_productive_seconds) });
+  if (block.active_seconds !== null) cards.push({ label: 'Active', value: seconds(block.active_seconds) });
+  if (block.idle_seconds !== null) cards.push({ label: 'Idle', value: seconds(block.idle_seconds) });
+  if (block.break_seconds !== null) cards.push({ label: 'Break', value: seconds(block.break_seconds) });
+  if (block.unknown_seconds !== null) cards.push({ label: 'Unverified', value: seconds(block.unknown_seconds), hint: 'never hidden' });
+  if (block.lock_seconds !== null && block.lock_seconds > 0) cards.push({ label: 'System lock', value: seconds(block.lock_seconds) });
+  if (block.productivity_percent !== null) cards.push({ label: 'Productivity', value: <AnimatedCounter value={block.productivity_percent} format={(n) => `${Math.round(n)}%`} /> });
+  if (block.worked_days !== null) cards.push({ label: 'Worked days', value: <AnimatedCounter value={block.worked_days} /> });
   if (cards.length === 0) return null;
   return <section className="c" aria-label={title}>
     <div className="hd"><h3>{title}</h3>{caption ? <small>{caption}</small> : null}</div>
     <div className="r seconds-grid">
-      {cards.map((card) => <div key={card.label} className="gv gv--sm">
+      {cards.map((card) => <div key={card.label} className="gv gv--sm stat-card">
         <small>{card.label}</small>
         <b>{card.value}</b>
         {card.hint ? <small>{card.hint}</small> : null}
@@ -397,6 +403,11 @@ export function MonthlyAnalyticsPage({ role, userId }: { role: Role; userId: num
         {analytics.employeesNote ? <p className="status">{analytics.employeesNote}</p> : null}
       </section>}
     </>}
+    <WorkflowEfficiencyPanel month={month} employeeId={employeeFilter} />
+    <ActivityTimelinePanel
+      employeeId={employeeFilter}
+      title={selectedEmployeeName ? `Activity timeline — ${selectedEmployeeName}` : 'My activity timeline'}
+    />
     {analytics?.notes.map((note) => <p key={note} className="status">{note}</p>)}
     <p className="status">Monthly analytics reads the same work-mode buckets as the daily dashboard — productive = login − idle − break, unverified time is shown, never hidden.{analytics?.basis ? ` Basis: ${analytics.basis}.` : ''}</p>
   </div>;

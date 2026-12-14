@@ -30,6 +30,7 @@ import { EmployeePolicyLibrary } from './PolicyLibrary';
 import { MySessionsPanel } from './RoleWorkspacePages';
 import { useDesktopReadiness } from './desktopReadiness';
 import { ProjectExtensionPanel } from './WorkTasksPage';
+import { AssetDocumentsPanel, LocationNoticeBanner, OwnApprovedIncentives } from './SpecCompliancePanels';
 
 type PageItem = { label: string; path: string };
 type PageData = { data?: unknown; meta?: Record<string, unknown> };
@@ -576,6 +577,7 @@ export function EmployeeWorkspacePage({ item, user }: { item: PageItem; user: Cu
   const leaveTypesPayload = queries.data?.find(({ path }) => path.split('?')[0] === '/api/v1/leave/types')?.payload;
   const cardPaths = queries.data?.filter(({ path }) => !path.includes('/salary-documents') && !path.includes('/tcr/daily/') && !path.endsWith('/me/mfa') && !(item.path === '/leave-calendar' && path.split('?')[0] === '/api/v1/calendar') && !(item.path === '/leave' && path.split('?')[0] === '/api/v1/leave/types')) ?? [];
   return <main className="employee-module"><header className="hero compact"><div><div className="hero-kicker">Employee workspace</div><h1>{item.label}</h1></div><label className="employee-filter">Filter rows<input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Search visible results" /></label></header>
+    <LocationNoticeBanner />
     {queries.isPending && <p role="status" className="dashboard-empty">Loading current records…</p>}{queries.isError && <div role="alert" className="inline-error">{queries.error instanceof ApiError && queries.error.status === 403 ? 'This account cannot access these records in the active workspace.' : 'The service is unavailable. Your current page data was not changed.'}<button onClick={() => void queries.refetch()}>Retry</button></div>}
     {item.path === '/leave-calendar' && <MonthlyCalendarCard filter={filter} />}
     {item.path === '/leave' && leaveTypesPayload && <LeaveTypesCard value={leaveTypesPayload} filter={filter} />}
@@ -585,6 +587,8 @@ export function EmployeeWorkspacePage({ item, user }: { item: PageItem; user: Cu
     {item.path === '/notifications' && <NotificationActions notifications={notificationList} onChanged={() => void queries.refetch()} />}
     {item.path === '/profile' && user.employee?.id && <ProfileEditor employeeId={user.employee.id} onSaved={() => void queries.refetch()} />}
     {item.path === '/salary' && user.employee?.id && <SalaryDocumentDownloads employeeId={user.employee.id} documents={queries.data?.find(({ path }) => path.includes('/salary-documents'))?.payload.data} />}
+    {item.path === '/salary' && <OwnApprovedIncentives />}
+    {item.path === '/assets' && <AssetDocumentsPanel assetIds={records(queries.data?.find(({ path }) => path.split('?')[0].endsWith('/assets'))?.payload.data).map((row) => Number((row as Record<string, unknown>).asset_id)).filter((id) => Number.isSafeInteger(id) && id > 0)} />}
     {item.path === '/security' && <MfaControls />}
     {item.path === '/security' && <EmployeeLocationExemption />}
     {['/leave','/wfh','/overtime','/on-duty','/meetings'].includes(item.path) && <ExistingRequestActions kind={item.path} requests={requestList} onDone={() => void queries.refetch()} />}

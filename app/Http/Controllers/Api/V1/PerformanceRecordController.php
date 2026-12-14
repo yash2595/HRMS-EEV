@@ -23,7 +23,7 @@ class PerformanceRecordController extends Controller
     public function issue(Request $request, PerformanceRecordService $records): JsonResponse
     {
         $data = $request->validate([
-            'employee_id' => ['required', 'integer', 'min:1'], 'plan_type' => ['required', Rule::in(['pip', 'dap', 'cap', 'tap'])],
+            'employee_id' => ['required', 'integer', 'min:1'], 'plan_type' => ['required', Rule::in(\App\Services\Employees\PerformanceRecordService::PLAN_TYPES)],
             'issued_on' => ['required', 'date_format:Y-m-d'], 'description' => ['required', 'string', 'min:10', 'max:10000'],
             'review_on' => ['nullable', 'date_format:Y-m-d', 'after_or_equal:issued_on'],
             'supporting_document_id' => ['nullable', 'integer', 'min:1'], 'status' => ['prohibited'],

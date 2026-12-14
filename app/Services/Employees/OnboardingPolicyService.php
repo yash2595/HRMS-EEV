@@ -235,6 +235,11 @@ class OnboardingPolicyService
                 'policy_document_id' => $policyId, 'policy_type' => $policy->policy_type, 'version' => $policy->version,
                 'policy_sha256' => $policy->sha256,
             ]);
+            $notifier = app(WorkflowEventNotifier::class);
+            $notifier->notifyHr('employees.onboarding.review', 'onboarding.policy_accepted', 'onboarding',
+                'policy_document', $policyId, 'Policy accepted',
+                $notifier->employeeName((int) $employee->id).' accepted "'.($policy->title ?? $policy->policy_type).'" ('.$policy->version.').',
+                'policy-accepted-'.$employee->id.'-'.$policyId, (int) $user->id);
 
             return ['policy_id' => $policyId, 'accepted' => true, 'accepted_at_utc' => $now->toISOString()];
         }, 3);

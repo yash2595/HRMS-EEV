@@ -7563,3 +7563,93 @@ th.finance-num { text-align: right; }
 .tcr-monthly-missing-row td { background: color-mix(in srgb, #dc2626 10%, transparent); }
 .role-status-badge.status-in-progress { border-color: color-mix(in srgb, var(--a) 55%, transparent); background: color-mix(in srgb, var(--a) 14%, transparent); }
 .role-status-badge.status-rejected { border-color: rgba(239, 68, 68, .4); background: rgba(239, 68, 68, .12); }
+
+/* Spec-compliance worker 3: workflow efficiency, activity timeline,
+   employee dashboard widgets + dashboard animation polish.
+   CSS/micro-interactions only, no new library. The global
+   prefers-reduced-motion rule above collapses these to instant; the
+   explicit block at the end keeps that guarantee local to this section. */
+.animated-counter { font-variant-numeric: tabular-nums; }
+
+@keyframes w3-card-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.anim-card-in { animation: w3-card-in .45s ease both; }
+
+.stat-card {
+  animation: w3-card-in .45s ease both;
+  transition: transform .18s ease, box-shadow .18s ease;
+}
+.seconds-grid .stat-card:nth-child(2) { animation-delay: 40ms; }
+.seconds-grid .stat-card:nth-child(3) { animation-delay: 80ms; }
+.seconds-grid .stat-card:nth-child(4) { animation-delay: 120ms; }
+.seconds-grid .stat-card:nth-child(5) { animation-delay: 160ms; }
+.seconds-grid .stat-card:nth-child(6) { animation-delay: 200ms; }
+@media (hover: hover) {
+  .stat-card:hover, .dashboard-widget-card:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 10px 24px rgba(15, 23, 42, .12);
+  }
+}
+.dashboard-widget-card { transition: transform .18s ease, box-shadow .18s ease; }
+
+/* Chart draw-in: weekly bars already grow via .wb .st; give the bar
+   fill a height transition so live value changes animate smoothly. */
+.wb .st u { transition: height .6s ease; }
+.sparkline-draw polyline {
+  stroke-dasharray: 120;
+  animation: chart-line-draw .9s ease-out;
+}
+
+/* Activity timeline (Gantt-style day segments) */
+.activity-timeline-track {
+  position: relative;
+  height: 26px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--tk, rgba(100, 116, 139, .18));
+  margin: 10px 0 4px;
+}
+.activity-timeline-segment {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  min-width: 2px;
+  transform-origin: left;
+  animation: w3-segment-in .5s ease both;
+  animation-delay: var(--anim-delay, 0ms);
+}
+@keyframes w3-segment-in {
+  from { opacity: 0; transform: scaleX(0); }
+  to { opacity: 1; transform: scaleX(1); }
+}
+.activity-timeline-axis {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--mu);
+  font-variant-numeric: tabular-nums;
+}
+.activity-timeline-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  font-size: 12.5px;
+}
+.activity-timeline-legend li { display: inline-flex; align-items: center; gap: 6px; }
+.activity-timeline-legend i {
+  width: 10px; height: 10px; border-radius: 3px; display: inline-block; flex: none;
+}
+.activity-timeline-legend b { font-variant-numeric: tabular-nums; }
+
+@media (prefers-reduced-motion: reduce) {
+  .anim-card-in, .stat-card, .activity-timeline-segment, .sparkline-draw polyline {
+    animation: none !important;
+  }
+  .stat-card, .dashboard-widget-card, .wb .st u { transition: none !important; }
+  .stat-card:hover, .dashboard-widget-card:hover { transform: none; }
+}

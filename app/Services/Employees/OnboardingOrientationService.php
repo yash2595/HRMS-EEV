@@ -1596,7 +1596,7 @@ class OnboardingOrientationService
                     $result['total_wall_seconds'],
                     $sessionsCount,
                 ]));
-                DB::table('orientation_completion_records')->insert([
+                $completionId = DB::table('orientation_completion_records')->insertGetId([
                     'employee_id' => $employee->id,
                     'content_version' => $config['version'],
                     'completed_at_utc' => $now,
@@ -1611,6 +1611,15 @@ class OnboardingOrientationService
                     'accessibility_accommodation' => false,
                     'created_at' => $now,
                 ]);
+                $notifier = app(WorkflowEventNotifier::class);
+                $notifier->notifyEmployee((int) $employee->id, 'onboarding.orientation_completed', 'orientation',
+                    'orientation_completion_record', (int) $completionId, 'Orientation video completed',
+                    'You completed the orientation video ('.$config['version'].'). Please acknowledge it to finish this step.',
+                    'orientation-completed-'.$employee->id.'-'.$config['version']);
+                $notifier->notifyHr('employees.onboarding.review', 'onboarding.orientation_completed', 'orientation',
+                    'orientation_completion_record', (int) $completionId, 'Orientation video completed',
+                    $notifier->employeeName((int) $employee->id).' completed the orientation video ('.$config['version'].').',
+                    'orientation-completed-'.$employee->id.'-'.$config['version'], (int) $actor->id);
             }
 
             // Keep legacy employee_orientation_video_progress in sync for onboarding gates
@@ -1701,7 +1710,7 @@ class OnboardingOrientationService
             $coveragePct = $this->validator->evaluateCompletion($segments, $config['duration'], (int) ($segRow->total_wall_seconds ?? 0), $this->validatorConfig($config))['coverage_pct'];
             $evidenceHash = hash('sha256', "override|{$employee->id}|{$config['version']}|{$actor->id}|{$now->toIso8601String()}");
 
-            DB::table('orientation_completion_records')->insert([
+            $completionId = DB::table('orientation_completion_records')->insertGetId([
                 'employee_id' => $employee->id,
                 'content_version' => $config['version'],
                 'completed_at_utc' => $now,
@@ -1734,6 +1743,10 @@ class OnboardingOrientationService
                 'reason' => trim((string) $data['reason']),
                 'accessibility_accommodation' => (bool) ($data['accessibility_accommodation'] ?? false),
             ]);
+            app(WorkflowEventNotifier::class)->notifyEmployee((int) $employee->id, 'onboarding.orientation_completed', 'orientation',
+                'orientation_completion_record', (int) $completionId, 'Orientation completion recorded',
+                'Your orientation completion ('.$config['version'].') was recorded by HR. Please acknowledge it to finish this step.',
+                'orientation-completed-'.$employee->id.'-'.$config['version']);
 
             return [
                 'employee_id' => $employee->id,

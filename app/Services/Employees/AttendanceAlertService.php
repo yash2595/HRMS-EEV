@@ -78,13 +78,44 @@ class AttendanceAlertService
 
     public const EVENT_LOW_PRODUCTIVITY = 'attendance.low_productivity';
 
+    // Attendance warning notifications (spec-compliance build, worker 1):
+    // absent / missing clock-in / missing clock-out, plus the missing-TCR
+    // escalation. Same dedupe + notification_rules governance as above.
+    public const EVENT_ABSENT = 'attendance.absent';
+
+    public const EVENT_MISSING_CLOCK_IN = 'attendance.missing_clock_in';
+
+    public const EVENT_MISSING_CLOCK_OUT = 'attendance.missing_clock_out';
+
+    public const EVENT_TCR_ESCALATION = 'tcr.missing_escalation';
+
     /** @var list<string> */
     public const EVENTS = [
         self::EVENT_LATE_LOGIN,
         self::EVENT_IDLE,
         self::EVENT_LOGOUT_REMINDER,
         self::EVENT_LOW_PRODUCTIVITY,
+        self::EVENT_ABSENT,
+        self::EVENT_MISSING_CLOCK_IN,
+        self::EVENT_MISSING_CLOCK_OUT,
+        self::EVENT_TCR_ESCALATION,
     ];
+
+    /** @var list<string> Events evaluated lazily on portal load (no scheduler dependency). */
+    public const WARNING_EVENTS = [
+        self::EVENT_ABSENT,
+        self::EVENT_MISSING_CLOCK_IN,
+        self::EVENT_MISSING_CLOCK_OUT,
+        self::EVENT_TCR_ESCALATION,
+    ];
+
+    /**
+     * Minutes after the common shift start at which a still-missing
+     * clock-in becomes a warning. Operational warning point only — it
+     * affects no pay/attendance status; Admin can suppress the whole
+     * automation via its notification rule.
+     */
+    private const MISSING_CLOCK_IN_WARNING_AFTER_START_MINUTES = 60;
 
     public function __construct(
         private readonly NotificationPublisher $publisher,
@@ -92,10 +123,11 @@ class AttendanceAlertService
         private readonly IdleControlSetting $idle,
         private readonly AttendanceScheduleContextResolver $schedules,
         private readonly WorkModeSummaryCalculator $calculator,
+        private readonly OfficeHoursSetting $officeHours,
     ) {}
 
     /**
-     * Evaluate all four automations as of $now (UTC now when omitted).
+     * Evaluate all automations as of $now (UTC now when omitted).
      *
      * @return array<string, int> Notifications actually created per event key.
      */
@@ -104,15 +136,45 @@ class AttendanceAlertService
         $now = ($now ?? CarbonImmutable::now('UTC'))->utc();
         $created = [];
         foreach (self::EVENTS as $event) {
-            $created[$event] = $this->ruleEnabled($event) ? match ($event) {
-                self::EVENT_LATE_LOGIN => $this->lateLogins($now),
-                self::EVENT_IDLE => $this->idleAlerts($now),
-                self::EVENT_LOGOUT_REMINDER => $this->logoutReminders($now),
-                self::EVENT_LOW_PRODUCTIVITY => $this->productivityAlerts($now),
-            } : 0;
+            $created[$event] = $this->ruleEnabled($event) ? $this->evaluateEvent($event, $now) : 0;
         }
 
         return $created;
+    }
+
+    /**
+     * Lazy evaluation of just the attendance warnings + TCR escalation,
+     * called on portal load (MeController) like the missing-TCR reminder
+     * — the Render free plan runs no scheduler, so warnings must not
+     * depend on one. Deduped by occurrence key; safe to call often
+     * (the caller throttles with a cache lock).
+     *
+     * @return array<string, int>
+     */
+    public function evaluateAttendanceWarnings(?CarbonImmutable $now = null): array
+    {
+        $now = ($now ?? CarbonImmutable::now('UTC'))->utc();
+        $created = [];
+        foreach (self::WARNING_EVENTS as $event) {
+            $created[$event] = $this->ruleEnabled($event) ? $this->evaluateEvent($event, $now) : 0;
+        }
+
+        return $created;
+    }
+
+    private function evaluateEvent(string $event, CarbonImmutable $now): int
+    {
+        return match ($event) {
+            self::EVENT_LATE_LOGIN => $this->lateLogins($now),
+            self::EVENT_IDLE => $this->idleAlerts($now),
+            self::EVENT_LOGOUT_REMINDER => $this->logoutReminders($now),
+            self::EVENT_LOW_PRODUCTIVITY => $this->productivityAlerts($now),
+            self::EVENT_ABSENT => $this->absentWarnings($now),
+            self::EVENT_MISSING_CLOCK_IN => $this->missingClockInWarnings($now),
+            self::EVENT_MISSING_CLOCK_OUT => $this->missingClockOutWarnings($now),
+            self::EVENT_TCR_ESCALATION => $this->missingTcrEscalations($now),
+            default => 0,
+        };
     }
 
     // -- Late login ---------------------------------------------------------
@@ -493,6 +555,265 @@ class AttendanceAlertService
         return $sent;
     }
 
+    // -- Absent / missing clock-in warnings ---------------------------------
+    //
+    // Absent = a finished working day (yesterday) with no clock-in at
+    // all. Missing clock-in = today, still no clock-in well after the
+    // common shift start. Weekends, Admin holidays and approved leave
+    // are never warned about. One warning per employee per day each.
+
+    private function absentWarnings(CarbonImmutable $now): int
+    {
+        $tz = (string) config('app.business_timezone', 'Asia/Kolkata');
+        $yesterday = $now->setTimezone($tz)->subDay()->toDateString();
+
+        return $this->noClockInWarnings($now, $yesterday, self::EVENT_ABSENT, true, true);
+    }
+
+    private function missingClockInWarnings(CarbonImmutable $now): int
+    {
+        $tz = (string) config('app.business_timezone', 'Asia/Kolkata');
+        $today = $now->setTimezone($tz)->toDateString();
+        $office = $this->officeHours->effective();
+        $warningAt = CarbonImmutable::parse($today.' '.$office['start'], $office['timezone'])
+            ->addMinutes(self::MISSING_CLOCK_IN_WARNING_AFTER_START_MINUTES)->utc();
+        if ($now->lessThan($warningAt)) {
+            return 0;
+        }
+
+        return $this->noClockInWarnings($now, $today, self::EVENT_MISSING_CLOCK_IN, true, false);
+    }
+
+    private function noClockInWarnings(CarbonImmutable $now, string $date, string $event, bool $includeTeamLeads, bool $includeManager): int
+    {
+        $tz = (string) config('app.business_timezone', 'Asia/Kolkata');
+        if (CarbonImmutable::parse($date, $tz)->isWeekend() || $this->isHoliday($date)) {
+            return 0;
+        }
+
+        $employees = $this->activeEmployees();
+        if ($employees === []) {
+            return 0;
+        }
+        $employeeIds = array_keys($employees);
+        $clockedIn = DB::table('attendance_sessions as sessions')
+            ->join('attendance_days as days', 'days.id', '=', 'sessions.attendance_day_id')
+            ->whereIn('days.employee_id', $employeeIds)
+            ->whereDate('days.work_date', $date)
+            ->whereNotNull('sessions.check_in_at_utc')
+            ->pluck('days.employee_id')
+            ->map(fn ($id): int => (int) $id)->flip()->all();
+        $onLeave = $this->employeesOnApprovedLeave($employeeIds, $date);
+
+        $sent = 0;
+        foreach ($employees as $employeeId => $employee) {
+            if (isset($clockedIn[$employeeId]) || isset($onLeave[$employeeId])) {
+                continue;
+            }
+            $title = $event === self::EVENT_ABSENT
+                ? 'Absent — '.$employee['name']
+                : 'Missing clock-in — '.$employee['name'];
+            $body = $event === self::EVENT_ABSENT
+                ? $employee['name'].' did not clock in on '.$date.' and had no approved leave or holiday that day.'
+                : $employee['name'].' has not clocked in yet today ('.$date.'). Please check whether they are working, on leave, or need help clocking in.';
+            foreach ($this->recipientsFor($employeeId, $includeTeamLeads, $includeManager) as $recipientId) {
+                $sent += (int) $this->publisher->publish(
+                    $recipientId, $event, 'attendance', 'employee', $employeeId,
+                    $title, $body,
+                    ($event === self::EVENT_ABSENT ? 'absent:' : 'missing-clock-in:').$employeeId.':'.$date,
+                    null,
+                    ['employee_id' => $employeeId, 'employee_name' => $employee['name'], 'work_date' => $date],
+                );
+            }
+        }
+
+        return $sent;
+    }
+
+    // -- Missing clock-out warnings ------------------------------------------
+    //
+    // An open session past shift end + the missed-logout grace. The
+    // session is NEVER auto-closed (clock-out is the user's own action);
+    // this only warns employee + team lead(s) + manager, once per day.
+
+    private function missingClockOutWarnings(CarbonImmutable $now): int
+    {
+        $grace = $this->policies->attendanceMissedLogoutGraceMinutes();
+        $sent = 0;
+        $days = AttendanceDay::query()
+            ->whereBetween('work_date', [$now->subDays(2)->toDateString(), $now->toDateString()])
+            ->get();
+        foreach ($days as $day) {
+            $open = AttendanceSession::query()->where('attendance_day_id', $day->getKey())
+                ->where('status', 'active')->whereNotNull('check_in_at_utc')->whereNull('check_out_at_utc')
+                ->exists();
+            if (! $open) {
+                continue;
+            }
+            $schedule = $this->scheduleFor($day);
+            $end = $schedule !== null && is_string($schedule['end_at_utc'] ?? null)
+                ? CarbonImmutable::parse($schedule['end_at_utc'], 'UTC')
+                : $this->officeEndUtc($day->work_date->toDateString(), $day->work_timezone);
+            if ($now->lessThanOrEqualTo($end->addMinutes($grace))) {
+                continue;
+            }
+            $employee = $this->employeeRow((int) $day->employee_id);
+            if ($employee === null) {
+                continue;
+            }
+            $workDate = $day->work_date->toDateString();
+            foreach ($this->recipientsFor((int) $day->employee_id, true, true) as $recipientId) {
+                $sent += (int) $this->publisher->publish(
+                    $recipientId, self::EVENT_MISSING_CLOCK_OUT, 'attendance', 'attendance_day', (int) $day->getKey(),
+                    'Missing clock-out — '.$employee['name'],
+                    $employee['name'].' is still clocked in from '.$workDate.' past shift end plus the '
+                    .$grace.'-minute grace. The session stays open until they clock out themselves.',
+                    'missing-clock-out:'.$day->getKey(),
+                    null,
+                    ['employee_id' => (int) $day->employee_id, 'employee_name' => $employee['name'], 'work_date' => $workDate],
+                );
+            }
+        }
+
+        return $sent;
+    }
+
+    // -- Missing-TCR escalation ----------------------------------------------
+    //
+    // Disabled until Admin sets tcr.missing_escalation_cutoff_hours (no
+    // policy value is invented here). Once a worked day's TCR is still
+    // missing that many hours after the work day ends, the warning
+    // escalates beyond the employee's own reminder: reporting manager
+    // and HR are notified, once per employee-day.
+
+    private function missingTcrEscalations(CarbonImmutable $now): int
+    {
+        $cutoffHours = $this->policies->tcrMissingEscalationCutoffHours();
+        if ($cutoffHours <= 0 || ! RequestMemo::hasTable('daily_tcr_reports')) {
+            return 0;
+        }
+        $tz = (string) config('app.business_timezone', 'Asia/Kolkata');
+        $today = $now->setTimezone($tz)->toDateString();
+        $from = $now->setTimezone($tz)->subDays(14)->toDateString();
+
+        $days = DB::table('attendance_days as days')
+            ->whereBetween('days.work_date', [$from, $today])
+            ->whereExists(fn ($query) => $query->selectRaw('1')->from('attendance_sessions as sessions')
+                ->whereColumn('sessions.attendance_day_id', 'days.id')
+                ->whereNotNull('sessions.check_out_at_utc'))
+            ->whereNotExists(fn ($query) => $query->selectRaw('1')->from('daily_tcr_reports as reports')
+                ->whereColumn('reports.employee_id', 'days.employee_id')
+                ->whereColumn('reports.work_date', 'days.work_date'))
+            ->get(['days.id', 'days.employee_id', 'days.work_date', 'days.work_timezone']);
+
+        $hrUserIds = $this->hrUserIds();
+        $sent = 0;
+        foreach ($days as $day) {
+            $workDate = substr((string) $day->work_date, 0, 10);
+            $zone = $day->work_timezone ?: $tz;
+            $escalatesAt = CarbonImmutable::parse($workDate, $zone)->endOfDay()->addHours($cutoffHours)->utc();
+            if ($now->lessThan($escalatesAt)) {
+                continue;
+            }
+            $employee = $this->employeeRow((int) $day->employee_id);
+            if ($employee === null) {
+                continue;
+            }
+            $recipients = array_values(array_unique([
+                ...$this->recipientsFor((int) $day->employee_id, false, true, false),
+                ...$hrUserIds,
+            ]));
+            foreach ($recipients as $recipientId) {
+                $sent += (int) $this->publisher->publish(
+                    $recipientId, self::EVENT_TCR_ESCALATION, 'tcr', 'attendance_day', (int) $day->id,
+                    'Missing TCR escalated — '.$employee['name'],
+                    $employee['name'].' worked on '.$workDate.' but the logout work report (TCR) is still missing '
+                    .$cutoffHours.' hour(s) after that day ended. Escalated to the reporting manager and HR.',
+                    'tcr-escalation:'.$day->id,
+                    null,
+                    ['employee_id' => (int) $day->employee_id, 'employee_name' => $employee['name'], 'work_date' => $workDate],
+                );
+            }
+        }
+
+        return $sent;
+    }
+
+    /** @return list<int> User ids holding the HR role (empty when role tables are absent). */
+    private function hrUserIds(): array
+    {
+        if (! RequestMemo::hasTable('roles') || ! RequestMemo::hasTable('model_has_roles')) {
+            return [];
+        }
+
+        return DB::table('model_has_roles as assignments')
+            ->join('roles', 'roles.id', '=', 'assignments.role_id')
+            ->join('users', 'users.id', '=', 'assignments.model_id')
+            ->where('roles.name', 'HR')
+            ->where('assignments.model_type', \App\Models\User::class)
+            ->where('users.account_status', 'active')
+            ->whereNull('users.deleted_at')
+            ->pluck('users.id')
+            ->map(fn ($id): int => (int) $id)->unique()->values()->all();
+    }
+
+    /** @return array<int, array{name: string, user_id: int|null}> Active employees keyed by employee id. */
+    private function activeEmployees(): array
+    {
+        $query = DB::table('employees as employees')
+            ->join('users', 'users.id', '=', 'employees.user_id')
+            ->where('employees.status', 'active');
+        if (RequestMemo::hasColumn('employees', 'archived_at')) {
+            $query->whereNull('employees.archived_at');
+        }
+        if (RequestMemo::hasColumn('employees', 'employment_ended_at')) {
+            $query->whereNull('employees.employment_ended_at');
+        }
+
+        $employees = [];
+        foreach ($query->get(['employees.id', 'employees.user_id', 'users.name']) as $row) {
+            $employees[(int) $row->id] = [
+                'name' => (string) $row->name,
+                'user_id' => $row->user_id === null ? null : (int) $row->user_id,
+            ];
+        }
+
+        return $employees;
+    }
+
+    private function isHoliday(string $date): bool
+    {
+        return RequestMemo::hasTable('holidays')
+            && DB::table('holidays')->where('status', 'active')->whereDate('holiday_date', $date)->exists();
+    }
+
+    /**
+     * @param  list<int>  $employeeIds
+     * @return array<int, true>
+     */
+    private function employeesOnApprovedLeave(array $employeeIds, string $date): array
+    {
+        if (! RequestMemo::hasTable('leave_applications')) {
+            return [];
+        }
+
+        return DB::table('leave_applications')
+            ->whereIn('employee_id', $employeeIds)
+            ->where('status', 'approved')
+            ->whereDate('starts_on', '<=', $date)
+            ->whereDate('ends_on', '>=', $date)
+            ->pluck('employee_id')
+            ->map(fn ($id): int => (int) $id)->flip()
+            ->map(fn (): bool => true)->all();
+    }
+
+    private function officeEndUtc(string $workDate, ?string $timezone): CarbonImmutable
+    {
+        $office = $this->officeHours->effective();
+
+        return CarbonImmutable::parse($workDate.' '.$office['end'], $timezone ?: $office['timezone'])->utc();
+    }
+
     // -- Shared helpers -----------------------------------------------------
 
     /** @return array<string, mixed>|null */
@@ -570,10 +891,10 @@ class AttendanceAlertService
      *
      * @return list<int>
      */
-    private function recipientsFor(int $employeeId, bool $includeTeamLeads, bool $includeManager): array
+    private function recipientsFor(int $employeeId, bool $includeTeamLeads, bool $includeManager, bool $includeEmployee = true): array
     {
         $employee = $this->employeeRow($employeeId);
-        $userIds = $employee !== null && $employee['user_id'] !== null ? [(int) $employee['user_id']] : [];
+        $userIds = $includeEmployee && $employee !== null && $employee['user_id'] !== null ? [(int) $employee['user_id']] : [];
         $at = CarbonImmutable::now('UTC');
         if ($includeTeamLeads) {
             $leads = DB::table('team_members as members')

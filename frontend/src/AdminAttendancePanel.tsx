@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { api, apiBlob, ApiError } from './api';
 
-type AdminTab = 'records' | 'reconciliation' | 'login_logout' | 'login_activity' | 'desktop' | 'legacy' | 'exceptions' | 'overrides' | 'profile';
+type AdminTab = 'records' | 'reconciliation' | 'login_logout' | 'login_activity' | 'desktop' | 'legacy' | 'exceptions' | 'missing' | 'overrides' | 'profile';
 
 interface AttendanceRow {
   attendance_day_id: number | null;
@@ -27,6 +27,21 @@ interface AttendanceRow {
   override_reason: string | null;
   open_exceptions_count: number;
   resolved_exceptions_count: number;
+  break_count?: number;
+  idle_minutes?: number;
+  policy_flags?: string[];
+}
+
+interface MissingReportRow {
+  work_date: string;
+  employee_id: number;
+  employee_number: string;
+  full_name: string;
+  department_name: string | null;
+  issues: string[];
+  check_in_ist: string | null;
+  check_out_ist: string | null;
+  open_exceptions: string[];
 }
 
 interface RecordsResponse {
@@ -63,7 +78,7 @@ function formatDurationSeconds(sec: number): string {
 export function AdminAttendancePanel() {
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedTab = searchParams.get('tab');
-  const validTabs: AdminTab[] = ['records', 'reconciliation', 'login_logout', 'login_activity', 'desktop', 'legacy', 'exceptions', 'overrides', 'profile'];
+  const validTabs: AdminTab[] = ['records', 'reconciliation', 'login_logout', 'login_activity', 'desktop', 'legacy', 'exceptions', 'missing', 'overrides', 'profile'];
   const tab: AdminTab = validTabs.includes(requestedTab as AdminTab) ? requestedTab as AdminTab : 'records';
   const from = searchParams.get('from') ?? todayIst();
   const to = searchParams.get('to') ?? todayIst();
@@ -166,6 +181,13 @@ export function AdminAttendancePanel() {
     enabled: tab === 'exceptions',
   });
 
+  const [missingIssue, setMissingIssue] = useState('');
+  const missingQuery = useQuery({
+    queryKey: ['admin-att-missing', from, to, missingIssue, page],
+    queryFn: () => api<{ data: MissingReportRow[]; summary?: Record<string, number>; meta?: { current_page: number; last_page: number; total: number } }>(`/api/v1/attendance/missing-report?from=${from}&to=${to}${missingIssue ? `&issue=${missingIssue}` : ''}&page=${page}&per_page=25`),
+    enabled: tab === 'missing',
+  });
+
   const overridesQuery = useQuery({
     queryKey: ['admin-att-overrides', from, to, page],
     queryFn: () => api<{ data: Array<Record<string, unknown>> }>(`/api/v1/attendance/admin/overrides?from=${from}&to=${to}&page=${page}`),
@@ -215,6 +237,7 @@ export function AdminAttendancePanel() {
             ['desktop', 'Desktop Enforcement'],
             ['legacy', 'Legacy Unpaired Sessions'],
             ['exceptions', 'Exceptions & TCR'],
+            ['missing', 'Missing Login/Logout'],
             ['overrides', 'Override History'],
             ['profile', 'Employee Profile'],
           ] as Array<[AdminTab, string]>).map(([id, label]) => (
@@ -287,12 +310,12 @@ export function AdminAttendancePanel() {
                 <table className="admin-attendance-table">
                   <thead>
                     <tr>
-                      <th>Date</th><th>Employee</th><th>Dept</th><th>Status</th><th>Mode</th><th>In (IST)</th><th>Out (IST)</th><th>Worked</th><th>Break</th><th>Profile</th>
+                      <th>Date</th><th>Employee</th><th>Dept</th><th>Status</th><th>Mode</th><th>In (IST)</th><th>Out (IST)</th><th>Worked</th><th>Break</th><th>Policy flags</th><th>Profile</th>
                     </tr>
                   </thead>
                   <tbody>
                     {recordsQuery.data.data.length === 0 ? (
-                      <tr><td colSpan={10}>No attendance records match the current filters.</td></tr>
+                      <tr><td colSpan={11}>No attendance records match the current filters.</td></tr>
                     ) : recordsQuery.data.data.map((r) => (
                       <tr key={`${r.employee_id}-${r.work_date}`}>
                         <td>{r.work_date}</td>
@@ -304,6 +327,7 @@ export function AdminAttendancePanel() {
                         <td>{r.check_out_ist ?? '-'}</td>
                         <td>{Number.isFinite(r.worked_minutes) ? `${Math.floor(r.worked_minutes / 60)}h ${r.worked_minutes % 60}m` : '-'}</td>
                         <td>{Number.isFinite(r.break_minutes) ? `${r.break_minutes}m` : '-'}</td>
+                        <td>{(r.policy_flags ?? []).length === 0 ? 'OK' : (r.policy_flags ?? []).map((flag) => flag.replaceAll('_', ' ')).join(', ')}</td>
                         <td><button type="button" className="secondary-button" onClick={() => openProfile(r.employee_id)}>Profile</button></td>
                       </tr>
                     ))}
@@ -509,6 +533,62 @@ export function AdminAttendancePanel() {
               <div className="data-card-item"><h3>Attendance & Login/Logout Exceptions ({exceptionsQuery.data.data.exceptions.length})</h3></div>
               <div className="data-card-item"><h3>Missing TCR ({exceptionsQuery.data.data.missing_tcr.length})</h3></div>
               <div className="data-card-item"><h3>Pending TCR ({exceptionsQuery.data.data.pending_tcr.length})</h3></div>
+            </>
+          )}
+        </div>
+      )}
+
+      {tab === 'missing' && (
+        <div>
+          <p className="status">Missing clock-in, missing clock-out (open past shift end + grace) and missing TCR days in your scope. Report only — sessions are never auto-closed and no pay is deducted.</p>
+          <div className="role-inline">
+            <label>Issue <select value={missingIssue} onChange={(e) => { setMissingIssue(e.target.value); setPage(1); }}>
+              <option value="">All issues</option>
+              <option value="missing_clock_in">Missing clock-in</option>
+              <option value="missing_clock_out">Missing clock-out</option>
+              <option value="missing_tcr">Missing TCR</option>
+            </select></label>
+            <button type="button" className="secondary-button" onClick={() => void downloadCsv(`/api/v1/attendance/missing-report?from=${from}&to=${to}${missingIssue ? `&issue=${missingIssue}` : ''}&format=csv`, `missing-login-logout-${from}-to-${to}.csv`)}>Export CSV</button>
+            <button type="button" className="secondary-button" onClick={() => void downloadCsv(`/api/v1/attendance/missing-report?from=${from}&to=${to}${missingIssue ? `&issue=${missingIssue}` : ''}&format=xlsx`, `missing-login-logout-${from}-to-${to}.xlsx`)}>Export XLSX</button>
+          </div>
+          {missingQuery.isError && <p className="status error">Failed to load missing login/logout report. <button type="button" className="secondary-button" onClick={() => void missingQuery.refetch()}>Retry</button></p>}
+          {missingQuery.isPending && <p className="status">Loading missing login/logout report...</p>}
+          {missingQuery.data && (
+            <>
+              {missingQuery.data.summary && (
+                <div className="admin-attendance-summary">
+                  {Object.entries(missingQuery.data.summary).map(([k, v]) => (
+                    <span key={k} className="pill">{k.replaceAll('_', ' ')}: <strong>{v}</strong></span>
+                  ))}
+                </div>
+              )}
+              <div className="admin-attendance-table-wrap">
+                <table className="admin-attendance-table">
+                  <thead><tr><th>Date</th><th>Employee</th><th>Dept</th><th>Issues</th><th>In (IST)</th><th>Out (IST)</th><th>Open exceptions</th></tr></thead>
+                  <tbody>
+                    {missingQuery.data.data.length === 0 ? (
+                      <tr><td colSpan={7}>No missing login/logout or TCR days in this range.</td></tr>
+                    ) : missingQuery.data.data.map((r) => (
+                      <tr key={`${r.employee_id}-${r.work_date}`}>
+                        <td>{r.work_date}</td>
+                        <td>{r.full_name} ({r.employee_number})</td>
+                        <td>{r.department_name ?? '-'}</td>
+                        <td>{r.issues.map((issue) => issue.replaceAll('_', ' ')).join(', ')}</td>
+                        <td>{r.check_in_ist ?? '-'}</td>
+                        <td>{r.check_out_ist ?? '-'}</td>
+                        <td>{r.open_exceptions.length === 0 ? '-' : r.open_exceptions.join(', ')}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {missingQuery.data.meta && (
+                <div className="admin-attendance-pagination">
+                  <button type="button" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>Previous</button>
+                  <span>Page {missingQuery.data.meta.current_page} of {missingQuery.data.meta.last_page} ({missingQuery.data.meta.total} rows)</span>
+                  <button type="button" disabled={page >= missingQuery.data.meta.last_page} onClick={() => setPage((p) => p + 1)}>Next</button>
+                </div>
+              )}
             </>
           )}
         </div>

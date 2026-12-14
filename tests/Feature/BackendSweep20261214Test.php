@@ -411,6 +411,8 @@ class BackendSweep20261214Test extends TestCase
 
     public function test_manual_otp_issue_and_failed_mail_does_not_burn_quota(): void
     {
+        // OTP defaults OFF (Yash 2026-12-14); this test covers enabled mode.
+        config(['auth-security.otp.required' => true]);
         [$user] = $this->createActiveEmployee('otp-manual@example.test');
         $employeeId = (int) DB::table('employees')->where('user_id', $user->id)->value('id');
         $invitation = new EmployeeInvitation([
@@ -514,6 +516,8 @@ class BackendSweep20261214Test extends TestCase
 
     public function test_invitation_delivery_not_configured_returns_status_and_manual_otp(): void
     {
+        // OTP defaults OFF (Yash 2026-12-14); this test covers enabled mode.
+        config(['auth-security.otp.required' => true]);
         [$user] = $this->createActiveEmployee('manual-delivery@example.test');
         $employeeId = (int) DB::table('employees')->where('user_id', $user->id)->value('id');
         $invitation = new EmployeeInvitation([
