@@ -23,6 +23,7 @@ use App\Http\Controllers\Api\V1\DesktopDeviceController;
 use App\Http\Controllers\Api\V1\DesktopPresenceController;
 use App\Http\Controllers\Api\V1\DesktopSessionLifecycleController;
 use App\Http\Controllers\Api\V1\DesktopSyncRejectionController;
+use App\Http\Controllers\Api\V1\DesktopTodaySummaryController;
 use App\Http\Controllers\Api\V1\EmployeeDirectoryController;
 use App\Http\Controllers\Api\V1\EmployeeExitController;
 use App\Http\Controllers\Api\V1\EmployeeImportController;
@@ -152,6 +153,7 @@ Route::prefix('v1/desktop')
         Route::get('/me', [DesktopDeviceController::class, 'status'])->name('api.v1.desktop.me');
         Route::post('/session-handoffs/consume', [DesktopSessionLifecycleController::class, 'consume'])->middleware('throttle:30,1,api.v1.desktop.session-handoffs.consume')->name('api.v1.desktop.session-handoffs.consume');
         Route::post('/heartbeat', [DesktopDeviceController::class, 'heartbeat'])->middleware('throttle:90,1,api.v1.desktop.heartbeat')->name('api.v1.desktop.heartbeat');
+        Route::get('/today-summary', [DesktopTodaySummaryController::class, 'show'])->middleware('throttle:60,1,api.v1.desktop.today-summary')->name('api.v1.desktop.today-summary');
         Route::post('/activity-batches', [DesktopActivityController::class, 'sync'])->middleware('throttle:30,1,api.v1.desktop.activity-batches.sync')->name('api.v1.desktop.activity-batches.sync');
         Route::post('/device/credentials/rotate', [DesktopDeviceController::class, 'rotate'])->middleware('throttle:5,1,api.v1.desktop.device.credentials.rotate')->name('api.v1.desktop.device.credentials.rotate');
         Route::post('/device/revoke', [DesktopDeviceController::class, 'revokeCurrent'])->middleware('throttle:5,1,api.v1.desktop.device.revoke')->name('api.v1.desktop.device.revoke');

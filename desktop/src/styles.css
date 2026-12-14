@@ -32,6 +32,8 @@ p { margin: 0; line-height: 1.5; }
 .live-input-box small { display: block; color: rgba(244,248,246,.68); font-size: 11px; }
 .live-input-box strong { display: block; font-size: 20px; color: #5ee0a0; margin: 2px 0; }
 
+#kpi-source { margin: 0 2px 8px; font-weight: 600; color: rgba(244,248,246,.82); }
+#kpi-pending { margin: 8px 2px 0; color: #ffd089; font-weight: 600; }
 .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
 .kpi small { display: block; color: rgba(244,248,246,.68); font-size: 11.5px; }
 .kpi strong { display: block; font-size: 24px; font-weight: 800; margin: 4px 0; }

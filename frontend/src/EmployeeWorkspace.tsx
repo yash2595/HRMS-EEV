@@ -976,10 +976,15 @@ export function EmployeeWorkspaceDashboard({
     return seconds > 0 ? seconds : null;
   })();
 
-  // Productive Hours (audit #12): Login − Idle − Break. Prefer the server's
-  // named fields when present; otherwise compute from the same buckets, so
-  // the card never disappears on a backend that has not shipped them yet.
-  // Unverified seconds are always shown separately — never hidden.
+  // Productive Hours (audit #12): Login − Counted idle − Break. The donut's
+  // Idle bucket is OBSERVED idle (idleSec), but the server computes
+  // productive_hours_seconds from COUNTED idle (system_idle_seconds, after
+  // the policy gate/exclusions/adjustment), so the formula line must use
+  // counted idle or the displayed arithmetic does not reconcile whenever
+  // observed ≠ counted. Prefer the server's named fields when present;
+  // otherwise compute from the same buckets, so the card never disappears
+  // on a backend that has not shipped them yet. Unverified seconds are
+  // always shown separately — never hidden.
   const firstNumber = (...values: unknown[]): number | null => {
     for (const value of values) {
       if (typeof value === 'number' && Number.isFinite(value)) return value;
@@ -990,15 +995,20 @@ export function EmployeeWorkspaceDashboard({
   const grossSec = Number(actSource.gross_recorded_seconds ?? 0);
   const formulaBreakSec = Number(actSource.break_seconds ?? 0);
   const unknownSec = Number(actSource.unknown_or_unverified_seconds ?? 0);
+  // Counted idle for the formula line (see above); falls back to observed
+  // idle only when the server sent no counted figure at all.
+  const countedIdleSec = firstNumber(actSource.system_idle_seconds, completedAct.system_idle_seconds) ?? idleSec;
+  const countedIdleDiffersFromObserved = Math.floor(countedIdleSec) !== Math.floor(idleSec);
   const serverProductiveSec = firstNumber(activitySummary.productive_hours_seconds, actSource.productive_hours_seconds, completedAct.productive_hours_seconds);
-  const productiveSec = serverProductiveSec ?? Math.max(0, grossSec - idleSec - formulaBreakSec);
+  const productiveSec = serverProductiveSec ?? Math.max(0, grossSec - countedIdleSec - formulaBreakSec);
   const productiveHoursLabel = (() => {
     const serverLabel = [activitySummary.productive_hours, actSource.productive_hours, completedAct.productive_hours]
       .find((value) => typeof value === 'string' && value.trim() !== '');
     return typeof serverLabel === 'string' ? serverLabel : formatSecondsClock(productiveSec);
   })();
   const serverVerifiedSec = firstNumber(activitySummary.verified_productive_seconds, actSource.verified_productive_seconds, completedAct.verified_productive_seconds);
-  const verifiedProductiveSec = serverVerifiedSec ?? Math.max(0, grossSec - idleSec - formulaBreakSec - unknownSec);
+  // Verified = gross − counted idle − break − unverified (server field).
+  const verifiedProductiveSec = serverVerifiedSec ?? Math.max(0, grossSec - countedIdleSec - formulaBreakSec - unknownSec);
   const systemLockSec = firstNumber(activitySummary.system_lock_seconds, actSource.system_lock_seconds, completedAct.system_lock_seconds);
   const idleAdjustmentSec = firstNumber(activitySummary.idle_adjustment_seconds, actSource.idle_adjustment_seconds, completedAct.idle_adjustment_seconds);
 
@@ -1538,19 +1548,24 @@ export function EmployeeWorkspaceDashboard({
               { label: 'Offline/Unverified', value: offSec, color: '#7d8f89', displayValue: `${pctOf(offSec)}% · ${fmtSecOrMin(offSec)}` },
             ]}
           />
-          {/* Productive Hours — Login − Idle − Break (audit #12). Unverified time is shown, never hidden. */}
+          {/* Productive Hours — Login − Counted idle − Break (audit #12). Unverified time is shown, never hidden. */}
           <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--ln)' }}>
             <div className="gv" style={{ margin: 0 }}>
-              <small>Productive Hours · Login − Idle − Break</small>
+              <small>Productive Hours · Login − Counted idle − Break</small>
               <b style={{ fontSize: 24 }}>{productiveHoursLabel}</b>
-              <small>{formatSecondsClock(grossSec)} − {formatSecondsClock(idleSec)} − {formatSecondsClock(formulaBreakSec)} = {formatSecondsClock(productiveSec)} ({productiveSec}s)</small>
+              <small>{formatSecondsClock(grossSec)} − {formatSecondsClock(countedIdleSec)} − {formatSecondsClock(formulaBreakSec)} = {formatSecondsClock(productiveSec)} ({productiveSec}s)</small>
+              {countedIdleDiffersFromObserved && (
+                <small style={{ display: 'block' }}>
+                  Counted idle excludes approved/policy-excluded time; observed idle {formatSecondsClock(idleSec)}
+                </small>
+              )}
             </div>
             <div className="er" style={{ marginTop: 8 }}>
-              <span className="f1"><b>Verified productive</b><small>excludes unverified time</small></span>
+              <span className="f1"><b>Verified productive</b><small>Productive Hours − unverified time</small></span>
               <b>{formatSecondsClock(verifiedProductiveSec)} ({verifiedProductiveSec}s)</b>
             </div>
             <div className="er">
-              <span className="f1"><b>Unverified</b><small>shown separately, counted nowhere else</small></span>
+              <span className="f1"><b>Unverified</b><small>included in Productive Hours, excluded from Verified productive</small></span>
               <b>{formatSecondsClock(unknownSec)} ({unknownSec}s)</b>
             </div>
             {systemLockSec !== null && (

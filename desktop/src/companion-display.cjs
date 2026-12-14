@@ -12,7 +12,17 @@ function connectionPresentation(status = {}) {
   const sessionBound = status.sessionBound === true;
   const tracking = status.tracking === true;
   const waitingForSignIn = paired && !sessionBound;
-  const disconnected = paired && status.networkState === 'offline';
+  // Sustained-failure truth: one heartbeat timeout is 'degraded'
+  // (quiet retrying), never 'connection lost'. Legacy callers without
+  // a health state keep the old offline=lost reading.
+  const health = typeof status.connectionHealth === 'string' ? status.connectionHealth : null;
+  const disconnected = paired && status.networkState === 'offline'
+    && (health === null || health === 'lost');
+  const degraded = paired && status.networkState === 'offline' && health === 'degraded';
+  const lastSuccess = typeof status.lastHeartbeatSuccessAtUtc === 'string'
+    && Number.isFinite(Date.parse(status.lastHeartbeatSuccessAtUtc))
+    ? new Date(status.lastHeartbeatSuccessAtUtc).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+    : null;
   const handoffRetrying = waitingForSignIn && status.handoffRetrying === true;
   const detectedIdle = status.inputState === 'idle';
   // Exact paused reason from the server heartbeat (work_state) plus local
@@ -54,6 +64,7 @@ function connectionPresentation(status = {}) {
     ? (status.state === 'idle' ? 'Idle · No recent input' : 'Active · Keyboard/mouse input observed')
     : idleNotCounted && paired
       ? `${idleNotCounted.replace(/\.$/, '')}`
+    : degraded && !pausedByEmployee && !onBreak && !nonSystem ? 'Reconnecting · recording continues locally'
     : disconnected && !pausedByEmployee && !onBreak && !nonSystem ? 'EEV connection lost · retrying'
       : handoffRetrying ? 'Portal link retrying'
         : waitingForSignIn ? (detectedIdle ? 'Idle detected · portal session not linked' : 'Paired · waiting for portal session')
@@ -71,11 +82,12 @@ function connectionPresentation(status = {}) {
         : pausedByEmployee ? 'You paused collection on this computer, so nothing is being recorded. Next step: click “Resume collection” below — tracking restarts only if you are clocked in to System Work in the portal.'
           : onBreak ? 'You are on a recorded break in the portal, so tracking is paused on purpose. Next step: click “End Break” in the portal — tracking resumes automatically within a few seconds.'
           : nonSystem ? 'Your portal session is in Non-System Work mode, so EEV tracking is off by that mode choice; this time counts as Non-System Work. Next step to track: in the portal, switch Work Activity Mode to “System Work” — tracking starts automatically within a few seconds.'
+          : degraded ? `One server check did not finish${lastSuccess ? ` (last connected ${lastSuccess})` : ''}. EEV is retrying automatically; recording continues locally and every interval stays saved on this computer until it syncs. No action needed.`
+          : disconnected ? (status.eligible === true
+            ? `EEV could not reach the server${lastSuccess ? `. Last connected ${lastSuccess}` : ''}. Recording continues locally, every interval stays saved on this computer, and sync resumes automatically when the connection returns.`
+            : `EEV could not reach the server${lastSuccess ? `. Last connected ${lastSuccess}` : ''}. Connection checks retry automatically and saved activity stays on this computer; tracking starts once System Work is authorized.`)
           : locationBlocked ? 'You are clocked in to System Work (Office), but the server needs a verified office location before tracking can start. Next step: enable “Allow location checks” below and stay inside the office geofence; tracking starts automatically once location verifies.'
           : leaseRefused ? 'You are clocked in to System Work, but the server has not issued tracking permission yet. EEV retries every 5 seconds. If this stays over a minute: for Remote/WFH check your WFH approval covers right now; for Office enable location sharing below; also check this computer’s clock is correct.'
-          : disconnected ? (status.eligible === true
-            ? 'EEV could not reach the server. Recording continues locally and will sync automatically when the connection returns.'
-            : 'EEV could not reach the server. Connection checks will retry automatically; tracking starts once System Work is authorized.')
           : handoffRetrying ? 'The HRMS is reachable, but the secure portal link did not finish. Keep the portal and EEV open; EEV will retry automatically. Work time starts only after the link and System Work authorization are confirmed.'
           : waitingForSignIn ? 'Sign in to the EEV portal with the same employee account that paired this computer. Keep the portal and companion open; they connect automatically. Then clock in and select System Work to start tracking.'
           : notClockedIn ? 'This computer is paired and linked to your portal session, but you are not clocked in to System Work, so nothing is being recorded. Next step: in the portal select System Work (and Office or Remote/WFH), then click “Clock in” — tracking starts automatically within about 10 seconds. Already clocked in? Check you are not on break or in Non-System Work, then refresh the portal.'
@@ -93,8 +105,8 @@ function connectionPresentation(status = {}) {
         : pausedByEmployee ? 'Paused by you'
           : onBreak ? 'On break'
             : nonSystem ? 'Non-System Work'
+                : degraded || disconnected ? 'Reconnecting'
               : leaseRefused ? 'Waiting for permission'
-                : disconnected ? 'Reconnecting'
                   : handoffRetrying ? 'Link retrying'
                     : waitingForSignIn ? (detectedIdle ? 'Idle · not recorded' : 'Waiting for portal')
                   : sessionBound && status.networkState === 'offline' ? 'Offline / paused'
@@ -105,7 +117,7 @@ function connectionPresentation(status = {}) {
         : leaseRefused ? 'Waiting for server permission'
           : !sessionBound ? (disconnected ? 'Waiting for HRMS connection' : handoffRetrying ? 'Waiting for secure portal link' : 'Starts after portal session connects')
             : status.eligible ? 'Input observed today' : 'Starts after portal clock-in (System Work)';
-  const syncHint = !sessionBound ? (disconnected ? 'No server connection; tracking has not started.' : handoffRetrying ? 'Portal link retrying; tracking has not started.' : 'Waiting for the employee portal session; tracking has not started.')
+  const syncHint = !sessionBound ? (degraded ? 'Reconnecting; tracking has not started.' : disconnected ? 'No server connection; tracking has not started.' : handoffRetrying ? 'Portal link retrying; tracking has not started.' : 'Waiting for the employee portal session; tracking has not started.')
     : Number(status.stats?.rejectedCount ?? 0) > 0 ? `${status.stats.rejectedCount} rejected by server (${formatPausedDuration(status.stats?.rejectedSeconds ?? 0)} excluded from companion and dashboard totals; reasons in the interval list below, retained locally for review)`
       : status.networkState === 'online' ? 'Connected to server' : 'Offline / queued safely';
 
@@ -133,6 +145,119 @@ function idleTelemetryPresentation(seconds, thresholdSeconds) {
   };
 }
 
+function formatKpiDuration(totalSeconds) {
+  if (totalSeconds === null || totalSeconds === undefined) return '—';
+  return formatPausedDuration(totalSeconds);
+}
+
+function formatKpiPercent(percent) {
+  if (percent === null || percent === undefined || !Number.isFinite(Number(percent))) return '—';
+  const value = Math.max(0, Math.min(100, Number(percent)));
+  const rounded = Math.round(value * 10) / 10;
+  return `${Number.isInteger(rounded) ? rounded : rounded.toFixed(1)}%`;
+}
+
+/**
+ * KPI card presentation: the server today-summary is the single source
+ * of truth, so when it is present the cards show the dashboard
+ * Activity Breakdown numbers EXACTLY (System Active / Idle /
+ * Non-System / Break / Offline-Unverified / Productive Hours /
+ * Verified productive / % Productive) and locally recorded-but-unsynced
+ * time is a separate labeled pending line — never merged in, which is
+ * what made companion and dashboard diverge. Only before the first
+ * successful server fetch do the cards fall back to local totals,
+ * clearly labeled as local-only.
+ */
+function kpiPresentation(status = {}) {
+  const summary = status.serverSummary && typeof status.serverSummary === 'object'
+    ? status.serverSummary : null;
+  const stats = status.stats ?? {};
+  const pending = status.pendingDelta ?? {};
+  const pendingActive = Math.max(0, Math.floor(Number(pending.activeSeconds) || 0));
+  const pendingIdle = Math.max(0, Math.floor(Number(pending.idleSeconds) || 0));
+  const pendingUnverified = Math.max(0, Math.floor(Number(pending.unverifiedSeconds) || 0));
+  const pendingTotal = pendingActive + pendingIdle + pendingUnverified;
+
+  const card = (seconds, sub) => ({
+    seconds: seconds === null || seconds === undefined ? null : Math.max(0, Math.floor(Number(seconds) || 0)),
+    text: formatKpiDuration(seconds),
+    sub,
+  });
+
+  if (!summary) {
+    return {
+      source: 'local',
+      stale: true,
+      sourceLabel: 'Local only — waiting for first server sync; dashboard may differ until then',
+      // Local totals already include unsynced time; a pending line
+      // here would double-count it visually.
+      pendingLine: null,
+      cards: {
+        systemActive: card(stats.activeSeconds ?? 0, 'Input observed on this computer today'),
+        idle: card(stats.idleSeconds ?? 0, 'No input over the threshold, from last input'),
+        nonSystem: card(null, 'Available after first server sync'),
+        break: card(null, 'Available after first server sync'),
+        offlineUnverified: card(stats.unverifiedSeconds ?? 0, 'Recorded offline on this computer'),
+        productive: card(null, 'Available after first server sync'),
+        verifiedProductive: card(null, 'Available after first server sync'),
+        productivity: {
+          percent: stats.productivityPercent ?? null,
+          text: formatKpiPercent(stats.productivityPercent),
+          sub: 'Local estimate: active ÷ active + idle',
+        },
+      },
+    };
+  }
+
+  const stale = status.serverSummaryStale === true;
+  const fetchedAt = typeof status.serverSummaryFetchedAtUtc === 'string'
+    && Number.isFinite(Date.parse(status.serverSummaryFetchedAtUtc))
+    ? new Date(status.serverSummaryFetchedAtUtc).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+    : null;
+  const sourceLabel = stale
+    ? (fetchedAt
+      ? `Last synced with server ${fetchedAt} — showing server totals; they refresh automatically when the connection returns.`
+      : 'Showing last server totals; they refresh automatically when the connection returns.')
+    : (fetchedAt
+      ? `Same totals as your dashboard · updated ${fetchedAt}`
+      : 'Same totals as your dashboard');
+
+  const pendingParts = [
+    pendingActive > 0 ? `active ${formatPausedDuration(pendingActive)}` : null,
+    pendingIdle > 0 ? `idle ${formatPausedDuration(pendingIdle)}` : null,
+    pendingUnverified > 0 ? `offline/unverified ${formatPausedDuration(pendingUnverified)}` : null,
+  ].filter(Boolean);
+  const pendingLine = pendingTotal > 0
+    ? `+${formatPausedDuration(pendingTotal)} recorded on this computer, not yet synced${pendingParts.length > 1 ? ` (${pendingParts.join(' · ')})` : ''} — will appear in both totals after sync`
+    : null;
+
+  const countedActive = Math.max(0, Math.floor(Number(summary.counted_active_seconds) || 0));
+  const countedIdle = Math.max(0, Math.floor(Number(summary.counted_idle_seconds) || 0));
+  const excludedIdle = Math.max(0, Math.floor(Number(summary.excluded_idle_seconds) || 0));
+  const productivitySub = `Counted active ${formatPausedDuration(countedActive)} · counted idle ${formatPausedDuration(countedIdle)}${excludedIdle > 0 ? ` · ${formatPausedDuration(excludedIdle)} idle excluded` : ''}`;
+
+  return {
+    source: 'server',
+    stale,
+    sourceLabel,
+    pendingLine,
+    cards: {
+      systemActive: card(summary.system_active_seconds, 'Keyboard/mouse input in System Work'),
+      idle: card(summary.idle_seconds, 'No input over the threshold, from last input'),
+      nonSystem: card(summary.non_system_seconds, 'Declared Non-System Work'),
+      break: card(summary.break_seconds, 'Recorded breaks'),
+      offlineUnverified: card(summary.offline_unverified_seconds, 'Offline / unknown time, not verified'),
+      productive: card(summary.productive_seconds, 'Login − Idle − Break'),
+      verifiedProductive: card(summary.verified_productive_seconds, 'Server-verified productive time'),
+      productivity: {
+        percent: summary.productivity_percent ?? null,
+        text: formatKpiPercent(summary.productivity_percent),
+        sub: productivitySub,
+      },
+    },
+  };
+}
+
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { connectionPresentation, idleTelemetryPresentation, formatPausedDuration };
+  module.exports = { connectionPresentation, idleTelemetryPresentation, formatPausedDuration, kpiPresentation };
 }

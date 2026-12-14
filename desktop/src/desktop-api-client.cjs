@@ -36,7 +36,11 @@ class DesktopApiClient {
 
   heartbeat(accessToken, activityState, clientTimeUtc, systemAccessSessionId, { locationSharingEnabled = false, locationSample = null, appVersion = null } = {}) {
     return this.request('/api/v1/desktop/heartbeat', {
-      method: 'POST', accessToken, timeoutMs: 75000, body: {
+      // 30s: generous for a cold/slow free-tier server, short enough
+      // that retries (5s jittered backoff) recover quickly and the
+      // sustained-failure alarm is truthful. The old 75s timeout held
+      // one heartbeat hostage past the 180s freshness window's edge.
+      method: 'POST', accessToken, timeoutMs: 30000, body: {
         activity_state: activityState,
         client_time_utc: clientTimeUtc,
         system_access_session_id: systemAccessSessionId,
@@ -45,6 +49,13 @@ class DesktopApiClient {
         ...(locationSharingEnabled === true && locationSample ? { location_sample: locationSample } : {}),
       },
     });
+  }
+
+  // Dashboard-identical Activity Breakdown totals for today. The server
+  // is the single source of truth for companion KPI cards; local totals
+  // are only a labeled fallback until the first successful fetch.
+  todaySummary(accessToken) {
+    return this.request('/api/v1/desktop/today-summary', { method: 'GET', accessToken, timeoutMs: 30000 });
   }
 
   syncBatch(accessToken, batch, timeoutMs = 75000) {

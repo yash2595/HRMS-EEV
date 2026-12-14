@@ -33,38 +33,62 @@
       </div>
     </section>
 
-    <section class="kpi-grid" aria-label="Today's telemetry summary">
-      <article class="kpi">
-        <small>Active Time</small>
-        <strong id="stat-active">0m 00s</strong>
-        <span id="stat-active-sub" class="sub">Input observed today</span>
-      </article>
-      <article class="kpi">
-        <small>Idle Time</small>
-        <strong id="stat-idle">0m 00s</strong>
-        <span id="stat-idle-sub" class="sub">No input over threshold</span>
-      </article>
-      <article class="kpi">
-        <small>Active Input Ratio</small>
-        <strong id="stat-productivity">—</strong>
-        <div class="bar"><i id="stat-productivity-bar"></i></div>
-        <span id="stat-productivity-sub" class="sub">Observed input time ÷ active + idle time</span>
-      </article>
-      <article class="kpi">
-        <small>Offline / Unverified</small>
-        <strong id="stat-unverified">0m 00s</strong>
-        <span class="sub">Excluded from active input totals</span>
-      </article>
-      <article class="kpi">
-        <small>Paused / Not Tracked Today</small>
-        <strong id="stat-paused">0m 00s</strong>
-        <span id="stat-paused-sub" class="sub">Named bucket + exact reason when collection is paused</span>
-      </article>
-      <article class="kpi">
-        <small>Telemetry Sync</small>
-        <strong id="stat-sync">0 / 0</strong>
-        <span class="sub" id="stat-sync-sub">Synced · Pending</span>
-      </article>
+    <section aria-label="Today's activity summary">
+      <p class="hint" id="kpi-source" role="status">Local only — waiting for first server sync; dashboard may differ until then</p>
+      <div class="kpi-grid">
+        <article class="kpi">
+          <small>System Active</small>
+          <strong id="stat-active">0m 00s</strong>
+          <span id="stat-active-sub" class="sub">Keyboard/mouse input in System Work</span>
+        </article>
+        <article class="kpi">
+          <small>Idle</small>
+          <strong id="stat-idle">0m 00s</strong>
+          <span id="stat-idle-sub" class="sub">No input over the threshold, from last input</span>
+        </article>
+        <article class="kpi">
+          <small>Non-System</small>
+          <strong id="stat-non-system">—</strong>
+          <span id="stat-non-system-sub" class="sub">Declared Non-System Work</span>
+        </article>
+        <article class="kpi">
+          <small>Break</small>
+          <strong id="stat-break">—</strong>
+          <span id="stat-break-sub" class="sub">Recorded breaks</span>
+        </article>
+        <article class="kpi">
+          <small>Offline/Unverified</small>
+          <strong id="stat-unverified">0m 00s</strong>
+          <span id="stat-unverified-sub" class="sub">Offline / unknown time, not verified</span>
+        </article>
+        <article class="kpi">
+          <small>Productive Hours</small>
+          <strong id="stat-productive">—</strong>
+          <span id="stat-productive-sub" class="sub">Login − Idle − Break</span>
+        </article>
+        <article class="kpi">
+          <small>Verified productive</small>
+          <strong id="stat-verified">—</strong>
+          <span id="stat-verified-sub" class="sub">Server-verified productive time</span>
+        </article>
+        <article class="kpi">
+          <small>% Productive</small>
+          <strong id="stat-productivity">—</strong>
+          <div class="bar"><i id="stat-productivity-bar"></i></div>
+          <span id="stat-productivity-sub" class="sub">Counted active ÷ counted active + counted idle</span>
+        </article>
+        <article class="kpi">
+          <small>Paused / Not Tracked Today</small>
+          <strong id="stat-paused">0m 00s</strong>
+          <span id="stat-paused-sub" class="sub">Named bucket + exact reason when collection is paused</span>
+        </article>
+        <article class="kpi">
+          <small>Telemetry Sync</small>
+          <strong id="stat-sync">0 / 0</strong>
+          <span class="sub" id="stat-sync-sub">Synced · Pending</span>
+        </article>
+      </div>
+      <p class="hint" id="kpi-pending" role="status" hidden></p>
     </section>
 
     <section id="link-section" class="settings" aria-labelledby="link-heading">

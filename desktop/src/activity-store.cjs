@@ -507,6 +507,58 @@ class ActivityStore {
     return { activeSeconds, idleSeconds, unverifiedSeconds, pendingCount, syncedCount, rejectedCount, rejectedSeconds, productivityPercent };
   }
 
+  /**
+   * Pending delta for the companion KPI cards: time recorded on this
+   * computer inside the bounds that the server has NOT confirmed yet,
+   * shown as a separate labeled line next to the server totals (never
+   * merged into them, so companion == dashboard exactly).
+   *
+   * Raw durations clipped to the bounds — no retroactive-idle
+   * projection; the server applies its own rules when these sync.
+   * Synced rows are already in the server totals and server-rejected
+   * rows will never reach them, so both are excluded. The open
+   * interval counts up to its last sample, like todaySummary.
+   * Bucketing mirrors todaySummary: not-connected time is unverified
+   * regardless of input state.
+   */
+  pendingSummary(sinceUtcIso, untilUtcIso) {
+    const sinceMs = Date.parse(sinceUtcIso);
+    const untilMs = Date.parse(untilUtcIso);
+    const empty = { activeSeconds: 0, idleSeconds: 0, unverifiedSeconds: 0, count: 0 };
+    if (!Number.isFinite(sinceMs) || !Number.isFinite(untilMs) || untilMs <= sinceMs) return empty;
+    const rows = this.database.prepare(`
+      SELECT state, connectivity_state, started_at_utc, last_sampled_at_utc, ended_at_utc
+      FROM activity_intervals
+      WHERE sync_state != 'synced' AND sync_rejection IS NULL
+        AND started_at_utc < ?
+        AND COALESCE(ended_at_utc, last_sampled_at_utc) > ?
+    `).all(untilUtcIso, sinceUtcIso);
+    let activeMilliseconds = 0;
+    let idleMilliseconds = 0;
+    let unverifiedMilliseconds = 0;
+    let count = 0;
+    for (const row of rows) {
+      const startMs = Date.parse(row.started_at_utc);
+      const endMs = Date.parse(row.ended_at_utc || row.last_sampled_at_utc);
+      if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) continue;
+      const durationMs = Math.max(0, Math.min(endMs, untilMs) - Math.max(startMs, sinceMs));
+      if (durationMs <= 0) continue;
+      // Sub-second rows are dropped locally and never sent (see
+      // pendingBatches), so they are not part of the pending delta.
+      if (durationMs < 1000) continue;
+      count += 1;
+      if (row.connectivity_state !== 'connected') unverifiedMilliseconds += durationMs;
+      else if (row.state === 'idle') idleMilliseconds += durationMs;
+      else activeMilliseconds += durationMs;
+    }
+    return {
+      activeSeconds: Math.floor(activeMilliseconds / 1000),
+      idleSeconds: Math.floor(idleMilliseconds / 1000),
+      unverifiedSeconds: Math.floor(unverifiedMilliseconds / 1000),
+      count,
+    };
+  }
+
   openPausedSegment({ bucket, reasonCode, label, dashboardBucket, countsInSession, startedAtMs, lastSeenAtMs }) {
     const result = this.database.prepare(`
       INSERT INTO paused_segments (

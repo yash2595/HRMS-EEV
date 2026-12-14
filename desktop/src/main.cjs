@@ -27,6 +27,13 @@ const { configureUserDataPath } = require('./user-data-path.cjs');
 const { migrateSiblingProfile } = require('./profile-migration.cjs');
 const { rotateCredentialAtomic } = require('./credential-rotation.cjs');
 const { resolvePausedState, PausedAccounting } = require('./paused-accounting.cjs');
+const { ConnectionHealth } = require('./connection-health.cjs');
+const {
+  sanitizeServerSummary,
+  serverSummaryIsForToday,
+  serverSummaryIsStale,
+  shouldFetchServerSummary,
+} = require('./server-summary.cjs');
 
 const packagedMetadata = app.isPackaged
   ? JSON.parse(fs.readFileSync(path.join(app.getAppPath(), 'package.json'), 'utf8'))
@@ -63,6 +70,7 @@ let heartbeatTimer;
 let syncTimer;
 let syncRetryCapMs = INITIAL_SYNC_RETRY_MS;
 let heartbeatInFlight = false;
+const connectionHealth = new ConnectionHealth();
 let syncInFlight;
 let heartbeatRetryCapMs = INITIAL_HEARTBEAT_RETRY_MS;
 let collectionPaused = false;
@@ -116,6 +124,17 @@ let unpairedReason = null;
 let profileMigration = null;
 let reviewBuildStatus = 'review';
 let leaseExpiryTimer;
+// Server today-summary (dashboard Activity Breakdown) — the single
+// source of truth for companion KPI cards. Local todaySummary stats
+// remain only as a labeled fallback + sync counts. Persisted in the
+// settings file so a restart shows server totals immediately; a
+// summary whose work_date is not the current business day, or that
+// belongs to a different paired device, is discarded on load.
+let serverSummary = null;
+let serverSummaryFetchedAtUtc = null;
+let serverSummaryFetchFailed = false;
+let serverSummaryFetchInFlight = false;
+let lastServerSummaryFetchAttemptMs = 0;
 let sessionGeneration = 0;
 const pendingDeepLinks = [];
 
@@ -215,6 +234,14 @@ function credentialLoadReason(load, migration) {
 
 function snapshot() {
   refreshBusinessDayBounds();
+  // Midnight rollover while running: yesterday's server totals must
+  // never be shown as today's. Drop them; the next heartbeat fetch
+  // (throttled) repopulates today's, and cards show the labeled
+  // local-only fallback until then.
+  if (serverSummary && !serverSummaryIsForToday(serverSummary, new Date(), businessTimeZone)) {
+    serverSummary = null;
+    serverSummaryFetchedAtUtc = null;
+  }
   const status = engine?.status() ?? { tracking: false, eligible: false, suspended: false, screenLocked: false, state: null };
   let resolvedUrl = '';
   try { resolvedUrl = resolveApiBaseUrl() || ''; } catch { resolvedUrl = ''; }
@@ -240,6 +267,7 @@ function snapshot() {
     sessionBound: Number.isInteger(credentials?.systemAccessSessionId),
     handoffRetrying,
     networkState,
+    ...connectionHealth.snapshot(),
     collectionPaused,
     idleThresholdSeconds,
     idleThresholdConfirmed,
@@ -283,6 +311,19 @@ function snapshot() {
       rejectedSeconds: 0,
       productivityPercent: null,
     },
+    // Dashboard-identical KPI totals from the server (null until the
+    // first successful fetch, or when unpaired — another employee's
+    // totals must never show on this computer). pendingDelta is the
+    // locally recorded, not-yet-synced time shown as a separate
+    // labeled line, never merged into the server numbers.
+    serverSummary: credentials?.accessToken ? serverSummary : null,
+    serverSummaryFetchedAtUtc: credentials?.accessToken ? serverSummaryFetchedAtUtc : null,
+    serverSummaryStale: serverSummaryIsStale({
+      fetchedAtUtc: serverSummaryFetchedAtUtc,
+      fetchFailed: serverSummaryFetchFailed,
+    }),
+    pendingDelta: store?.pendingSummary(currentBusinessDayBounds.startUtc, currentBusinessDayBounds.endUtc)
+      ?? { activeSeconds: 0, idleSeconds: 0, unverifiedSeconds: 0, count: 0 },
     lastMessage,
     update: { ...updateState },
     recentIntervals: store?.recent(20) ?? [],
@@ -346,7 +387,59 @@ function saveSettings() {
     // saving the startup default would freeze a guess as if confirmed.
     ...(businessTimeZoneConfirmed ? { businessTimeZone, businessTimeZoneConfirmed: true } : {}),
     ...(configuredApiBaseUrl ? { apiBaseUrl: configuredApiBaseUrl } : {}),
+    // Last server today-summary, bound to the paired device so a
+    // different employee pairing this computer later never inherits
+    // these totals. No credential material is stored here.
+    ...(serverSummary ? {
+      serverSummary,
+      serverSummaryFetchedAtUtc,
+      serverSummaryDeviceId: credentials?.deviceId ?? null,
+    } : {}),
   }), { mode: 0o600 });
+}
+
+function clearServerSummary() {
+  serverSummary = null;
+  serverSummaryFetchedAtUtc = null;
+  serverSummaryFetchFailed = false;
+  lastServerSummaryFetchAttemptMs = 0;
+  saveSettings();
+}
+
+/**
+ * Refresh the server today-summary. Called after a successful
+ * heartbeat (throttled to at most every 30s) and forced after a
+ * successful pending-sync flush so companion and dashboard converge
+ * immediately after sync. A fetch failure NEVER affects heartbeat
+ * health or connection state: it is caught silently, the last good
+ * summary stays on the cards, and snapshot() marks it stale.
+ */
+async function fetchServerSummary({ force = false } = {}) {
+  if (!credentials?.accessToken || serverSummaryFetchInFlight) return;
+  if (!shouldFetchServerSummary({ lastAttemptMs: lastServerSummaryFetchAttemptMs, force })) return;
+  serverSummaryFetchInFlight = true;
+  lastServerSummaryFetchAttemptMs = Date.now();
+  const accessToken = credentials.accessToken;
+  const deviceId = credentials.deviceId;
+  try {
+    const summary = sanitizeServerSummary(await api().todaySummary(accessToken));
+    // Revoked/re-paired while the request was in flight: these totals
+    // belong to the previous pairing and must not be shown or saved.
+    if (credentials?.accessToken !== accessToken || credentials?.deviceId !== deviceId) return;
+    if (!summary || !serverSummaryIsForToday(summary, new Date(), businessTimeZone)) {
+      serverSummaryFetchFailed = true;
+      return;
+    }
+    serverSummary = summary;
+    serverSummaryFetchedAtUtc = new Date().toISOString();
+    serverSummaryFetchFailed = false;
+    saveSettings();
+    publish();
+  } catch {
+    if (credentials?.accessToken === accessToken) serverSummaryFetchFailed = true;
+  } finally {
+    serverSummaryFetchInFlight = false;
+  }
 }
 
 function validLease(lease, deviceId, { allowExpired = false } = {}) {
@@ -612,6 +705,9 @@ function clearLocalAuthorization(reason) {
   latestLocationSample = null;
   locationCaptureStatus = 'not_requested';
   credentials = null;
+  // The previous employee's server totals must not survive an
+  // unpair/revoke, in memory or in the persisted settings file.
+  clearServerSummary();
   credentialStore.clear();
   credentialLoadStatus = 'missing';
   unpairedReason = reason
@@ -753,6 +849,9 @@ function pairingFailureMessage(result = {}) {
 async function pairFromDeepLink(intent) {
   const result = await pairingLifecycle.pair(intent.pairingCode, intent.clientDeviceUuid);
   if (result.status === 'paired') {
+    // Fresh pairing: drop any totals cached for a previous device;
+    // the heartbeat scheduled below fetches this employee's summary.
+    clearServerSummary();
     unpairedReason = null;
     credentialLoadStatus = 'loaded';
     deviceUuid = intent.clientDeviceUuid;
@@ -781,6 +880,10 @@ async function flushPending({ maxBatches = MAX_BATCHES_PER_SYNC, timeoutMs = ACT
   if (syncInFlight) return syncInFlight;
   syncInFlight = (async () => {
     let acknowledged = 0;
+    // Any server-confirmed row (fresh sync or retroactive-idle
+    // reclassification) changes the dashboard totals, so the KPI
+    // summary is force-refreshed once the flush finishes.
+    let serverTotalsChanged = false;
     const batches = store.pendingBatches(MAX_LEASE_BATCH_SIZE).slice(0, maxBatches);
     // One bad interval must not permanently reject its whole batch
     // (overnight audit 2026-12-14): a 404/409/422 on a multi-row batch
@@ -844,6 +947,7 @@ async function flushPending({ maxBatches = MAX_BATCHES_PER_SYNC, timeoutMs = ACT
         ...(Array.isArray(result?.reclassified_event_uuids) ? result.reclassified_event_uuids : []),
       ]);
       const known = rows.filter((row) => confirmed.has(row.sync_id)).map((row) => row.sync_id);
+      if (known.length > 0) serverTotalsChanged = true;
       const synced = store.markSynced(known);
       if (Array.isArray(result?.reclassified_event_uuids) && result.reclassified_event_uuids.length > 0) {
         store.clearReclassifyPending?.(result.reclassified_event_uuids);
@@ -856,6 +960,7 @@ async function flushPending({ maxBatches = MAX_BATCHES_PER_SYNC, timeoutMs = ACT
       acknowledged += synced;
       if (synced === 0) break; // no progress: stop until next flush
     }
+    if (serverTotalsChanged) void fetchServerSummary({ force: true });
     return acknowledged;
   })();
   try { return await syncInFlight; } finally { syncInFlight = undefined; }
@@ -923,6 +1028,10 @@ async function heartbeatNow() {
         handleAuthorizationRevoked();
       },
     });
+    // Heartbeat succeeded: refresh the dashboard-identical KPI
+    // totals (throttled inside; failure is silent and never affects
+    // connection health — see fetchServerSummary).
+    void fetchServerSummary();
     let handoffResult;
     try {
       handoffResult = await sessionLifecycle.retryPendingHandoff();
@@ -938,6 +1047,7 @@ async function heartbeatNow() {
     }
     if (handoffResult.status === 'started') {
         handoffRetrying = false;
+        connectionHealth.recordSuccess();
         setNetworkState('online');
         lastMessage = 'Desktop connected to the signed-in portal. Clock in and select System Work to start activity tracking.';
         publish();
@@ -974,6 +1084,7 @@ async function heartbeatNow() {
         resetSampler();
       }
     }
+    connectionHealth.recordSuccess();
     setNetworkState(response?.connection_state === 'online' ? 'online' : 'unknown');
     lastServerWorkState = response?.work_state ?? 'unknown';
     lastAuthorizationReasonCode = typeof response?.authorization_reason_code === 'string'
@@ -1054,13 +1165,19 @@ async function heartbeatNow() {
     const failure = Number.isInteger(error?.status)
       ? `HTTP ${error.status}`
       : error?.name === 'TimeoutError' ? 'request timed out' : 'network request failed';
+    // One timeout is degraded (quiet retry), not connection lost.
+    // Only sustained failure (>=3 and >=90s, or >=180s outage) may
+    // raise the lost alarm — see connection-health.cjs.
+    const health = connectionHealth.recordFailure(failure);
     // If auth recovery just revoked this device, keep the exact
     // Not-paired reason instead of overwriting it with a generic failure.
     lastMessage = !credentials?.accessToken && unpairedReason
       ? unpairedReason
-      : engine?.eligibility
-        ? `HRMS heartbeat failed (${failure}). EEV keeps recording locally and will sync automatically when the connection returns.`
-        : `HRMS heartbeat failed (${failure}). EEV will retry automatically; unsynced activity remains saved on this computer.`;
+      : health.connectionHealth !== 'lost'
+        ? 'One server check did not finish. EEV is retrying automatically; recording continues locally and data stays saved on this computer. No action needed.'
+        : engine?.eligibility
+          ? `HRMS heartbeat failed (${failure}). EEV keeps recording locally and will sync automatically when the connection returns.`
+          : `HRMS heartbeat failed (${failure}). EEV will retry automatically; unsynced activity remains saved on this computer.`;
     // Auth revocation is handled inside heartbeatWithAuthRecovery (one
     // rotate + one retry first); reaching here with 401/403 means that
     // recovery already ran, so do not wipe/quit a second time.
@@ -1386,6 +1503,22 @@ if (protocolRegistration.primary) {
           businessTimeZone = settings.businessTimeZone;
           businessTimeZoneConfirmed = true;
         } catch {}
+      }
+      // Restore the last server today-summary so KPI cards show
+      // dashboard totals immediately after a restart — only when it
+      // is still the current business day AND belongs to the paired
+      // device on this computer. Anything else is discarded (the
+      // saveSettings() below then purges it from the file).
+      const persistedSummary = sanitizeServerSummary(settings.serverSummary);
+      if (persistedSummary
+        && credentials?.accessToken
+        && settings.serverSummaryDeviceId != null
+        && Number(settings.serverSummaryDeviceId) === Number(credentials.deviceId)
+        && serverSummaryIsForToday(persistedSummary, new Date(), businessTimeZone)) {
+        serverSummary = persistedSummary;
+        serverSummaryFetchedAtUtc = typeof settings.serverSummaryFetchedAtUtc === 'string'
+          && Number.isFinite(Date.parse(settings.serverSummaryFetchedAtUtc))
+          ? settings.serverSummaryFetchedAtUtc : null;
       }
     } catch {}
     // Drop the idle threshold saved by older review builds. Only the server's

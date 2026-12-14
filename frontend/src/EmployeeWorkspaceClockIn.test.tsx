@@ -445,6 +445,58 @@ describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
     expect(banner?.textContent).toMatch(/Idle today so far: 00:05:0[12]/);
   });
 
+  it('reconciles Productive Hours with counted idle when observed idle differs', async () => {
+    // Observed idle (900s, donut bucket) ≠ counted idle (300s, after
+    // policy exclusions). Server productive = gross − counted idle −
+    // break = 3600 − 300 − 300 = 3000s; verified subtracts the 300s
+    // unverified too. The formula line must show counted idle so the
+    // displayed arithmetic adds up, and name the observed figure.
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const okJson = (payload: unknown) => new Response(JSON.stringify(payload), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      });
+      if (url.includes('/api/v1/desktop/status')) {
+        return okJson({ data: { connected: true, state: 'connected', device_id: 24, max_age_seconds: 90, last_heartbeat_at_utc: new Date().toISOString() } });
+      }
+      if (url.includes('/work-mode-summary')) {
+        const workDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+        return okJson({ data: {
+          work_date: workDate,
+          activity: { system_active_seconds: 1800, system_idle_seconds: 300 },
+          live_activity: {
+            observed_system_active_seconds: 1800,
+            observed_system_idle_seconds: 900,
+            observed_offline_seconds: 0,
+            observed_unclassified_seconds: 300,
+            system_idle_seconds: 300,
+            gross_recorded_seconds: 3600,
+            break_seconds: 300,
+            declared_non_system_seconds: 0,
+            unknown_or_unverified_seconds: 300,
+            productive_hours_seconds: 3000,
+            verified_productive_seconds: 2700,
+          },
+        } });
+      }
+      if (url.includes('/api/v1/attendance/me/days')) return okJson({ data: { data: [] } });
+      return okJson({ data: [] });
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <EmployeeWorkspaceDashboard name="Bhardwaj" userId={7} officeId={1} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('01:00:00 − 00:05:00 − 00:05:00 = 00:50:00 (3000s)')).toBeTruthy();
+    expect(screen.getByText(/Counted idle excludes approved\/policy-excluded time; observed idle 00:15:00/)).toBeTruthy();
+    expect(screen.getByText('00:45:00 (2700s)')).toBeTruthy();
+    expect(screen.getByText(/included in Productive Hours, excluded from Verified productive/)).toBeTruthy();
+  });
+
   it('never prints presence Online/System active while readiness is disconnected', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();

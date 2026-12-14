@@ -114,21 +114,37 @@ function render(status) {
   if (versionEl) versionEl.textContent = status.appVersion ? `EEV Companion v${status.appVersion}` : '';
 
   const stats = status.stats ?? {};
-  document.querySelector('#stat-active').textContent = formatDuration(stats.activeSeconds ?? 0);
-  document.querySelector('#stat-active-sub').textContent = presentation.activityHint;
-  document.querySelector('#stat-idle').textContent = formatDuration(stats.idleSeconds ?? 0);
+  // KPI cards show the server today-summary exactly (same numbers as
+  // the dashboard Activity Breakdown); unsynced local time is a
+  // separate labeled pending line, never merged into the totals.
+  // Before the first server fetch they fall back to local totals,
+  // labeled local-only. See kpiPresentation in companion-display.cjs.
+  const kpi = kpiPresentation(status);
+  const setCard = (valueSelector, subSelector, cardValue) => {
+    document.querySelector(valueSelector).textContent = cardValue.text;
+    document.querySelector(subSelector).textContent = cardValue.sub;
+  };
+  setCard('#stat-active', '#stat-active-sub', kpi.cards.systemActive);
+  setCard('#stat-non-system', '#stat-non-system-sub', kpi.cards.nonSystem);
+  setCard('#stat-break', '#stat-break-sub', kpi.cards.break);
+  setCard('#stat-unverified', '#stat-unverified-sub', kpi.cards.offlineUnverified);
+  setCard('#stat-productive', '#stat-productive-sub', kpi.cards.productive);
+  setCard('#stat-verified', '#stat-verified-sub', kpi.cards.verifiedProductive);
+  document.querySelector('#stat-idle').textContent = kpi.cards.idle.text;
   // Exact idle truth: while collection is paused, no-input time over
   // the threshold is shown as not counted with the paused reason
   // instead of a bare Idle 0m 00s contradiction (2026-12-14 video).
   document.querySelector('#stat-idle-sub').textContent = presentation.idleHint
     ?? (status.sessionBound ? 'No input over the configured threshold' : 'Starts after session authorization');
-  document.querySelector('#stat-unverified').textContent = formatDuration(stats.unverifiedSeconds ?? 0);
-  const prod = stats.productivityPercent;
-  document.querySelector('#stat-productivity').textContent = prod === null || prod === undefined ? '—' : `${prod}%`;
-  document.querySelector('#stat-productivity-sub').textContent = status.sessionBound
-    ? 'Observed input time ÷ active + idle time'
-    : 'Available after portal sign-in and System Work';
-  document.querySelector('#stat-productivity-bar').style.width = prod === null || prod === undefined ? '0%' : `${prod}%`;
+  const prod = kpi.cards.productivity.percent;
+  document.querySelector('#stat-productivity').textContent = kpi.cards.productivity.text;
+  document.querySelector('#stat-productivity-sub').textContent = kpi.cards.productivity.sub;
+  document.querySelector('#stat-productivity-bar').style.width = prod === null || prod === undefined
+    ? '0%' : `${Math.max(0, Math.min(100, Number(prod) || 0))}%`;
+  document.querySelector('#kpi-source').textContent = kpi.sourceLabel;
+  const pendingLineEl = document.querySelector('#kpi-pending');
+  pendingLineEl.textContent = kpi.pendingLine ?? '';
+  pendingLineEl.hidden = !kpi.pendingLine;
   const paused = status.paused ?? null;
   const pausedEl = document.querySelector('#stat-paused');
   const pausedSubEl = document.querySelector('#stat-paused-sub');
