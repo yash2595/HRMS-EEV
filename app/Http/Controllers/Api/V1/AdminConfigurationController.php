@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Support\RequestMemo;
+
 use App\Http\Controllers\Controller;
 use App\Models\User;
 use App\Services\Employees\AdminConfigurationService;
@@ -364,7 +366,7 @@ class AdminConfigurationController extends Controller
     /** @return array<string, string|null> setting_key => updated_at ISO UTC */
     private function policySettingsUpdatedAt(): array
     {
-        if (! Schema::hasTable('system_settings')) {
+        if (! RequestMemo::hasTable('system_settings')) {
             return [];
         }
         $keys = [OfficeHoursSetting::KEY, IdleControlSetting::THRESHOLD_KEY];

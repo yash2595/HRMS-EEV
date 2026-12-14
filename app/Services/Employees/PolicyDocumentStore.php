@@ -2,6 +2,8 @@
 
 namespace App\Services\Employees;
 
+use App\Support\RequestMemo;
+
 use App\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\UploadedFile;
@@ -52,7 +54,7 @@ class PolicyDocumentStore
     /** @return array<int, array<string, mixed>> Newest first. */
     public function documents(): array
     {
-        if (! Schema::hasTable('system_settings')) {
+        if (! RequestMemo::hasTable('system_settings')) {
             return [];
         }
         $raw = DB::table('system_settings')->where('setting_key', self::DOCUMENTS_KEY)->value('setting_value');

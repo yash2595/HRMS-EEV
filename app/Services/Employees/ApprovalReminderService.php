@@ -42,10 +42,13 @@ class ApprovalReminderService
         $cutoff = $now->subMinutes($after);
         $sent = 0;
         $types = [
-            'employee_wfh' => ['table' => 'employee_wfh_requests', 'status' => 'pending', 'permission' => 'wfh.requests.decide', 'category' => 'wfh'],
-            'overtime_request' => ['table' => 'overtime_requests', 'status' => 'submitted', 'permission' => 'overtime.requests.review.direct', 'category' => 'overtime'],
+            'employee_wfh' => ['table' => 'employee_wfh_requests', 'status' => 'pending', 'permission' => 'wfh.requests.decide', 'all_permission' => 'wfh.requests.decide.all', 'category' => 'wfh'],
+            // Overtime leaf reviewer is the Team Leader (review.team);
+            // review.direct alone resolved to nobody for leaf employees.
+            'overtime_request' => ['table' => 'overtime_requests', 'status' => 'submitted', 'team_permission' => 'overtime.requests.review.team', 'permission' => 'overtime.requests.review.direct', 'all_permission' => 'overtime.requests.review.all', 'category' => 'overtime'],
             'leave_application' => ['table' => 'leave_applications', 'status' => 'pending', 'permission' => 'leave.applications.review.direct', 'category' => 'leave'],
             'leave_cancellation' => ['table' => 'leave_applications', 'status' => 'approved', 'permission' => 'leave.applications.review.direct', 'category' => 'leave'],
+            'official_duty' => ['table' => 'official_duty_requests', 'status' => 'pending', 'permission' => 'official-duty.requests.decide', 'all_permission' => 'official-duty.requests.decide.all', 'category' => 'official_duty'],
         ];
         foreach ($types as $type => $domain) {
             $records = DB::table('approval_records as approvals')
@@ -55,7 +58,10 @@ class ApprovalReminderService
                 ->orderBy('approvals.requested_at_utc')->limit(100)
                 ->get(['approvals.request_id', 'approvals.requested_at_utc', 'approvals.assigned_to_user_id', 'requests.employee_id']);
             foreach ($records as $record) {
-                $reviewer = $this->notifications->assignedReviewer((int) $record->employee_id, $domain['permission']);
+                $resolved = isset($domain['team_permission'])
+                    ? $this->notifications->assignedTeamOrDirectReviewer((int) $record->employee_id, $domain['team_permission'], $domain['permission'], $domain['all_permission'] ?? null)
+                    : $this->assignedDirectOrAllReviewer((int) $record->employee_id, $domain['permission'], $domain['all_permission'] ?? null);
+                $reviewer = $resolved['user_id'] ?? null;
                 if ($reviewer === null || ($record->assigned_to_user_id !== null && (int) $record->assigned_to_user_id !== $reviewer)) {
                     continue;
                 }
@@ -63,7 +69,7 @@ class ApprovalReminderService
                 $occurrence = (int) floor(($minutes - $after) / $repeat);
                 $created = $this->notifications->publish($reviewer, 'approval.reminder', $domain['category'], $type,
                     (int) $record->request_id, 'Approval reminder', 'A pending request in your reporting scope needs review.',
-                    'approval.reminder.'.$occurrence, $domain['permission']);
+                    'approval.reminder.'.$occurrence, $resolved['permission']);
                 $sent += (int) $created;
             }
         }
@@ -73,15 +79,14 @@ class ApprovalReminderService
             ->orderBy('submitted_at_utc')->orderBy('id')->limit(100)
             ->get(['id', 'employee_id', 'submitted_at_utc']);
         foreach ($tcrReports as $report) {
-            $permission = 'tcr.review.direct';
-            $reviewer = $this->notifications->assignedReviewer((int) $report->employee_id, $permission);
-            if ($reviewer === null) {
-                $permission = 'tcr.review.team';
-                $reviewer = $this->notifications->assignedTeamReviewer((int) $report->employee_id, $permission);
-            }
-            if ($reviewer === null) {
+            // Same team-first resolution as TCR submission notification.
+            $resolved = $this->notifications->assignedTeamOrDirectReviewer((int) $report->employee_id,
+                'tcr.review.team', 'tcr.review.direct', 'tcr.review.all');
+            if ($resolved === null) {
                 continue;
             }
+            $permission = $resolved['permission'];
+            $reviewer = $resolved['user_id'];
             $minutes = CarbonImmutable::parse($report->submitted_at_utc, 'UTC')->diffInMinutes($now);
             $occurrence = (int) floor(($minutes - $after) / $repeat);
             $created = $this->notifications->publish($reviewer, 'approval.reminder', 'tcr', 'daily_tcr_report',
@@ -94,20 +99,37 @@ class ApprovalReminderService
             ->where('created_at', '<=', $cutoff)->orderBy('created_at')->limit(100)
             ->get(['id', 'employee_id', 'created_at']);
         foreach ($corrections as $correction) {
-            $reviewer = $this->notifications->assignedReviewer((int) $correction->employee_id, 'attendance.corrections.review.team');
-            if ($reviewer === null) {
+            $resolved = $this->notifications->assignedCorrectionReviewer((int) $correction->employee_id);
+            if ($resolved === null) {
                 continue;
             }
             $minutes = CarbonImmutable::parse($correction->created_at, 'UTC')->diffInMinutes($now);
             $occurrence = (int) floor(($minutes - $after) / $repeat);
-            $created = $this->notifications->publish($reviewer, 'approval.reminder', 'attendance_correction',
+            $created = $this->notifications->publish($resolved['user_id'], 'approval.reminder', 'attendance_correction',
                 'attendance_correction_request', (int) $correction->id, 'Approval reminder',
                 'A pending request in your reporting scope needs review.', 'approval.reminder.'.$occurrence,
-                'attendance.corrections.review.team');
+                $resolved['permission']);
             $sent += (int) $created;
         }
 
         return $sent;
+    }
+
+    /** @return array{user_id: int, permission: string}|null */
+    private function assignedDirectOrAllReviewer(int $employeeId, string $permission, ?string $allPermission): ?array
+    {
+        $reviewerId = $this->notifications->assignedReviewer($employeeId, $permission);
+        if ($reviewerId !== null) {
+            return ['user_id' => $reviewerId, 'permission' => $permission];
+        }
+        if ($allPermission !== null) {
+            $orgReviewerId = $this->notifications->assignedReviewer($employeeId, $allPermission);
+            if ($orgReviewerId !== null) {
+                return ['user_id' => $orgReviewerId, 'permission' => $allPermission];
+            }
+        }
+
+        return null;
     }
 
     private function ownerReminders(string $eventKey, string $table, string $status, string $timestamp, string $category, string $referenceType): int

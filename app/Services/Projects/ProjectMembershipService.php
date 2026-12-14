@@ -2,6 +2,8 @@
 
 namespace App\Services\Projects;
 
+use App\Support\RequestMemo;
+
 use App\Models\Employee;
 use App\Models\Project;
 use App\Models\User;
@@ -131,7 +133,7 @@ class ProjectMembershipService
             }
 
             $row = (array) DB::table('project_members')->where('id', $id)->first();
-            if (Schema::hasTable('leave_applications')) {
+            if (RequestMemo::hasTable('leave_applications')) {
                 $rangeStart = $from->toDateString();
                 $rangeEnd = $projectEnds ?? $rangeStart;
                 $hasLeave = DB::table('leave_applications')

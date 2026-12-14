@@ -2,6 +2,8 @@
 
 namespace App\Services\Attendance;
 
+use App\Support\RequestMemo;
+
 use App\Models\AttendanceDay;
 use App\Models\User;
 use App\Services\Employees\EmployeeScopedAuthorization;
@@ -109,23 +111,23 @@ class AttendanceReconciliationService
             );
             $workDate = $day->work_date->toDateString();
             $leaveStatus = (string) ($day->leave_status ?? '');
-            $hasApprovedLeave = Schema::hasTable('leave_applications') && DB::table('leave_applications')
+            $hasApprovedLeave = RequestMemo::hasTable('leave_applications') && DB::table('leave_applications')
                 ->where('employee_id', $day->employee_id)->where('status', 'approved')
                 ->where('starts_on', '<=', $workDate)->where('ends_on', '>=', $workDate)->exists();
             $approvedLeave = $leaveStatus === 'on_leave' || $hasApprovedLeave;
             $approvedHalfDayLeave = $leaveStatus === 'half_day_leave';
             $isWeeklyOff = (bool) ($schedule['is_weekly_off'] ?? false);
-            $holiday = Schema::hasTable('holidays') && DB::table('holidays')
+            $holiday = RequestMemo::hasTable('holidays') && DB::table('holidays')
                 ->where('holiday_date', $workDate)->where('status', 'active')
                 ->where(fn ($query) => $query->whereNull('office_id')->orWhere('office_id', $day->office_id))->exists();
-            $holidayScopeUnknown = ! $holiday && $day->office_id === null && Schema::hasTable('holidays')
+            $holidayScopeUnknown = ! $holiday && $day->office_id === null && RequestMemo::hasTable('holidays')
                 && DB::table('holidays')->where('holiday_date', $workDate)->where('status', 'active')->whereNotNull('office_id')->exists();
             $isAuthorizedAbsenceDay = $approvedLeave || $holiday || $isWeeklyOff;
 
-            $hasApprovedWfh = Schema::hasTable('employee_wfh_requests') && DB::table('employee_wfh_requests')
+            $hasApprovedWfh = RequestMemo::hasTable('employee_wfh_requests') && DB::table('employee_wfh_requests')
                 ->where('employee_id', $day->employee_id)->where('status', 'approved')->whereNull('revoked_at_utc')
                 ->where('starts_at_utc', '<', $rangeEnd)->where('ends_at_utc', '>', $rangeStart)->exists();
-            $hasApprovedDuty = Schema::hasTable('official_duty_requests') && Schema::hasTable('official_duty_intervals')
+            $hasApprovedDuty = RequestMemo::hasTable('official_duty_requests') && RequestMemo::hasTable('official_duty_intervals')
                 && DB::table('official_duty_requests as requests')
                     ->join('official_duty_intervals as intervals', 'intervals.official_duty_request_id', '=', 'requests.id')
                     ->where('requests.employee_id', $day->employee_id)->where('requests.status', 'approved')
@@ -155,7 +157,7 @@ class AttendanceReconciliationService
             } elseif ($approvedHalfDayLeave) {
                 $contextFlags[] = 'approved_half_day_leave';
             }
-            $ruleSet = Schema::hasTable('attendance_reconciliation_rule_sets')
+            $ruleSet = RequestMemo::hasTable('attendance_reconciliation_rule_sets')
                 ? DB::table('attendance_reconciliation_rule_sets')->where('status', 'active')
                     ->orderByDesc('version')->first()
                 : null;
@@ -247,9 +249,11 @@ class AttendanceReconciliationService
             && $this->authorization->hasPermission($actor, 'attendance.history.view.all')
             && $this->authorization->containsEmployee($actor, 'attendance.history.view.all', $employeeId, ['organization']);
         $isTcrReviewer = ($this->authorization->hasPermission($actor, 'tcr.review.direct')
-                && $this->authorization->containsEmployee($actor, 'tcr.review.direct', $employeeId, ['direct_reports']))
+                && $this->authorization->containsEmployee($actor, 'tcr.review.direct', $employeeId, ['direct_reports', 'indirect_reports']))
             || ($this->authorization->hasPermission($actor, 'tcr.review.team')
-                && $this->authorization->containsEmployee($actor, 'tcr.review.team', $employeeId, ['shared_teams']));
+                && $this->authorization->containsEmployee($actor, 'tcr.review.team', $employeeId, ['shared_teams']))
+            || ($this->authorization->hasPermission($actor, 'tcr.review.all')
+                && $this->authorization->containsEmployee($actor, 'tcr.review.all', $employeeId, ['organization']));
         $isCorrectionReviewer = ($this->authorization->hasPermission($actor, 'attendance.corrections.review.all')
                 && $this->authorization->containsEmployee($actor, 'attendance.corrections.review.all', $employeeId, ['organization']))
             || ($this->authorization->hasPermission($actor, 'attendance.corrections.review.department')

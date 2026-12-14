@@ -51,18 +51,19 @@ class TcrWorkflowService
             DB::afterCommit(fn () => app(AttendanceReconciliationService::class)->refreshFromSource(
                 $actor, $employeeId, $report->work_date->toDateString()));
             // PRD §6.2: the submitted report goes to the Reporting Manager.
-            // Same pattern as leave submission: resolve the primary reporting
-            // manager with the TCR review permission and queue an in-app
-            // notification (email only if a notification rule enables it).
+            // The leaf reviewer is the Team Leader (tcr.review.team); a
+            // Manager holds tcr.review.direct for direct reports, and an
+            // Admin/HR reporting manager holds tcr.review.all. Resolving
+            // only tcr.review.direct notified nobody for leaf employees.
             DB::afterCommit(function () use ($actor, $employeeId, $report, $totalMinutes): void {
                 try {
-                    $reviewerId = app(NotificationPublisher::class)
-                        ->assignedReviewer($employeeId, 'tcr.review.direct');
-                    if ($reviewerId === null) {
+                    $reviewer = app(NotificationPublisher::class)
+                        ->assignedTeamOrDirectReviewer($employeeId, 'tcr.review.team', 'tcr.review.direct', 'tcr.review.all');
+                    if ($reviewer === null || $reviewer['user_id'] === (int) $actor->getKey()) {
                         return;
                     }
                     PublishWorkflowNotification::dispatch(
-                        $reviewerId,
+                        $reviewer['user_id'],
                         'tcr.submitted',
                         'tcr',
                         'daily_tcr_report',
@@ -71,7 +72,7 @@ class TcrWorkflowService
                         $actor->name.' submitted the daily TCR for '.$report->work_date->toDateString()
                             .' ('.$totalMinutes.' minutes). Please review it.',
                         'tcr-submit-'.$report->getKey().'-'.(int) $report->version,
-                        'tcr.review.direct',
+                        $reviewer['permission'],
                     );
                 } catch (\Throwable $exception) {
                     Log::warning('TCR submission notification could not be queued after commit.', [
@@ -148,6 +149,7 @@ class TcrWorkflowService
             $employee = Employee::query()->whereKey($identity->employee_id)->lockForUpdate()->firstOrFail();
             $report = DailyTcrReport::query()->whereKey($reportId)->lockForUpdate()->firstOrFail();
             abort_if($employee->user_id !== null && (int) $employee->user_id === (int) $actor->getKey(), 403);
+            abort_if($identity->submitted_by_user_id !== null && (int) $identity->submitted_by_user_id === (int) $actor->getKey(), 403);
             $this->assertReviewerScope($actor, (int) $employee->getKey());
             $this->assertLatestVersion($report);
             if (! in_array($report->status, ['submitted', 'pending_review'], true)) {
@@ -249,10 +251,13 @@ class TcrWorkflowService
     {
         $scopes = [];
         if ($this->scope->hasPermission($actor, 'tcr.review.direct')) {
-            $scopes[] = ['tcr.review.direct', ['direct_reports']];
+            $scopes[] = ['tcr.review.direct', ['direct_reports', 'indirect_reports']];
         }
         if ($this->scope->hasPermission($actor, 'tcr.review.team')) {
             $scopes[] = ['tcr.review.team', ['shared_teams']];
+        }
+        if ($this->scope->hasPermission($actor, 'tcr.review.all')) {
+            $scopes[] = ['tcr.review.all', ['organization']];
         }
         foreach ($scopes as [$permission, $employeeScopes]) {
             if ($this->scope->containsEmployee($actor, $permission, $employeeId, $employeeScopes)) {

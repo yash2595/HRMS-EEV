@@ -2,6 +2,8 @@
 
 namespace App\Services\Shifts;
 
+use App\Support\RequestMemo;
+
 use App\Models\Employee;
 use App\Models\EmployeeShiftAssignment;
 use App\Models\Shift;
@@ -152,11 +154,12 @@ class WorkScheduleResolver
         ];
     }
 
-    private function commonSchedule(): ?WeeklyWorkSchedule
+    /** The published common/default schedule, if Admin configured one. */
+    public function commonSchedule(): ?WeeklyWorkSchedule
     {
         // Partial test schemas and pre-migration installs may not have the
         // flag yet; in that state there is simply no common shift.
-        if (! Schema::hasColumn('weekly_work_schedules', 'is_default')) {
+        if (! RequestMemo::hasColumn('weekly_work_schedules', 'is_default')) {
             return null;
         }
 

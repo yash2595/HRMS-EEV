@@ -53,15 +53,26 @@ class OvertimeRequestService
                 throw new ConflictHttpException('A void attendance day cannot support overtime.');
             }
             $schedule = $this->schedules->forDay($day);
-            if (! in_array('after_shift', config('overtime.eligible_categories', []), true)) {
-                throw ValidationException::withMessages(['attendance_day_id' => 'After-shift overtime is not enabled by the approved policy.']);
+            $categories = (array) config('overtime.eligible_categories', []);
+            $afterShiftEnabled = in_array('after_shift', $categories, true);
+            $beforeShiftEnabled = in_array('before_shift', $categories, true);
+            if (! $afterShiftEnabled && ! $beforeShiftEnabled) {
+                throw ValidationException::withMessages(['attendance_day_id' => 'Overtime is not enabled by the approved policy.']);
             }
-            if ($schedule === null || $schedule['is_weekly_off'] || $schedule['end_at_utc'] === null) {
+            if ($schedule === null) {
                 throw ValidationException::withMessages(['attendance_day_id' => 'Overtime eligibility for this work date requires an approved policy.']);
             }
-            if (DB::table('holidays')->where('holiday_date', $day->work_date->toDateString())
-                ->where('status', 'active')->where(fn ($q) => $q->whereNull('office_id')->orWhere('office_id', $day->office_id))->exists()) {
-                throw ValidationException::withMessages(['attendance_day_id' => 'Holiday overtime eligibility requires an approved policy.']);
+            // A weekly-off / Admin-holiday work date has no shift window at
+            // all: every verified minute that day is outside office hours,
+            // so the whole session (minus breaks) is overtime-eligible via
+            // the same TL approve/reject path (e.g. Sunday-night work
+            // crossing midnight). A normal working day uses the shift
+            // window below and only its outside-shift minutes count.
+            $isHoliday = DB::table('holidays')->where('holiday_date', $day->work_date->toDateString())
+                ->where('status', 'active')->where(fn ($q) => $q->whereNull('office_id')->orWhere('office_id', $day->office_id))->exists();
+            $wholeDayOutsideShift = ($schedule['is_weekly_off'] ?? false) === true || $isHoliday;
+            if (! $wholeDayOutsideShift && ($schedule['start_at_utc'] === null || $schedule['end_at_utc'] === null)) {
+                throw ValidationException::withMessages(['attendance_day_id' => 'Overtime eligibility for this work date requires an approved policy.']);
             }
 
             $ids = array_values(array_unique(array_map('intval', $data['attendance_session_ids'])));
@@ -82,7 +93,8 @@ class OvertimeRequestService
             $eligible = 0;
             $first = null;
             $last = null;
-            $scheduledEnd = CarbonImmutable::parse($schedule['end_at_utc'])->utc();
+            $scheduledStart = $wholeDayOutsideShift ? null : CarbonImmutable::parse($schedule['start_at_utc'])->utc();
+            $scheduledEnd = $wholeDayOutsideShift ? null : CarbonImmutable::parse($schedule['end_at_utc'])->utc();
             foreach ($sessions as $session) {
                 $breaks = $session->breakSessions()->orderBy('id')->lockForUpdate()->get();
                 if ($breaks->contains(fn ($break) => $break->status === 'active')) {
@@ -96,41 +108,86 @@ class OvertimeRequestService
                     'started_at_utc' => $break->started_at_utc,
                     'ended_at_utc' => $break->ended_at_utc,
                 ])->all();
-                try {
-                    $evidence = $this->calculator->calculate($schedule['start_at_utc'], $schedule['end_at_utc'], [[
-                        'check_in_at_utc' => $session->check_in_at_utc,
-                        'check_out_at_utc' => $session->check_out_at_utc,
-                    ]], $recordedBreaks);
-                } catch (InvalidArgumentException) {
-                    throw ValidationException::withMessages(['attendance_session_ids' => 'Attendance evidence contains invalid or overlapping intervals.']);
+                $in = CarbonImmutable::parse($session->check_in_at_utc)->utc();
+                $out = CarbonImmutable::parse($session->check_out_at_utc)->utc();
+                if ($wholeDayOutsideShift) {
+                    $breakSeconds = 0;
+                    foreach ($recordedBreaks as $break) {
+                        $breakSeconds += CarbonImmutable::parse($break['ended_at_utc'])->utc()->getTimestamp()
+                            - CarbonImmutable::parse($break['started_at_utc'])->utc()->getTimestamp();
+                    }
+                    $sessionEligible = intdiv(max(0, $out->getTimestamp() - $in->getTimestamp() - $breakSeconds), 60);
+                    $evidence = [
+                        'before_shift_minutes' => 0,
+                        'after_shift_minutes' => $sessionEligible,
+                        'total_recorded_minutes' => $sessionEligible,
+                        'eligible_minutes' => $sessionEligible,
+                    ];
+                    $segmentStart = $in;
+                    $segmentEnd = $out;
+                } else {
+                    try {
+                        $evidence = $this->calculator->calculate($schedule['start_at_utc'], $schedule['end_at_utc'], [[
+                            'check_in_at_utc' => $session->check_in_at_utc,
+                            'check_out_at_utc' => $session->check_out_at_utc,
+                        ]], $recordedBreaks);
+                    } catch (InvalidArgumentException) {
+                        throw ValidationException::withMessages(['attendance_session_ids' => 'Attendance evidence contains invalid or overlapping intervals.']);
+                    }
+                    // Eligible = verified minutes OUTSIDE the shift window on
+                    // either side. An early arrival that continues into the
+                    // shift (08:30 in, works through 18:00) therefore claims
+                    // only its 30 pre-shift minutes, never the whole day;
+                    // in-shift minutes stay regular attendance (no
+                    // double-count). A session entirely before shift start
+                    // (01:00-03:00) or crossing midnight (21:00-01:00 on
+                    // the start day) claims all its outside-shift minutes.
+                    $sessionEligible = ($beforeShiftEnabled ? $evidence['before_shift_minutes'] : 0)
+                        + ($afterShiftEnabled ? $evidence['after_shift_minutes'] : 0);
+                    $evidence['eligible_minutes'] = $sessionEligible;
+                    $segmentStart = $beforeShiftEnabled && $evidence['before_shift_minutes'] > 0
+                        ? $in
+                        : ($in < $scheduledEnd ? $scheduledEnd : $in);
+                    $segmentEnd = $afterShiftEnabled && $evidence['after_shift_minutes'] > 0
+                        ? $out
+                        : ($out > $scheduledStart ? $scheduledStart : $out);
                 }
-                if ($evidence['after_shift_minutes'] === 0) {
-                    throw ValidationException::withMessages(['attendance_session_ids' => 'Every submitted session must contain verified after-shift work.']);
+                if ($sessionEligible === 0) {
+                    throw ValidationException::withMessages(['attendance_session_ids' => 'Every submitted session must contain verified work outside office hours.']);
                 }
                 if ($evidence['total_recorded_minutes'] > 65535) {
                     throw ValidationException::withMessages(['attendance_session_ids' => 'A session exceeds the supported evidence duration.']);
                 }
-                $eligible += $evidence['after_shift_minutes'];
-                $in = CarbonImmutable::parse($session->check_in_at_utc)->utc();
-                $out = CarbonImmutable::parse($session->check_out_at_utc)->utc();
-                $overtimeStart = $in < $scheduledEnd ? $scheduledEnd : $in;
-                $first = $first === null || $overtimeStart < $first ? $overtimeStart : $first;
-                $last = $last === null || $out > $last ? $out : $last;
+                $eligible += $sessionEligible;
+                $first = $first === null || $segmentStart < $first ? $segmentStart : $first;
+                $last = $last === null || $segmentEnd > $last ? $segmentEnd : $last;
                 $rows[] = [$session, $evidence];
             }
-            try {
-                $this->calculator->calculate($schedule['start_at_utc'], $schedule['end_at_utc'],
-                    $sessions->map(fn ($s) => ['check_in_at_utc' => $s->check_in_at_utc, 'check_out_at_utc' => $s->check_out_at_utc])->all(), []);
-            } catch (InvalidArgumentException) {
-                throw ValidationException::withMessages(['attendance_session_ids' => 'Attendance sessions overlap or have invalid boundaries.']);
+            if (! $wholeDayOutsideShift) {
+                try {
+                    $this->calculator->calculate($schedule['start_at_utc'], $schedule['end_at_utc'],
+                        $sessions->map(fn ($s) => ['check_in_at_utc' => $s->check_in_at_utc, 'check_out_at_utc' => $s->check_out_at_utc])->all(), []);
+                } catch (InvalidArgumentException) {
+                    throw ValidationException::withMessages(['attendance_session_ids' => 'Attendance sessions overlap or have invalid boundaries.']);
+                }
+            } else {
+                // Whole-day path: sessions must still not overlap each other.
+                $previousOut = null;
+                foreach ($sessions->sortBy('check_in_at_utc') as $session) {
+                    $sessionIn = CarbonImmutable::parse($session->check_in_at_utc)->utc();
+                    if ($previousOut !== null && $sessionIn < $previousOut) {
+                        throw ValidationException::withMessages(['attendance_session_ids' => 'Attendance sessions overlap or have invalid boundaries.']);
+                    }
+                    $previousOut = CarbonImmutable::parse($session->check_out_at_utc)->utc();
+                }
             }
             if ($eligible > 65535) {
-                throw ValidationException::withMessages(['requested_minutes' => 'Requested minutes must fit verified after-shift evidence.']);
+                throw ValidationException::withMessages(['requested_minutes' => 'Requested minutes must fit verified outside-shift evidence.']);
             }
-            // Null requested minutes (logout report) means "all verified after-shift minutes".
+            // Null requested minutes (logout report) means "all verified outside-shift minutes".
             $requestedMinutes = $data['requested_minutes'] ?? $eligible;
             if ($eligible < $requestedMinutes) {
-                throw ValidationException::withMessages(['requested_minutes' => 'Requested minutes must fit verified after-shift evidence.']);
+                throw ValidationException::withMessages(['requested_minutes' => 'Requested minutes must fit verified outside-shift evidence.']);
             }
 
             $now = CarbonImmutable::now('UTC');
@@ -157,7 +214,7 @@ class OvertimeRequestService
                     'observed_check_in_at_utc' => $session->check_in_at_utc,
                     'observed_check_out_at_utc' => $session->check_out_at_utc,
                     'recorded_minutes' => $evidence['total_recorded_minutes'],
-                    'eligible_minutes' => $evidence['after_shift_minutes'],
+                    'eligible_minutes' => $evidence['eligible_minutes'],
                     'created_at' => $now,
                     'updated_at' => $now,
                 ]);
@@ -183,10 +240,15 @@ class OvertimeRequestService
             $this->audit->record($actor, 'overtime.request.submitted', 'overtime_request', (int) $request->getKey(), null,
                 ['requested_minutes' => $request->requested_minutes, 'eligible_minutes' => $eligible]);
             $publisher = app(NotificationPublisher::class);
-            $reviewerId = $publisher->assignedReviewer((int) $employee->getKey(), 'overtime.requests.review.direct');
-            if ($reviewerId !== null && $reviewerId !== (int) $actor->getKey()) {
-                $publisher->publish($reviewerId, 'overtime.submitted', 'overtime', 'overtime_request', (int) $request->getKey(),
-                    'Overtime request pending', 'A request in your reporting scope needs review.', requiredPermission: 'overtime.requests.review.direct');
+            // Leaf reviewer is the Team Leader (review.team); Managers hold
+            // review.direct for direct reports and an Admin/HR reporting
+            // manager holds review.all. Direct-only resolution notified
+            // nobody for leaf employees.
+            $reviewer = $publisher->assignedTeamOrDirectReviewer((int) $employee->getKey(),
+                'overtime.requests.review.team', 'overtime.requests.review.direct', 'overtime.requests.review.all');
+            if ($reviewer !== null && $reviewer['user_id'] !== (int) $actor->getKey()) {
+                $publisher->publish($reviewer['user_id'], 'overtime.submitted', 'overtime', 'overtime_request', (int) $request->getKey(),
+                    'Overtime request pending', 'A request in your reporting scope needs review.', requiredPermission: $reviewer['permission']);
             }
 
             return $request;
@@ -196,7 +258,7 @@ class OvertimeRequestService
     /**
      * After-hours overtime at logout. The employee has just clocked out after
      * office hours and describes all work done; the request claims every
-     * verified after-shift minute and is routed to the direct Team Lead
+     * verified outside-shift minute (before or after office hours) and is routed to the direct Team Lead
      * first (fallback: the direct reporting manager, already notified by
      * submit()). TL approve -> status approved and counted as overtime;
      * TL reject -> status rejected, not counted. Normal in-hours
@@ -238,7 +300,8 @@ class OvertimeRequestService
 
         return DB::transaction(function () use ($actor, $id, $decision, $approvedMinutes, $remarks, $identity): OvertimeRequest {
             $employee = Employee::query()->whereKey($identity->employee_id)->lockForUpdate()->firstOrFail();
-            abort_if((int) $employee->user_id === (int) $actor->getKey(), 403);
+            abort_if((int) $employee->user_id === (int) $actor->getKey()
+                || (int) $identity->requested_by_user_id === (int) $actor->getKey(), 403);
             $this->assertReviewer($actor, $employee);
             $request = OvertimeRequest::query()->whereKey($id)->lockForUpdate()->firstOrFail();
             if ($request->status !== 'submitted') {
@@ -312,20 +375,22 @@ class OvertimeRequestService
 
     public function reviewQueue(User $actor, int $perPage): LengthAwarePaginator
     {
-        $direct = $this->authorization->employees($actor, 'overtime.requests.review.direct', ['direct_reports'])->select('employees.id');
+        $direct = $this->authorization->employees($actor, 'overtime.requests.review.direct', ['direct_reports', 'indirect_reports'])->select('employees.id');
         $team = $this->authorization->employees($actor, 'overtime.requests.review.team', ['shared_teams'])->select('employees.id');
+        $all = $this->authorization->employees($actor, 'overtime.requests.review.all', ['organization'])->select('employees.id');
 
         return OvertimeRequest::query()->with('latestWorkReport')->where('status', 'submitted')
             ->where('requested_by_user_id', '!=', $actor->getKey())
-            ->where(fn ($q) => $q->whereIn('employee_id', $direct)->orWhereIn('employee_id', $team))
+            ->where(fn ($q) => $q->whereIn('employee_id', $direct)->orWhereIn('employee_id', $team)->orWhereIn('employee_id', $all))
             ->latest('id')->paginate($perPage);
     }
 
     private function assertReviewer(User $actor, Employee $employee): void
     {
         $id = (int) $employee->getKey();
-        abort_unless($this->authorization->containsEmployee($actor, 'overtime.requests.review.direct', $id, ['direct_reports'])
-            || $this->authorization->containsEmployee($actor, 'overtime.requests.review.team', $id, ['shared_teams']), 404);
+        abort_unless($this->authorization->containsEmployee($actor, 'overtime.requests.review.direct', $id, ['direct_reports', 'indirect_reports'])
+            || $this->authorization->containsEmployee($actor, 'overtime.requests.review.team', $id, ['shared_teams'])
+            || $this->authorization->containsEmployee($actor, 'overtime.requests.review.all', $id, ['organization']), 404);
     }
 
     private function history(ApprovalRecord $approval, User $actor, string $event, string $to, ?string $reason): void

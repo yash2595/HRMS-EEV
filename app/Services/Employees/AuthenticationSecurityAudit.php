@@ -2,6 +2,8 @@
 
 namespace App\Services\Employees;
 
+use App\Support\RequestMemo;
+
 use App\Models\Employee;
 use App\Models\User;
 use Carbon\CarbonImmutable;
@@ -49,10 +51,10 @@ class AuthenticationSecurityAudit
             'occurred_at_utc' => CarbonImmutable::parse($after['server_now_utc'])->utc(),
         ];
 
-        if (Schema::hasColumn('audit_logs', 'actor_role')) {
+        if (RequestMemo::hasColumn('audit_logs', 'actor_role')) {
             $row['actor_role'] = (string) ($user->getRoleNames()->first() ?? '');
         }
-        if (Schema::hasColumn('audit_logs', 'ip_address')) {
+        if (RequestMemo::hasColumn('audit_logs', 'ip_address')) {
             $row['ip_address'] = $request->ip();
         }
 

@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Support\RequestMemo;
+
 use App\Http\Controllers\Controller;
 use App\Models\User;
 use App\Services\Projects\ProjectAccess;
@@ -36,7 +38,7 @@ class ProjectDashboardController extends Controller
         $dueSoonDate = CarbonImmutable::now($tz)->addDays((int) config('projects.due_soon_days', 3))->toDateString();
 
         $projectStatusFilter = $data['project_status'] ?? 'active';
-        $hasResponsibilities = Schema::hasColumn('project_members', 'responsibilities');
+        $hasResponsibilities = RequestMemo::hasColumn('project_members', 'responsibilities');
         $selectCols = [
             'projects.id as project_id', 'projects.project_code', 'projects.name',
             'projects.client_or_partner', 'projects.project_manager_employee_id',
@@ -72,10 +74,10 @@ class ProjectDashboardController extends Controller
             ->value('reports_to_employee_id');
 
         $empIdsToLoad = array_values(array_unique(array_filter([...$pmIds, $reportingManagerId])));
-        $fullNameExpression = Schema::hasColumn('employees', 'full_name')
+        $fullNameExpression = RequestMemo::hasColumn('employees', 'full_name')
             ? "COALESCE(NULLIF(e.full_name, ''), u.name)"
             : 'u.name';
-        $officialEmailExpression = Schema::hasColumn('employees', 'official_email')
+        $officialEmailExpression = RequestMemo::hasColumn('employees', 'official_email')
             ? "COALESCE(NULLIF(e.official_email, ''), u.email)"
             : 'u.email';
         $people = $empIdsToLoad === [] ? collect() : DB::table('employees as e')
@@ -212,7 +214,7 @@ class ProjectDashboardController extends Controller
             ];
         });
 
-        $deliverables = $projectIds === [] ? [] : (Schema::hasTable('project_deliverables')
+        $deliverables = $projectIds === [] ? [] : (RequestMemo::hasTable('project_deliverables')
             ? DB::table('project_deliverables')
                 ->whereIn('project_id', $projectIds)
                 ->orderBy('due_on')->orderBy('id')
@@ -242,7 +244,7 @@ class ProjectDashboardController extends Controller
                     'status' => $m->status,
                 ])->all());
 
-        $kpis = ($projectIds === [] || ! Schema::hasTable('project_kpis')) ? [] : DB::table('project_kpis')
+        $kpis = ($projectIds === [] || ! RequestMemo::hasTable('project_kpis')) ? [] : DB::table('project_kpis')
             ->whereIn('project_id', $projectIds)
             ->where(fn (Builder $q) => $q->whereNull('owner_employee_id')->orWhere('owner_employee_id', $employeeId))
             ->orderBy('id')
@@ -365,9 +367,9 @@ class ProjectDashboardController extends Controller
             ->select(['changes.entity_id as task_id', 'tasks.project_id', 'changes.occurred_at_utc'])
             ->orderByDesc('changes.id')->limit(100)->get();
 
-        $projectKpis = ($ids === [] || ! Schema::hasTable('project_kpis')) ? collect() : DB::table('project_kpis')
+        $projectKpis = ($ids === [] || ! RequestMemo::hasTable('project_kpis')) ? collect() : DB::table('project_kpis')
             ->whereIn('project_id', $ids)->orderBy('id')->limit(200)->get();
-        $projectDeliverables = ($ids === [] || ! Schema::hasTable('project_deliverables')) ? collect() : DB::table('project_deliverables')
+        $projectDeliverables = ($ids === [] || ! RequestMemo::hasTable('project_deliverables')) ? collect() : DB::table('project_deliverables')
             ->whereIn('project_id', $ids)->orderBy('due_on')->orderBy('id')->limit(200)->get();
 
         return response()->json(['data' => ['projects' => $projects->items(), 'allocations' => $allocationSummary,

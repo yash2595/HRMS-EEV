@@ -2,6 +2,8 @@
 
 namespace App\Services\Employees;
 
+use App\Support\RequestMemo;
+
 use App\Models\Employee;
 use App\Models\EmployeeShiftAssignment;
 use App\Models\Office;
@@ -51,7 +53,7 @@ class LoginLocationDecisionService
                 return $this->audit($user, $employee, $request, $result);
             }
             if (in_array('official_duty', $exemptionSources, true)
-                && Schema::hasTable('official_duty_requests') && Schema::hasTable('official_duty_intervals')
+                && RequestMemo::hasTable('official_duty_requests') && RequestMemo::hasTable('official_duty_intervals')
                 && app(OfficialDutyEligibilityResolver::class)->approvedFieldAccessId($employee, $serverNow) !== null) {
                 $result = $this->exempt($result, 'LOCATION_NOT_REQUIRED_EXEMPT', 'on_duty_exempt', 'exempt', 'Approved official duty applies now.');
                 return $this->audit($user, $employee, $request, $result);
@@ -145,7 +147,7 @@ class LoginLocationDecisionService
     /** @return array{timezone: string, inside: bool, office_id: ?int}|null */
     private function currentShiftWindow(Employee $employee, CarbonImmutable $serverNow): ?array
     {
-        if (! Schema::hasTable('employee_shift_assignments')) {
+        if (! RequestMemo::hasTable('employee_shift_assignments')) {
             $timezone = (string) config('auth.location.timezone', 'Asia/Kolkata');
             $localNow = $serverNow->setTimezone($timezone);
             if ($localNow->isWeekend() || $this->hasApprovedLeave((int) $employee->getKey(), $localNow->toDateString())) {
@@ -161,6 +163,14 @@ class LoginLocationDecisionService
             ->get();
 
         if ($assignments->isEmpty()) {
+            // Common/default shift: no explicit assignment, but the published
+            // is_default schedule applies to everyone (same semantics as
+            // clock-in via WorkScheduleResolver). Inside its window the
+            // geofence applies exactly as for an assigned employee.
+            $common = $this->commonShiftWindow($employee, $serverNow);
+            if ($common !== null) {
+                return $common;
+            }
             $timezone = (string) config('auth.location.timezone', 'Asia/Kolkata');
             if (! in_array($timezone, DateTimeZone::listIdentifiers(DateTimeZone::ALL_WITH_BC), true)) {
                 throw new \RuntimeException('The configured login location timezone is invalid.');
@@ -249,22 +259,84 @@ class LoginLocationDecisionService
             $fallback = ['timezone' => $timezone, 'inside' => false, 'office_id' => $officeId];
         }
 
-        return $foundApplicableAssignment ? $fallback : null;
+        if ($foundApplicableAssignment) {
+            return $fallback;
+        }
+
+        // Assignments exist but none covers today (e.g. a future-dated
+        // assignment): the resolver falls back to the common shift for
+        // uncovered dates, and the login gate must agree with clock-in.
+        return $this->commonShiftWindow($employee, $serverNow);
+    }
+
+    /**
+     * Login window from the published common/default schedule, or null when
+     * no common shift is configured / resolvable for this employee.
+     *
+     * @return array{timezone: string, inside: bool, office_id: ?int}|null
+     */
+    private function commonShiftWindow(Employee $employee, CarbonImmutable $serverNow): ?array
+    {
+        $resolver = app(WorkScheduleResolver::class);
+        $commonSchedule = $resolver->commonSchedule();
+        if ($commonSchedule === null) {
+            return null;
+        }
+        $timezone = in_array($commonSchedule->timezone, DateTimeZone::listIdentifiers(DateTimeZone::ALL_WITH_BC), true)
+            ? $commonSchedule->timezone
+            : (string) config('auth.location.timezone', 'Asia/Kolkata');
+        $localNow = $serverNow->setTimezone($timezone);
+        $today = $localNow->toDateString();
+        $officeId = app(EmployeeOfficeAssignmentResolver::class)->officeIdAt($employee, $serverNow->utc());
+        if ($localNow->isWeekend() || $this->isHoliday($today, $officeId)
+            || $this->hasApprovedLeave((int) $employee->getKey(), $today)) {
+            return ['timezone' => $timezone, 'inside' => false, 'office_id' => $officeId];
+        }
+        foreach ([$today, $localNow->subDay()->toDateString()] as $workDate) {
+            $day = $resolver->resolve($employee, $workDate);
+            if ($day === null || $day['is_weekly_off']) {
+                continue;
+            }
+            $timezone = (string) ($day['schedule']['timezone'] ?? $timezone);
+            foreach (($day['shift_intervals'] ?? []) as $interval) {
+                if (! is_array($interval) || ! is_array($interval['shift'] ?? null)
+                    || ! is_string($interval['start_at_utc'] ?? null) || ! is_string($interval['end_at_utc'] ?? null)) {
+                    continue;
+                }
+                $start = CarbonImmutable::parse($interval['start_at_utc'])->utc()
+                    ->subMinutes((int) ($interval['shift']['arrival_grace_minutes'] ?? 0));
+                $end = CarbonImmutable::parse($interval['end_at_utc'])->utc()
+                    ->addMinutes((int) ($interval['shift']['departure_grace_minutes'] ?? 0));
+                if ($serverNow->utc()->greaterThanOrEqualTo($start) && $serverNow->utc()->lessThanOrEqualTo($end)) {
+                    $office = app(EmployeeOfficeAssignmentResolver::class)->officeAt($employee, $serverNow->utc());
+
+                    return ['timezone' => $timezone, 'inside' => true,
+                        'office_id' => $office instanceof Office ? (int) $office->getKey() : null];
+                }
+            }
+        }
+
+        return ['timezone' => $timezone, 'inside' => false, 'office_id' => $officeId];
     }
 
     private function hasShiftAssignments(Employee $employee): bool
     {
-        if (! Schema::hasTable('employee_shift_assignments')) {
-            return false;
+        if (RequestMemo::hasTable('employee_shift_assignments')
+            && EmployeeShiftAssignment::query()->where('employee_id', $employee->getKey())
+                ->whereIn('status', ['active', 'scheduled'])->exists()) {
+            return true;
         }
 
-        return EmployeeShiftAssignment::query()->where('employee_id', $employee->getKey())
-            ->whereIn('status', ['active', 'scheduled'])->exists();
+        // Common/default shift (Admin-marked published is_default schedule)
+        // counts as having a shift — clock-in already resolves it for
+        // everyone, so inside-hours login must apply the geofence instead
+        // of blocking with NO_SHIFT_ASSIGNED (2026-12-14 role-flow check).
+        return app(WorkScheduleResolver::class)->commonSchedule() !== null;
     }
 
     private function isHoliday(string $date, ?int $officeId): bool
     {
-        if (! Schema::hasTable('holidays')) {
+        if (! RequestMemo::hasTable('holidays')) {
             return false;
         }
 
@@ -276,7 +348,7 @@ class LoginLocationDecisionService
 
     private function hasApprovedLeave(int $employeeId, string $date): bool
     {
-        if (! Schema::hasTable('leave_applications')) {
+        if (! RequestMemo::hasTable('leave_applications')) {
             return false;
         }
 
@@ -286,7 +358,7 @@ class LoginLocationDecisionService
 
     private function hasActiveHrExemption(int $employeeId, CarbonImmutable $at): bool
     {
-        if (! Schema::hasTable('login_geofence_exemptions')) {
+        if (! RequestMemo::hasTable('login_geofence_exemptions')) {
             return false;
         }
 

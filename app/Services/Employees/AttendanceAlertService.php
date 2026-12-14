@@ -2,6 +2,8 @@
 
 namespace App\Services\Employees;
 
+use App\Support\RequestMemo;
+
 use App\Models\AttendanceDay;
 use App\Models\AttendanceSession;
 use App\Models\AttendanceWorkModeInterval;
@@ -337,7 +339,7 @@ class AttendanceAlertService
             ->whereIn('attendance_session_id', $ids)->whereNotNull('ended_at_utc')
             ->get(['mode', 'started_at_utc', 'ended_at_utc']);
         $activityQuery = DesktopActivityInterval::query()->whereIn('attendance_session_id', $ids);
-        if (Schema::hasTable('attendance_policy_decisions')) {
+        if (RequestMemo::hasTable('attendance_policy_decisions')) {
             $activityQuery
                 ->addSelect(['policy_countable' => DB::table('attendance_policy_decisions as decisions')
                     ->select('countable')->whereColumn('decisions.desktop_activity_interval_id', 'desktop_activity_intervals.id')
@@ -436,7 +438,7 @@ class AttendanceAlertService
 
     private function ruleEnabled(string $eventKey): bool
     {
-        if (! Schema::hasTable('notification_rules')) {
+        if (! RequestMemo::hasTable('notification_rules')) {
             return true;
         }
         $rule = DB::table('notification_rules')->where('event_key', $eventKey)->where('status', 'active')

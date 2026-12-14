@@ -2,6 +2,8 @@
 
 namespace App\Services\Employees;
 
+use App\Support\RequestMemo;
+
 use App\Models\Employee;
 use App\Models\EmployeeDocument;
 use App\Models\User;
@@ -52,7 +54,7 @@ class PerformanceRecordService
 
         if ($isSelfView) {
             $query->where('plans.status', '!=', 'draft');
-            if (Schema::hasColumn('employee_action_plans', 'released_to_employee')) {
+            if (RequestMemo::hasColumn('employee_action_plans', 'released_to_employee')) {
                 $query->where('plans.released_to_employee', true);
             }
         }

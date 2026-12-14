@@ -2,6 +2,8 @@
 
 namespace App\Services\Employees;
 
+use App\Support\RequestMemo;
+
 use App\Models\Employee;
 use App\Models\User;
 use App\Services\Attendance\AdminAttendanceVisibilityService;
@@ -111,7 +113,31 @@ class WorkspaceDashboardService
         $breakAllowance = $attendanceSummary['scheduled_break_minutes'];
         $recordedBreak = (int) $attendanceSummary['recorded_break_minutes'];
         $workDateIsToday = $to === CarbonImmutable::now((string) config('app.business_timezone', 'Asia/Kolkata'))->toDateString();
-        $openSessions = (int) $attendanceSummary['open_session_count'];
+        // Open session regardless of its work_date: a session that crossed
+        // midnight belongs to yesterday's attendance day, so today's
+        // summary alone reported no open session and carried no
+        // check_in_at_utc for the daily timer to clip against
+        // (2026-12-14 role-flow check). The payload now always names the
+        // open session with its check-in instant and work_date.
+        $openSessionRow = $this->schemaTableExists('attendance_sessions') && $this->schemaTableExists('attendance_days')
+            ? DB::table('attendance_sessions as sessions')
+                ->join('attendance_days as days', 'days.id', '=', 'sessions.attendance_day_id')
+                ->where('sessions.employee_id', $employeeId)
+                ->where('sessions.status', 'active')
+                ->whereNotNull('sessions.check_in_at_utc')
+                ->whereNull('sessions.check_out_at_utc')
+                ->orderByDesc('sessions.check_in_at_utc')
+                ->first(['sessions.id', 'sessions.attendance_day_id', 'sessions.check_in_at_utc', 'days.work_date'])
+            : null;
+        $openSession = $openSessionRow === null ? null : [
+            'id' => (int) $openSessionRow->id,
+            'attendance_day_id' => (int) $openSessionRow->attendance_day_id,
+            'work_date' => is_string($openSessionRow->work_date)
+                ? substr($openSessionRow->work_date, 0, 10)
+                : CarbonImmutable::parse($openSessionRow->work_date)->toDateString(),
+            'check_in_at_utc' => CarbonImmutable::parse($openSessionRow->check_in_at_utc, 'UTC')->utc()->toIso8601String(),
+        ];
+        $openSessions = max((int) $attendanceSummary['open_session_count'], $openSession === null ? 0 : 1);
         $currentWorkState = ! $workDateIsToday ? 'not_current_work_date'
             : ($openSessions === 0 ? ($day['attendance_day_status'] === null ? 'no_recorded_session' : 'not_in_session')
                 : ($activeBreak ? 'on_break' : 'in_session'));
@@ -140,10 +166,10 @@ class WorkspaceDashboardService
             ->value('reports_to_employee_id');
         $managerRow = null;
         if ($managerEmployeeId !== null) {
-            $managerNameExpression = Schema::hasColumn('employees', 'full_name')
+            $managerNameExpression = RequestMemo::hasColumn('employees', 'full_name')
                 ? "COALESCE(NULLIF(m.full_name, ''), manager_user.name)"
                 : 'manager_user.name';
-            $managerEmailExpression = Schema::hasColumn('employees', 'official_email')
+            $managerEmailExpression = RequestMemo::hasColumn('employees', 'official_email')
                 ? "COALESCE(NULLIF(m.official_email, ''), manager_user.email)"
                 : 'manager_user.email';
             $managerRow = DB::table('employees as m')
@@ -200,6 +226,9 @@ class WorkspaceDashboardService
                 'work_date' => $to,
                 'state' => $currentWorkState,
                 'open_session_count' => $openSessions,
+                'open_session' => $openSession,
+                'check_in_at_utc' => $openSession['check_in_at_utc'] ?? null,
+                'open_session_work_date' => $openSession['work_date'] ?? null,
                 'active_break' => $workDateIsToday ? $activeBreak : null,
                 'first_login_at_utc' => $accessSummary?->first_login_at_utc,
                 'last_logout_at_utc' => $accessSummary?->last_logout_at_utc,
@@ -609,7 +638,7 @@ class WorkspaceDashboardService
             if (in_array($workspace, ['HR', 'Admin'], true)) {
                 $tcrQuery->whereIn('employee_id', (clone $employees)->select('employees.id'));
             } else {
-                $tcrScopes = $workspace === 'Manager' ? ['direct_reports'] : ['shared_teams'];
+                $tcrScopes = $workspace === 'Manager' ? ['direct_reports', 'indirect_reports'] : ['shared_teams'];
                 $tcrQuery->whereIn('employee_id', $this->scope->employees($actor, $tcrPermission, $tcrScopes)->select('employees.id'));
             }
         }
@@ -819,7 +848,7 @@ class WorkspaceDashboardService
         $tables = $request->attributes->get($cacheKey, []);
 
         if (! array_key_exists($table, $tables)) {
-            $tables[$table] = Schema::hasTable($table);
+            $tables[$table] = RequestMemo::hasTable($table);
             $request->attributes->set($cacheKey, $tables);
         }
 

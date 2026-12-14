@@ -2,8 +2,9 @@
 
 namespace App\Services\Employees;
 
+use App\Support\RequestMemo;
+
 use App\Models\User;
-use App\Services\Desktop\DesktopSessionHandoffService;
 use BackedEnum;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\Request;
@@ -331,14 +332,13 @@ class WorkspaceContext
         $request->attributes->set('workspace.role_name', $workspace['name']);
         $request->attributes->set('workspace.invalidated', false);
 
-        $employeeId = app(EmployeeScopedAuthorization::class)->activeEmployeeId($user);
-        if ($employeeId !== null) {
-            $accessSessionId = app(SystemAccessSessionService::class)->activeSessionIdForEmployee($employeeId, $request);
-            if ($accessSessionId !== null) {
-                app(DesktopSessionHandoffService::class)
-                    ->clearBindingsForAccessSession($employeeId, $accessSessionId);
-            }
-        }
+        // Deliberately do NOT clear the desktop binding on a workspace
+        // switch: the binding is tied to the person + browser session, and
+        // the workspace role is only a view preference (dual-role
+        // Employee <-> Team Leader must stay connected). Clearing here
+        // flipped browser_session_active to false on every switch until
+        // the self-heal re-linked — under a slow DB that window was long
+        // enough to block clock-in (2026-12-14).
 
         return $workspace;
     }
@@ -408,7 +408,7 @@ class WorkspaceContext
             return true;
         }
 
-        if (! Schema::hasTable('team_lead_assignments')) {
+        if (! RequestMemo::hasTable('team_lead_assignments')) {
             return true;
         }
 

@@ -2,6 +2,8 @@
 
 namespace App\Services\Employees;
 
+use App\Support\RequestMemo;
+
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -58,8 +60,8 @@ class AuditHashChain
     public static function columnsExist(): bool
     {
         try {
-            return Schema::hasColumn('audit_logs', 'prev_hash')
-                && Schema::hasColumn('audit_logs', 'entry_hash');
+            return RequestMemo::hasColumn('audit_logs', 'prev_hash')
+                && RequestMemo::hasColumn('audit_logs', 'entry_hash');
         } catch (\Throwable) {
             return false;
         }
@@ -114,7 +116,7 @@ class AuditHashChain
      */
     public static function verify(?int $limit = null): array
     {
-        if (! Schema::hasTable('audit_logs')) {
+        if (! RequestMemo::hasTable('audit_logs')) {
             return ['checked' => 0, 'chained' => 0, 'unchained' => 0, 'broken' => [], 'missing_columns' => true];
         }
         if (! self::columnsExist()) {

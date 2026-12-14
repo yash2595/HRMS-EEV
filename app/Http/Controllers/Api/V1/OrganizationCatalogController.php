@@ -17,7 +17,6 @@ use App\Support\VersionedCache;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -90,13 +89,9 @@ class OrganizationCatalogController extends Controller
             });
         }
         if ($resource === 'teams' && ! app(EmployeeScopedAuthorization::class)->hasPermission($actor, 'organization.teams.view')) {
-            $employeeId = app(EmployeeScopedAuthorization::class)->activeEmployeeId($actor);
-            $query->whereIn('id', DB::table('team_members')
-                ->where('employee_id', $employeeId ?? 0)
-                ->whereIn('status', ['active', 'scheduled'])
-                ->where('effective_from', '<=', now('UTC'))
-                ->where(fn ($membership) => $membership->whereNull('effective_to')->orWhere('effective_to', '>', now('UTC')))
-                ->select('team_id'));
+            // Own teams, led teams, and teams containing members of the
+            // actor's reporting subtree (Manager need not be a member).
+            $query->whereIn('id', app(EmployeeScopedAuthorization::class)->subtreeTeamIds($actor));
         }
 
         $page = FastPagination::paginate($query, (int) ($filters['per_page'] ?? 20), $columns, $pageNumber);

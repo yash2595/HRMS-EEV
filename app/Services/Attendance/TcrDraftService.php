@@ -357,10 +357,24 @@ class TcrDraftService
                             ->orWhere('assignments.effective_to_utc', '>', $dayStart))
                         ->orderByDesc('assignments.effective_from_utc')
                         ->first(['assignments.assigned_by_user_id']);
-                    if ($assignment === null) {
-                        throw ValidationException::withMessages(["entries.$index.project_task_id" => 'Choose a task allocated to you or your project team on that date.']);
+                    if ($assignment !== null) {
+                        $allocatorId = (int) $assignment->assigned_by_user_id;
+                    } else {
+                        // A task directly assigned to the employee counts even
+                        // without a project_task_assignments row covering the
+                        // work date (assignment created after the work date,
+                        // legacy/seeded tasks): clock-out work summary must
+                        // not 422 on the employee's own task (2026-12-14).
+                        $ownTask = DB::table('project_tasks')
+                            ->where('id', $taskId)->where('project_id', $projectId)
+                            ->where('assigned_employee_id', $employeeId)
+                            ->first(\App\Support\RequestMemo::hasColumn('project_tasks', 'assigned_by_user_id')
+                                ? ['assigned_by_user_id'] : ['id']);
+                        if ($ownTask === null) {
+                            throw ValidationException::withMessages(["entries.$index.project_task_id" => 'Choose a task allocated to you or your project team on that date.']);
+                        }
+                        $allocatorId = ($ownTask->assigned_by_user_id ?? null) === null ? null : (int) $ownTask->assigned_by_user_id;
                     }
-                    $allocatorId = (int) $assignment->assigned_by_user_id;
                 } elseif ($project->project_manager_employee_id !== null) {
                     $allocatorId = DB::table('employees')->where('id', $project->project_manager_employee_id)->value('user_id');
                 }

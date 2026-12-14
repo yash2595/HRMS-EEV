@@ -97,7 +97,8 @@ class OfficialDutyService
 
     public function decide(User $actor, int $id, string $decision, ?string $reason, bool $fieldAccess): OfficialDutyRequest
     {
-        abort_unless($this->scope->hasPermission($actor, 'official-duty.requests.decide'), 403);
+        abort_unless($this->scope->hasPermission($actor, 'official-duty.requests.decide')
+            || $this->scope->hasPermission($actor, 'official-duty.requests.decide.all'), 403);
         abort_unless(in_array($decision, ['approved', 'rejected'], true), 422);
         if ($decision === 'rejected' && trim((string) $reason) === '') {
             throw ValidationException::withMessages(['reason' => 'A rejection reason is required.']);
@@ -167,7 +168,8 @@ class OfficialDutyService
 
     public function revoke(User $actor, int $id, string $reason): OfficialDutyRequest
     {
-        abort_unless($this->scope->hasPermission($actor, 'official-duty.requests.decide'), 403);
+        abort_unless($this->scope->hasPermission($actor, 'official-duty.requests.decide')
+            || $this->scope->hasPermission($actor, 'official-duty.requests.decide.all'), 403);
         if (trim($reason) === '') {
             throw ValidationException::withMessages(['reason' => 'A revocation reason is required.']);
         }
@@ -204,7 +206,8 @@ class OfficialDutyService
 
     public function correct(User $actor, int $id, array $data, string $reason): OfficialDutyRequest
     {
-        abort_unless($this->scope->hasPermission($actor, 'official-duty.requests.decide'), 403);
+        abort_unless($this->scope->hasPermission($actor, 'official-duty.requests.decide')
+            || $this->scope->hasPermission($actor, 'official-duty.requests.decide.all'), 403);
         if (trim($reason) === '') {
             throw ValidationException::withMessages(['reason' => 'A correction reason is required.']);
         }
@@ -213,6 +216,7 @@ class OfficialDutyService
             $identity = OfficialDutyRequest::query()->whereKey($id)->firstOrFail();
             $employee = Employee::query()->whereKey($identity->employee_id)->lockForUpdate()->firstOrFail();
             abort_unless($this->reviewableEmployees($actor)->whereKey($employee->id)->exists(), 404);
+            abort_if((int) $employee->user_id === (int) $actor->id || (int) $identity->requested_by_user_id === (int) $actor->id, 403);
             $record = OfficialDutyRequest::query()->whereKey($id)->lockForUpdate()->firstOrFail();
             if ($record->status !== 'pending') {
                 throw ValidationException::withMessages(['status' => 'Only pending requests can be corrected. Revoke an approved request and submit a replacement.']);
@@ -278,10 +282,12 @@ class OfficialDutyService
 
     public function review(User $actor, int $perPage): LengthAwarePaginator
     {
-        abort_unless($this->scope->hasPermission($actor, 'official-duty.requests.decide'), 403);
+        abort_unless($this->scope->hasPermission($actor, 'official-duty.requests.decide')
+            || $this->scope->hasPermission($actor, 'official-duty.requests.decide.all'), 403);
 
         return OfficialDutyRequest::query()->whereIn('employee_id', $this->reviewableEmployees($actor)->select('employees.id'))
-            ->where('requested_by_user_id', '!=', $actor->id)->with('intervals')
+            ->where('requested_by_user_id', '!=', $actor->id)
+            ->where('employee_user_id', '!=', $actor->id)->with('intervals')
             ->orderByDesc('duty_date')->orderByDesc('id')->paginate(min(max($perPage, 1), 100));
     }
 
@@ -292,6 +298,12 @@ class OfficialDutyService
 
     public function reviewableEmployees(User $actor): Builder
     {
+        // Admin/HR organisation-wide reviewers see every employee; Team
+        // Leaders / Managers keep direct-report + led-team scope.
+        if ($this->scope->hasPermission($actor, 'official-duty.requests.decide.all')) {
+            return $this->scope->employees($actor, 'official-duty.requests.decide.all', ['organization']);
+        }
+
         return $this->employeesInAuthorizedManagementScope($actor, 'official-duty.requests.decide');
     }
 
@@ -363,9 +375,20 @@ class OfficialDutyService
             }
         }
 
-        foreach ($reviewerIds->unique()->reject(fn (int $id): bool => $id === (int) $actor->id) as $reviewerId) {
+        $reviewerIds = $reviewerIds->unique()->reject(fn (int $id): bool => $id === (int) $actor->id);
+        foreach ($reviewerIds as $reviewerId) {
             $this->notifications->publish($reviewerId, 'official_duty.requested', 'official_duty', 'official_duty', $requestId,
                 'Official duty pending', 'An official duty request needs review.', requiredPermission: 'official-duty.requests.decide');
+        }
+
+        // No Team Leader / Manager reviewer resolved (e.g. a Manager whose
+        // reporting manager is Admin): notify the organisation-wide holder.
+        if ($reviewerIds->isEmpty()) {
+            $orgReviewerId = $this->notifications->assignedReviewer($employeeId, 'official-duty.requests.decide.all');
+            if ($orgReviewerId !== null && $orgReviewerId !== (int) $actor->id) {
+                $this->notifications->publish($orgReviewerId, 'official_duty.requested', 'official_duty', 'official_duty', $requestId,
+                    'Official duty pending', 'An official duty request needs review.', requiredPermission: 'official-duty.requests.decide.all');
+            }
         }
     }
 

@@ -2,6 +2,8 @@
 
 namespace App\Services\Employees;
 
+use App\Support\RequestMemo;
+
 use App\Jobs\PublishWorkflowNotification;
 use App\Models\Employee;
 use App\Models\User;
@@ -50,11 +52,11 @@ class OnboardingOrientationService
         $config = $this->configuration();
         $progress = DB::table('employee_orientation_video_progress')->where('employee_id', $employee->id)
             ->where('content_version', $config['version'])->first();
-        $segRow = Schema::hasTable('orientation_watched_segments')
+        $segRow = RequestMemo::hasTable('orientation_watched_segments')
             ? DB::table('orientation_watched_segments')->where('employee_id', $employee->id)
                 ->where('content_version', $config['version'])->first()
             : null;
-        $completionRow = Schema::hasTable('orientation_completion_records')
+        $completionRow = RequestMemo::hasTable('orientation_completion_records')
             ? DB::table('orientation_completion_records')->where('employee_id', $employee->id)
                 ->where('content_version', $config['version'])->first()
             : null;
@@ -204,7 +206,7 @@ class OnboardingOrientationService
      */
     private function resolveCachedGreetingRow(Employee $employee, string $candidateName): ?object
     {
-        if (! Schema::hasTable('orientation_greeting_audios')) {
+        if (! RequestMemo::hasTable('orientation_greeting_audios')) {
             return null;
         }
         $normalized = $this->normalizeCandidateName($candidateName);
@@ -374,7 +376,7 @@ class OnboardingOrientationService
 
     private function storedVoiceValue(string $suffix): ?string
     {
-        if (! Schema::hasTable('system_settings')) {
+        if (! RequestMemo::hasTable('system_settings')) {
             return null;
         }
         $raw = DB::table('system_settings')->where('setting_key', 'orientation.voice.'.$suffix)->value('setting_value');
@@ -388,7 +390,7 @@ class OnboardingOrientationService
 
     private function storeVoiceValue(string $suffix, ?string $value, User $actor, CarbonImmutable $now): void
     {
-        if (! Schema::hasTable('system_settings')) {
+        if (! RequestMemo::hasTable('system_settings')) {
             throw new ServiceUnavailableHttpException(null, 'Voice configuration storage is unavailable.');
         }
         $key = 'orientation.voice.'.$suffix;
@@ -907,7 +909,7 @@ class OnboardingOrientationService
     public function manageList(User $actor): array
     {
         $this->assertOrientationManager($actor);
-        $configs = Schema::hasTable('onboarding_orientation_configs')
+        $configs = RequestMemo::hasTable('onboarding_orientation_configs')
             ? DB::table('onboarding_orientation_configs')
                 ->orderByRaw("CASE status WHEN 'published' THEN 0 WHEN 'draft' THEN 1 ELSE 2 END")
                 ->orderByDesc('id')
@@ -1248,7 +1250,7 @@ class OnboardingOrientationService
     /** @return array{provider: string, version: string, duration: int, max_rate: float, max_heartbeat: int, key: ?string, sha256: ?string, youtube_id: ?string} */
     private function configuration(): array
     {
-        if (Schema::hasTable('onboarding_orientation_configs')) {
+        if (RequestMemo::hasTable('onboarding_orientation_configs')) {
             $published = DB::table('onboarding_orientation_configs')
                 ->where('status', 'published')
                 ->orderByDesc('id')
@@ -1649,7 +1651,7 @@ class OnboardingOrientationService
         $lang = strtolower($lang) === 'hi' ? 'hi' : 'en';
         $config = $this->configuration();
 
-        if (Schema::hasTable('onboarding_orientation_configs')) {
+        if (RequestMemo::hasTable('onboarding_orientation_configs')) {
             $active = DB::table('onboarding_orientation_configs')
                 ->where('version', $config['version'])
                 ->first();

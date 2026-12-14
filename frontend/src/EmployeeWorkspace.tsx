@@ -135,8 +135,10 @@ export function EmployeeWorkspaceDashboard({
     staleTime: 60_000,
     refetchInterval: (query) => {
       const response = query.state.data as { data?: unknown } | undefined;
-      const today = attendanceDaysFromResponse(response?.data).find((day) => day.work_date === todayStr);
-      const hasOpenSession = today?.sessions.some((session) => session.check_in_at_utc !== null && session.check_out_at_utc === null) ?? false;
+      // Any day, not just today: an open session that crossed midnight
+      // belongs to yesterday's attendance day.
+      const hasOpenSession = attendanceDaysFromResponse(response?.data)
+        .some((day) => day.sessions.some((session) => session.check_in_at_utc !== null && session.check_out_at_utc === null));
       return hasOpenSession ? 30_000 : 120_000;
     },
     refetchIntervalInBackground: false,
@@ -236,8 +238,28 @@ export function EmployeeWorkspaceDashboard({
     [days],
   );
   const latestSession = activeSession ?? todayRecord?.sessions[todayRecord.sessions.length - 1] ?? null;
-  // Org-wide office hours: after hours, an open session is overtime work.
-  const isOvertimeSession = Boolean(activeSession) && officeHours?.configured === true && officeHours?.is_after_hours === true;
+  // Outside office hours an open session is overtime work — on BOTH sides
+  // of the shift. The session counts as overtime when it STARTED outside
+  // office hours (e.g. 01:00 pre-shift, or 21:00 crossing midnight) even
+  // if clock-out happens after the shift begins, or when it is still open
+  // after hours. No office.hours setting is required: the server falls
+  // back to the employee/common schedule for is_after_hours, and the
+  // check-in comparison uses the effective start/end window it returns.
+  const isOvertimeSession = (() => {
+    if (!activeSession) return false;
+    if (officeHours?.is_after_hours === true) return true;
+    const checkInMs = utcMilliseconds(activeSession.check_in_at_utc);
+    if (!Number.isFinite(checkInMs)) return false;
+    const start = officeHours?.start ?? '09:00';
+    const end = officeHours?.end ?? '18:00';
+    const local = new Date(checkInMs + 5.5 * 60 * 60 * 1000); // IST (Asia/Kolkata, no DST)
+    // No weekend shortcut: the common shift may cover all 7 days, and the
+    // server flag already reports weekly-off/holiday as after-hours.
+    const minutes = local.getUTCHours() * 60 + local.getUTCMinutes();
+    const [startH, startM] = start.split(':').map(Number);
+    const [endH, endM] = end.split(':').map(Number);
+    return minutes < startH * 60 + startM || minutes >= endH * 60 + endM;
+  })();
   const activeBreak = useMemo(
     () => activeSession?.breaks.find((b) => b.ended_at_utc === null) ?? null,
     [activeSession],
@@ -255,7 +277,8 @@ export function EmployeeWorkspaceDashboard({
   const presenceQuery = useQuery({
     queryKey: ['employee-dashboard-desktop-presence', userId, workspaceId],
     queryFn: () => api<{ data?: { device_name?: string; connection_state?: string; work_state?: string; today_active_seconds?: number; today_idle_seconds?: number; today_productivity_percent?: number | null; last_heartbeat_at_utc?: string | null }[] }>('/api/v1/desktop/presence?per_page=5'),
-    enabled: false,
+    refetchInterval: 15_000,
+    refetchIntervalInBackground: false,
     retry: false,
   });
 
@@ -693,12 +716,15 @@ export function EmployeeWorkspaceDashboard({
 
   const submitClockOut = (entries: LogoutWorkSummaryEntry[], overtimeNote: string) => {
     if (!activeSession) return;
-    if (isOvertimeSession && todayRecord) {
+    // The session's own attendance day (yesterday when it crossed
+    // midnight), not necessarily today's record.
+    const sessionDay = days.find((d) => d.sessions.some((s) => s.id === activeSession.id)) ?? todayRecord;
+    if (isOvertimeSession && sessionDay) {
       const composed = entries
         .map((entry) => `${entry.project_task_id ? `Task #${entry.project_task_id}` : 'General work'} — ${entry.minutes} min: ${entry.work_done}`)
         .join('\n');
       setPendingOvertimeReport({
-        dayId: todayRecord.id,
+        dayId: sessionDay.id,
         sessionId: activeSession.id,
         workSummary: overtimeNote || composed,
       });
@@ -883,11 +909,17 @@ export function EmployeeWorkspaceDashboard({
   const weeklyBars = useMemo(() => {
     const dayMap = new Map<string, number>();
     days.forEach((d) => {
+      // Clip every session to its IST business day: a session crossing
+      // midnight must not keep growing yesterday's bar today, and the
+      // daily timer resets each day (same clipping as the workday timer).
+      const dayStart = Date.parse(`${d.work_date}T00:00:00+05:30`);
+      const dayEnd = dayStart + 24 * 60 * 60 * 1000;
       const totalMins = d.sessions.reduce((acc, s) => {
         if (!s.check_in_at_utc) return acc;
-        const start = Date.parse(s.check_in_at_utc);
-        const end = s.check_out_at_utc ? Date.parse(s.check_out_at_utc) : Date.now();
-        if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return acc;
+        const start = Math.max(Date.parse(s.check_in_at_utc), dayStart);
+        const rawEnd = s.check_out_at_utc ? Date.parse(s.check_out_at_utc) : Date.now();
+        const end = Math.min(rawEnd, dayEnd);
+        if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return acc;
         return acc + (end - start) / 60_000;
       }, 0);
       dayMap.set(d.work_date, Math.round(totalMins));
@@ -1634,7 +1666,7 @@ export function EmployeeWorkspaceDashboard({
             <span className="dot"><i /></span>
             <span>
               <b>KPI Performance</b>
-              <small>Awaiting evaluation for the active cycle</small>
+              <small>KPI rules pending Director approval — not live scoring yet</small>
             </span>
           </div>
           {performanceRecordsList.length > 0 && performanceRecordsList.slice(0, 2).map((rec, idx) => (

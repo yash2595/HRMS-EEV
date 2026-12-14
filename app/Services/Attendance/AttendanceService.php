@@ -2,6 +2,8 @@
 
 namespace App\Services\Attendance;
 
+use App\Support\RequestMemo;
+
 use App\Models\AttendanceBreakSession;
 use App\Models\AttendanceDay;
 use App\Models\AttendanceSession;
@@ -278,7 +280,7 @@ class AttendanceService
                 'office_id' => $location['office_id'] ?? $officeId,
                 'desktop_device_id' => $desktopStatus['device_id'] ?? null,
             ];
-            if (Schema::hasColumn('attendance_sessions', 'desktop_pairing_enforced')) {
+            if (RequestMemo::hasColumn('attendance_sessions', 'desktop_pairing_enforced')) {
                 $sessionAttributes['desktop_pairing_enforced'] = $desktopStatus['exemption_id'] === null;
             }
             $session = AttendanceSession::query()->create($sessionAttributes);

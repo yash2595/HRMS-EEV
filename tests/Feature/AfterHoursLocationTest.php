@@ -385,4 +385,171 @@ class AfterHoursLocationTest extends TestCase
             $this->assertArrayHasKey('location', $exception->errors());
         }
     }
+
+    /** Published common/default schedule 09:00-18:00 Mon-Fri, no explicit assignment. */
+    private function installCommonShift(): void
+    {
+        Schema::create('shifts', function (Blueprint $table): void {
+            $table->id(); $table->string('code'); $table->unsignedInteger('version')->default(1);
+            $table->string('name'); $table->string('start_time'); $table->string('end_time');
+            $table->unsignedInteger('break_duration_minutes')->default(45);
+            $table->unsignedInteger('arrival_grace_minutes')->default(0);
+            $table->unsignedInteger('departure_grace_minutes')->default(0);
+            $table->string('status')->default('published');
+            $table->timestamp('published_at')->nullable(); $table->timestamp('archived_at')->nullable();
+            $table->timestamps();
+        });
+        Schema::create('weekly_work_schedules', function (Blueprint $table): void {
+            $table->id(); $table->unsignedBigInteger('department_id')->nullable();
+            $table->unsignedBigInteger('team_id')->nullable(); $table->string('code');
+            $table->unsignedInteger('version')->default(1); $table->string('name');
+            $table->string('timezone')->default('Asia/Kolkata'); $table->string('status')->default('published');
+            $table->boolean('is_default')->default(false);
+            $table->timestamp('published_at')->nullable(); $table->timestamp('archived_at')->nullable();
+            $table->timestamps();
+        });
+        Schema::create('weekly_work_schedule_days', function (Blueprint $table): void {
+            $table->id(); $table->unsignedBigInteger('weekly_work_schedule_id');
+            $table->unsignedTinyInteger('day_of_week'); $table->boolean('is_weekly_off')->default(false);
+            $table->unsignedBigInteger('shift_id')->nullable(); $table->timestamps();
+        });
+        Schema::create('weekly_work_schedule_day_shifts', function (Blueprint $table): void {
+            $table->id(); $table->unsignedBigInteger('weekly_work_schedule_day_id');
+            $table->unsignedBigInteger('shift_id'); $table->timestamps();
+        });
+        Schema::create('employee_shift_assignments', function (Blueprint $table): void {
+            $table->id(); $table->unsignedBigInteger('employee_id');
+            $table->unsignedBigInteger('weekly_work_schedule_id');
+            $table->unsignedBigInteger('assigned_by_user_id')->nullable();
+            $table->date('effective_from'); $table->date('effective_to')->nullable();
+            $table->string('status')->default('active'); $table->timestamps();
+        });
+        Schema::create('employee_office_assignments', function (Blueprint $table): void {
+            $table->id(); $table->unsignedBigInteger('employee_id'); $table->unsignedBigInteger('office_id');
+            $table->string('status')->default('active');
+            $table->dateTime('effective_from_utc', 6); $table->dateTime('effective_to_utc', 6)->nullable();
+            $table->timestamps();
+        });
+        Schema::create('attendance_days', function (Blueprint $table): void {
+            $table->id(); $table->unsignedBigInteger('employee_id'); $table->date('work_date');
+            $table->string('leave_status')->nullable(); $table->timestamps();
+        });
+        Schema::create('desktop_activity_intervals', function (Blueprint $table): void {
+            $table->id(); $table->unsignedBigInteger('employee_id');
+            $table->dateTime('started_at_utc', 6); $table->dateTime('ended_at_utc', 6); $table->timestamps();
+        });
+        Schema::create('attendance_policy_decisions', function (Blueprint $table): void {
+            $table->id(); $table->unsignedBigInteger('desktop_activity_interval_id');
+            $table->dateTime('evaluated_at_utc', 6); $table->string('window_type')->nullable();
+            $table->boolean('countable')->default(false); $table->timestamps();
+        });
+        Schema::create('attendance_location_records', function (Blueprint $table): void {
+            $table->id(); $table->unsignedBigInteger('employee_id');
+            $table->decimal('latitude', 10, 7)->nullable(); $table->decimal('longitude', 10, 7)->nullable();
+            $table->dateTime('captured_at_utc', 6)->nullable(); $table->timestamps();
+        });
+        if (! Schema::hasColumn('offices', 'deleted_at')) {
+            Schema::table('offices', fn (Blueprint $table) => $table->timestamp('deleted_at')->nullable());
+        }
+        $now = now('UTC');
+        DB::table('shifts')->insert([
+            'id' => 1, 'code' => 'GEN-09-18', 'version' => 1, 'name' => 'General',
+            'start_time' => '09:00:00', 'end_time' => '18:00:00', 'break_duration_minutes' => 45,
+            'status' => 'published', 'published_at' => $now, 'created_at' => $now, 'updated_at' => $now,
+        ]);
+        DB::table('weekly_work_schedules')->insert([
+            'id' => 1, 'department_id' => null, 'team_id' => null, 'code' => 'STD-WEEK', 'version' => 1,
+            'name' => 'Standard week', 'timezone' => 'Asia/Kolkata', 'status' => 'published',
+            'is_default' => true, 'published_at' => $now, 'created_at' => $now, 'updated_at' => $now,
+        ]);
+        for ($day = 0; $day <= 6; $day++) {
+            $weeklyOff = in_array($day, [0, 6], true);
+            DB::table('weekly_work_schedule_days')->insert([
+                'weekly_work_schedule_id' => 1, 'day_of_week' => $day,
+                'is_weekly_off' => $weeklyOff, 'shift_id' => $weeklyOff ? null : 1,
+                'created_at' => $now, 'updated_at' => $now,
+            ]);
+        }
+    }
+
+    public function test_common_shift_employee_inside_hours_login_requires_geofence_not_no_shift(): void
+    {
+        // Role-flow check 2026-12-14: employee on the common/default shift
+        // (no explicit assignment) was blocked 422 NO_SHIFT_ASSIGNED at
+        // inside-hours login. The common shift counts as a shift: the
+        // geofence applies normally — no free pass, no block.
+        $this->installCommonShift();
+        $insideHours = CarbonImmutable::parse('2026-12-14T08:00:00Z'); // Mon 13:30 IST
+        $request = HttpRequest::create('/login', 'POST', [], [], [], ['REMOTE_ADDR' => '127.0.0.1']);
+
+        $noLocation = app(LoginLocationDecisionService::class)->decide($this->user, $request, $insideHours, null);
+        $this->assertFalse($noLocation['allowed']);
+        $this->assertTrue($noLocation['location_required']);
+        $this->assertSame('LOCATION_REQUIRED', $noLocation['reason_code']);
+
+        $outside = app(LoginLocationDecisionService::class)->decide($this->user, $request, $insideHours, [
+            'latitude' => 19.076, 'longitude' => 72.8777, 'accuracy_meters' => 20.0,
+            'captured_at' => $insideHours->toIso8601String(),
+        ]);
+        $this->assertFalse($outside['allowed']);
+        $this->assertSame('LOCATION_OUTSIDE_BOUNDARY', $outside['reason_code']);
+    }
+
+    public function test_no_office_hours_pre_shift_clock_in_and_login_need_no_location(): void
+    {
+        // Fresh install: no office.hours row. Mon 01:24 IST is pre-shift
+        // (common shift 09:00-18:00) — outside the shift, so NO location
+        // for login or clock-in. Inside 09-18 the geofence still applies.
+        $this->installCommonShift();
+        DB::table('system_settings')->where('setting_key', 'office.hours')->delete();
+        $preShift = CarbonImmutable::parse('2026-12-13T19:54:00Z'); // Mon 2026-12-14 01:24 IST
+        $request = HttpRequest::create('/login', 'POST', [], [], [], ['REMOTE_ADDR' => '127.0.0.1']);
+
+        $login = app(LoginLocationDecisionService::class)->decide($this->user, $request, $preShift, null);
+        $this->assertTrue($login['allowed']);
+        $this->assertSame('LOCATION_NOT_REQUIRED_OFF_HOURS', $login['reason_code']);
+
+        $clockIn = app(AttendanceLocationVerifier::class)->validate(
+            $this->employee, 'office', 1, null, 'Asia/Kolkata', $preShift,
+            enforceSessionStartPolicy: false,
+        );
+        $this->assertSame('not_provided', $clockIn['verification_status']);
+        $this->assertSame($this->employee->office_id, $clockIn['office_id']);
+
+        $insideHours = CarbonImmutable::parse('2026-12-14T08:00:00Z'); // Mon 13:30 IST
+        $loginInside = app(LoginLocationDecisionService::class)->decide($this->user, $request, $insideHours, null);
+        $this->assertFalse($loginInside['allowed']);
+        $this->assertSame('LOCATION_REQUIRED', $loginInside['reason_code']);
+
+        try {
+            app(AttendanceLocationVerifier::class)->validate(
+                $this->employee, 'office', 1, null, 'Asia/Kolkata', $insideHours,
+                enforceSessionStartPolicy: false,
+            );
+            $this->fail('Inside the common shift an office clock-in without location must be rejected.');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('location', $exception->errors());
+        }
+    }
+
+    public function test_common_shift_employee_can_request_wfh(): void
+    {
+        // Role-flow check 2026-12-14: WFH validation iterated explicit
+        // assignments only, so a common-shift employee always 422'd.
+        $this->installCommonShift();
+        $monday = CarbonImmutable::now('Asia/Kolkata')->next(CarbonImmutable::MONDAY);
+        $period = \App\Services\Employees\WfhRequestPeriod::fromInput(
+            'full_day',
+            $monday->format('Y-m-d').'T09:00:00+05:30',
+            $monday->format('Y-m-d').'T18:00:00+05:30',
+            CarbonImmutable::now('UTC'),
+        );
+        $method = new \ReflectionMethod(\App\Services\Employees\EmployeeWfhRequestService::class, 'validateScheduleWindow');
+        $method->setAccessible(true);
+        $timezone = $method->invoke(
+            app(\App\Services\Employees\EmployeeWfhRequestService::class),
+            $this->employee, $period, $period->startsAtUtc, $period->endsAtUtc,
+        );
+        $this->assertSame('Asia/Kolkata', $timezone);
+    }
 }

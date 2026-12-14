@@ -117,13 +117,20 @@ class DeliverNotificationEmail implements ShouldQueue
 
             return $owner !== null && (int) $owner === (int) $row->notifiable_id;
         }
-        if (! in_array($eventKey, ['approval.reminder', 'wfh.requested', 'overtime.submitted', 'correction.requested'], true)) {
+        // official_duty.requested is intentionally not relevance-checked: it
+        // is published to several reviewers (reporting manager + team
+        // leaders), not a single resolved reviewer.
+        if (! in_array($eventKey, ['approval.reminder', 'wfh.requested', 'overtime.submitted', 'correction.requested', 'idle_exception.requested'], true)) {
             return true;
         }
         $domain = match ($row->reference_type) {
-            'employee_wfh' => ['table' => 'employee_wfh_requests', 'status' => 'pending', 'permission' => 'wfh.requests.decide'],
-            'overtime_request' => ['table' => 'overtime_requests', 'status' => 'submitted', 'permission' => 'overtime.requests.review.direct'],
-            'attendance_correction_request' => ['table' => 'attendance_correction_requests', 'status' => 'pending', 'permission' => 'attendance.corrections.review.team'],
+            'employee_wfh' => ['table' => 'employee_wfh_requests', 'status' => 'pending'],
+            'overtime_request' => ['table' => 'overtime_requests', 'status' => 'submitted'],
+            'attendance_correction_request' => ['table' => 'attendance_correction_requests', 'status' => 'pending'],
+            'idle_exception' => ['table' => 'idle_exceptions', 'status' => 'pending'],
+            'official_duty' => ['table' => 'official_duty_requests', 'status' => 'pending'],
+            'daily_tcr_report' => ['table' => 'daily_tcr_reports', 'status' => 'submitted'],
+            'leave_application', 'leave_cancellation' => ['table' => 'leave_applications', 'status' => $row->reference_type === 'leave_cancellation' ? 'approved' : 'pending'],
             default => null,
         };
         if ($domain === null) {
@@ -131,8 +138,26 @@ class DeliverNotificationEmail implements ShouldQueue
         }
         $request = DB::table($domain['table'])->where('id', $row->reference_id)
             ->where('status', $domain['status'])->first(['employee_id']);
+        if ($request === null) {
+            return false;
+        }
+        $employeeId = (int) $request->employee_id;
+        // Same reviewer resolution as the submission notifications: overtime
+        // and TCR resolve team-leader first, then direct, then org-wide.
+        $reviewerId = match ($row->reference_type) {
+            'overtime_request' => $publisher->assignedTeamOrDirectReviewer($employeeId,
+                'overtime.requests.review.team', 'overtime.requests.review.direct', 'overtime.requests.review.all')['user_id'] ?? null,
+            'daily_tcr_report' => $publisher->assignedTeamOrDirectReviewer($employeeId,
+                'tcr.review.team', 'tcr.review.direct', 'tcr.review.all')['user_id'] ?? null,
+            'attendance_correction_request', 'idle_exception' => $publisher->assignedCorrectionReviewer($employeeId)['user_id'] ?? null,
+            'employee_wfh' => $publisher->assignedReviewer($employeeId, 'wfh.requests.decide')
+                ?? $publisher->assignedReviewer($employeeId, 'wfh.requests.decide.all'),
+            'official_duty' => $publisher->assignedReviewer($employeeId, 'official-duty.requests.decide')
+                ?? $publisher->assignedTeamReviewer($employeeId, 'official-duty.requests.decide')
+                ?? $publisher->assignedReviewer($employeeId, 'official-duty.requests.decide.all'),
+            default => $publisher->assignedReviewer($employeeId, 'leave.applications.review.direct'),
+        };
 
-        return $request !== null
-            && $publisher->assignedReviewer((int) $request->employee_id, $domain['permission']) === (int) $row->notifiable_id;
+        return $reviewerId === (int) $row->notifiable_id;
     }
 }

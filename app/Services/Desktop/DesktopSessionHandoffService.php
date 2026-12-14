@@ -2,6 +2,8 @@
 
 namespace App\Services\Desktop;
 
+use App\Support\RequestMemo;
+
 use App\Models\DesktopDevice;
 use App\Models\Employee;
 use App\Models\User;
@@ -61,8 +63,19 @@ class DesktopSessionHandoffService
         // Admin Policy Settings own this value now (policy.desktop.
         // heartbeat_freshness_seconds); PolicySettings keeps the legacy
         // system_settings key as a fallback so a previously stored value
-        // keeps working, then the config default.
-        return app(PolicySettings::class)->desktopHeartbeatFreshnessSeconds();
+        // keeps working, then the config default. The effective window is
+        // floored at 180s regardless of a stored legacy/admin value: the
+        // companion heartbeats ~every 15-30s but one heartbeat request can
+        // take 40-90s on a slow DB, and the old 90s window flipped a
+        // connected desktop to stale/not-connected at clock-in
+        // (2026-12-14). A larger admin value is still honoured.
+        return max(180, app(PolicySettings::class)->desktopHeartbeatFreshnessSeconds());
+    }
+
+    /** Pending handoff lifetime: at least 600s, whatever config says. */
+    private function handoffTtlSeconds(): int
+    {
+        return max(600, (int) config('desktop.session_handoff_ttl_seconds', 600));
     }
 
     /** @return array{connected: bool, state: string, code: ?string, message: string, last_heartbeat_at_utc: ?string, max_age_seconds: int, device_id?: ?int} */
@@ -179,7 +192,7 @@ class DesktopSessionHandoffService
         if (is_numeric($claimedDeviceId)) {
             $claimedDevice = DesktopDevice::query()->whereKey((int) $claimedDeviceId)->first(['id', 'employee_id']);
             if ($claimedDevice !== null && (int) $claimedDevice->employee_id !== (int) $employee->getKey()) {
-                if (Schema::hasTable('audit_logs')) {
+                if (RequestMemo::hasTable('audit_logs')) {
                     $this->audit->record($actor, 'attendance.desktop_required.blocked', 'attendance_session', null, null, [
                         'context' => $context,
                         'error_code' => 'DESKTOP_USER_MISMATCH',
@@ -198,7 +211,7 @@ class DesktopSessionHandoffService
         $exemption = $this->activeDesktopClockInExemption((int) $employee->getKey(), $now);
 
         if ($exemption !== null) {
-            if (Schema::hasTable('desktop_clock_in_exemption_audit')) {
+            if (RequestMemo::hasTable('desktop_clock_in_exemption_audit')) {
                 DB::table('desktop_clock_in_exemption_audit')->insert([
                     'exemption_id' => $exemption->id,
                     'actor_user_id' => $actor->getKey(),
@@ -225,7 +238,7 @@ class DesktopSessionHandoffService
 
     public function activeDesktopClockInExemption(int $employeeId, ?CarbonImmutable $at = null): ?object
     {
-        if (! Schema::hasTable('desktop_clock_in_exemptions')) {
+        if (! RequestMemo::hasTable('desktop_clock_in_exemptions')) {
             return null;
         }
         $instant = ($at ?? CarbonImmutable::now('UTC'))->utc();
@@ -241,7 +254,7 @@ class DesktopSessionHandoffService
     /** @return array{device_id: ?int, heartbeat_at_utc: ?string} */
     public function freshPairedDeviceForEmployee(int $employeeId, ?CarbonImmutable $at = null): ?array
     {
-        if (! Schema::hasTable('desktop_devices')) {
+        if (! RequestMemo::hasTable('desktop_devices')) {
             return null;
         }
         $instant = ($at ?? CarbonImmutable::now('UTC'))->utc();
@@ -290,7 +303,7 @@ class DesktopSessionHandoffService
         }
 
         if ($code !== null) {
-            if (Schema::hasTable('audit_logs')) {
+            if (RequestMemo::hasTable('audit_logs')) {
                 $this->audit->record($actor, 'attendance.desktop_required.blocked', 'attendance_session', null, null, [
                     'context' => $context,
                     'error_code' => $code,
@@ -322,7 +335,7 @@ class DesktopSessionHandoffService
     {
         $status = $this->desktopReadinessStatus($actor, $request);
         if (! $status['connected']) {
-            if (Schema::hasTable('audit_logs')) {
+            if (RequestMemo::hasTable('audit_logs')) {
                 $this->audit->record($actor, $auditAction, 'attendance_session', null, null, [
                     'context' => $context,
                     'error_code' => $status['code'],
@@ -421,6 +434,28 @@ class DesktopSessionHandoffService
 
         $cache = Cache::store('database');
         $previousBinding = $cache->get($this->activeSessionKey((int) $device->getKey()));
+        if (is_array($previousBinding) && ($previousBinding['confirmed'] ?? false) === true
+            && (int) ($previousBinding['employee_id'] ?? 0) === (int) $employee->getKey()) {
+            // A confirmed binding exists but this heartbeat could not
+            // validate it (transient liveness/eligibility/DB failure under
+            // load). Overwriting it with an unconfirmed self-heal binding
+            // turned that transient flip into a real disconnect until the
+            // companion consumed the new handoff — and if that consume
+            // also raced the slow DB, browser_session_active stayed false
+            // with a valid portal session (2026-12-14). Preserve the
+            // confirmed binding while its portal session is still active;
+            // the next heartbeat revalidates it. Only a binding whose
+            // session is actually closed may be replaced by self-heal.
+            $boundSessionStillActive = DB::table('system_access_sessions')
+                ->where('id', (int) ($previousBinding['system_access_session_id'] ?? 0))
+                ->where('employee_id', $employee->getKey())
+                ->where('status', 'active')
+                ->whereNull('logged_out_at_utc')
+                ->exists();
+            if ($boundSessionStillActive) {
+                return null;
+            }
+        }
         $workspaceRoleId = is_array($previousBinding) ? (int) ($previousBinding['workspace_role_id'] ?? 0) : 0;
         if ($workspaceRoleId < 1
             || ! $actor->roles()->whereKey($workspaceRoleId)->where('roles.guard_name', 'web')->exists()) {
@@ -434,7 +469,7 @@ class DesktopSessionHandoffService
         $mfaSecretDigest = $mfaConfirmedAt !== null
             ? hash('sha256', (string) $actor->two_factor_secret)
             : null;
-        $ttl = max(30, (int) config('desktop.session_handoff_ttl_seconds', 90));
+        $ttl = $this->handoffTtlSeconds();
         $expiresAt = $now->addSeconds($ttl);
         $handoffCode = bin2hex(random_bytes(32));
         $handoffHash = hash('sha256', $handoffCode);
@@ -580,7 +615,7 @@ class DesktopSessionHandoffService
             return ['status' => 'connected', 'device_id' => (int) $device->getKey(), 'devices' => []];
         }
 
-        $ttl = max(30, (int) config('desktop.session_handoff_ttl_seconds', 90));
+        $ttl = $this->handoffTtlSeconds();
         $now = CarbonImmutable::now('UTC');
         $expiresAt = $now->addSeconds($ttl);
         $handoffCode = bin2hex(random_bytes(32));
@@ -958,7 +993,7 @@ class DesktopSessionHandoffService
 
     public function clearBindingsForAccessSession(int $employeeId, int $accessSessionId): void
     {
-        if (! Schema::hasTable('desktop_devices')) {
+        if (! RequestMemo::hasTable('desktop_devices')) {
             return;
         }
 
@@ -988,6 +1023,25 @@ class DesktopSessionHandoffService
                     if ($onlyAccessSessionIds !== null
                         && (! is_array($binding)
                             || ! in_array((int) ($binding['system_access_session_id'] ?? 0), $onlyAccessSessionIds, true))) {
+                        return;
+                    }
+                    if ($onlyAccessSessionIds === null
+                        && is_array($binding) && ($binding['confirmed'] ?? false) === true) {
+                        // Issuing a handoff for one device must not destroy a
+                        // confirmed binding on another device (or a confirmed
+                        // binding that merely read stale a moment ago). The
+                        // target device's binding is replaced explicitly by
+                        // issue() under the device lock; session-scoped
+                        // revocation (logout/replaced login) passes
+                        // $onlyAccessSessionIds and still clears.
+                        $currentKey = $this->currentHandoffKey($deviceId);
+                        $currentHash = $cache->get($currentKey);
+                        if (is_string($currentHash) && preg_match('/\A[a-f0-9]{64}\z/D', $currentHash) === 1) {
+                            $cache->forget($this->handoffKey($currentHash));
+                        }
+                        $cache->forget($currentKey);
+                        $cache->forget($this->pendingHandoffKey($deviceId));
+
                         return;
                     }
 

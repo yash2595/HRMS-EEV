@@ -2,6 +2,8 @@
 
 namespace App\Services\Attendance;
 
+use App\Support\RequestMemo;
+
 use App\Models\AttendanceBreakSession;
 use App\Models\AttendanceDay;
 use App\Models\AttendanceSession;
@@ -139,12 +141,12 @@ class WorkModeService
     // employee clocks out.
     public function closeAllStaleSystemWorkOnHeartbeatLoss(): int
     {
-        if (! Schema::hasColumn('attendance_sessions', 'desktop_device_id')) {
+        if (! RequestMemo::hasColumn('attendance_sessions', 'desktop_device_id')) {
             return 0;
         }
 
         $cutoff = $this->pairingEnforcementCutoff();
-        if ($cutoff === null && ! Schema::hasColumn('attendance_sessions', 'desktop_pairing_enforced')) {
+        if ($cutoff === null && ! RequestMemo::hasColumn('attendance_sessions', 'desktop_pairing_enforced')) {
             return 0;
         }
 
@@ -153,7 +155,7 @@ class WorkModeService
             ->where('status', 'active')
             ->whereNull('check_out_at_utc')
             ->whereNotNull('desktop_device_id');
-        if (Schema::hasColumn('attendance_sessions', 'desktop_pairing_enforced')) {
+        if (RequestMemo::hasColumn('attendance_sessions', 'desktop_pairing_enforced')) {
             $sessionsQuery->where('desktop_pairing_enforced', true);
         } else {
             $sessionsQuery->where('check_in_at_utc', '>=', $cutoff->format('Y-m-d H:i:s.u'));
@@ -184,11 +186,11 @@ class WorkModeService
     // existing callers (the scheduler, the work-mode read) keep working.
     public function closeStaleSystemWorkOnHeartbeatLoss(int $sessionId, int $employeeId, ?User $actor = null): bool
     {
-        if (! Schema::hasColumn('attendance_sessions', 'desktop_device_id')) {
+        if (! RequestMemo::hasColumn('attendance_sessions', 'desktop_device_id')) {
             return false;
         }
         $cutoff = $this->pairingEnforcementCutoff();
-        if ($cutoff === null && ! Schema::hasColumn('attendance_sessions', 'desktop_pairing_enforced')) {
+        if ($cutoff === null && ! RequestMemo::hasColumn('attendance_sessions', 'desktop_pairing_enforced')) {
             return false;
         }
         $now = CarbonImmutable::now('UTC');
@@ -196,18 +198,18 @@ class WorkModeService
         $grace = max(0, app(PolicySettings::class)->desktopMidSessionHeartbeatGraceSeconds());
         $countGrace = app(PolicySettings::class)->desktopCountGraceAsTracked();
         $identityColumns = ['id', 'employee_id', 'desktop_device_id', 'check_in_at_utc', 'check_in_source'];
-        if (Schema::hasColumn('attendance_sessions', 'desktop_pairing_enforced')) {
+        if (RequestMemo::hasColumn('attendance_sessions', 'desktop_pairing_enforced')) {
             $identityColumns[] = 'desktop_pairing_enforced';
         }
         $identity = AttendanceSession::query()->whereKey($sessionId)->where('employee_id', $employeeId)
             ->where('status', 'active')->whereNull('check_out_at_utc')
             ->whereNotNull('desktop_device_id')
             ->first($identityColumns);
-        if ($identity !== null && Schema::hasColumn('attendance_sessions', 'desktop_pairing_enforced')
+        if ($identity !== null && RequestMemo::hasColumn('attendance_sessions', 'desktop_pairing_enforced')
             && ! (bool) $identity->desktop_pairing_enforced) {
             return false;
         }
-        if ($identity !== null && ! Schema::hasColumn('attendance_sessions', 'desktop_pairing_enforced')
+        if ($identity !== null && ! RequestMemo::hasColumn('attendance_sessions', 'desktop_pairing_enforced')
             && ($cutoff === null || CarbonImmutable::parse($identity->check_in_at_utc, 'UTC')->lessThan($cutoff))) {
             return false;
         }
@@ -215,7 +217,7 @@ class WorkModeService
         if (is_array($allowlist) && $allowlist !== [] && ! in_array($employeeId, array_map('intval', $allowlist), true)) {
             return false;
         }
-        if ($identity === null || ! Schema::hasTable('desktop_devices')) {
+        if ($identity === null || ! RequestMemo::hasTable('desktop_devices')) {
             return false;
         }
 
@@ -246,7 +248,7 @@ class WorkModeService
             $session = AttendanceSession::query()->whereKey($identity->getKey())->lockForUpdate()->first();
             if ($session === null || $session->check_out_at_utc !== null || $session->status !== 'active'
                 || $session->desktop_device_id === null
-                || (Schema::hasColumn('attendance_sessions', 'desktop_pairing_enforced')
+                || (RequestMemo::hasColumn('attendance_sessions', 'desktop_pairing_enforced')
                     ? ! (bool) $session->desktop_pairing_enforced
                     : ($cutoff === null || CarbonImmutable::parse($session->check_in_at_utc, 'UTC')->lessThan($cutoff)))) {
                 return false;
@@ -284,7 +286,7 @@ class WorkModeService
             // as before; the gap transition itself runs every episode.
             $flaggedAt = $latestHb ?? CarbonImmutable::parse($session->check_in_at_utc, 'UTC');
             $transitioned = $this->openDesktopDisconnectedGap($session, $latestHb, $maxAge, $grace, $countGrace, $now);
-            $alreadyFlagged = Schema::hasTable('audit_logs') && DB::table('audit_logs')
+            $alreadyFlagged = RequestMemo::hasTable('audit_logs') && DB::table('audit_logs')
                 ->where('action', 'attendance.session.heartbeat_lost_flagged')
                 ->where('entity_type', 'attendance_session')
                 ->where('entity_id', (int) $session->getKey())
@@ -294,7 +296,7 @@ class WorkModeService
                     $this->audit->record($actor, 'attendance.session.heartbeat_lost_flagged', 'attendance_session', (int) $session->getKey(),
                         ['check_out_at_utc' => null],
                         ['check_out_at_utc' => null, 'check_out_reason' => 'heartbeat_lost', 'last_heartbeat_at_utc' => $flaggedAt->toIso8601String()]);
-                } elseif (Schema::hasTable('audit_logs')) {
+                } elseif (RequestMemo::hasTable('audit_logs')) {
                     $this->audit->recordSystem('attendance.session.heartbeat_lost_flagged', 'attendance_session', (int) $session->getKey(), [
                         'employee_id' => (int) $session->employee_id,
                         'desktop_device_id' => (int) $session->desktop_device_id,
@@ -325,7 +327,7 @@ class WorkModeService
         bool $countGrace,
         CarbonImmutable $now,
     ): bool {
-        if (! Schema::hasTable('attendance_work_mode_intervals')) {
+        if (! RequestMemo::hasTable('attendance_work_mode_intervals')) {
             return false;
         }
         $open = AttendanceWorkModeInterval::query()
@@ -336,7 +338,7 @@ class WorkModeService
         if ($open === null || $open->mode !== 'SYSTEM_WORK') {
             return false;
         }
-        if (Schema::hasTable('attendance_break_sessions')
+        if (RequestMemo::hasTable('attendance_break_sessions')
             && AttendanceBreakSession::query()
                 ->where('attendance_session_id', $session->getKey())
                 ->where('status', 'active')
@@ -381,7 +383,7 @@ class WorkModeService
             ])->save();
         }
 
-        if (Schema::hasTable('audit_logs')) {
+        if (RequestMemo::hasTable('audit_logs')) {
             $this->audit->recordSystem('attendance.work_mode.desktop_disconnected_gap_started', 'attendance_work_mode_interval', (int) $gap->getKey(), [
                 'employee_id' => (int) $session->employee_id,
                 'attendance_session_id' => (int) $session->getKey(),
@@ -409,7 +411,7 @@ class WorkModeService
      */
     public function resumeSystemWorkAfterDesktopReconnect(Employee $employee, User $actor, CarbonImmutable $now): ?AttendanceWorkModeInterval
     {
-        if (! Schema::hasTable('attendance_work_mode_intervals')) {
+        if (! RequestMemo::hasTable('attendance_work_mode_intervals')) {
             return null;
         }
 
@@ -435,7 +437,7 @@ class WorkModeService
             if ($session === null) {
                 return null;
             }
-            if (Schema::hasTable('attendance_break_sessions')
+            if (RequestMemo::hasTable('attendance_break_sessions')
                 && AttendanceBreakSession::query()
                     ->where('attendance_session_id', $session->getKey())
                     ->where('status', 'active')
@@ -508,7 +510,7 @@ class WorkModeService
      */
     public function reconcileDesktopDisconnectedGaps(AttendanceSession $session, array $acceptedRanges, User $actor): int
     {
-        if ($acceptedRanges === [] || ! Schema::hasTable('attendance_work_mode_intervals')) {
+        if ($acceptedRanges === [] || ! RequestMemo::hasTable('attendance_work_mode_intervals')) {
             return 0;
         }
         $coverage = $this->mergeRanges($acceptedRanges);
@@ -680,7 +682,7 @@ class WorkModeService
             }
         }
 
-        if (Schema::hasTable('audit_logs')) {
+        if (RequestMemo::hasTable('audit_logs')) {
             $this->audit->recordSystem('attendance.work_mode.desktop_disconnected_gap_reconciled', 'attendance_work_mode_interval', (int) $gap->getKey(), [
                 'employee_id' => (int) $session->employee_id,
                 'attendance_session_id' => (int) $session->getKey(),
@@ -711,7 +713,7 @@ class WorkModeService
 
     private function notifyHeartbeatLoss(int $employeeId, int $sessionId, CarbonImmutable $closedAt): void
     {
-        if (! Schema::hasTable('notifications') || ! Schema::hasTable('notification_rules')) {
+        if (! RequestMemo::hasTable('notifications') || ! RequestMemo::hasTable('notification_rules')) {
             Log::warning('attendance.session.heartbeat_lost.notification_tables_unavailable', ['session_id' => $sessionId]);
 
             return;
@@ -720,7 +722,7 @@ class WorkModeService
         $publisher = app(NotificationPublisher::class);
         $recipients = array_filter([
             $employee?->user_id === null ? null : (int) $employee->user_id,
-            $publisher->assignedReviewer($employeeId, 'attendance.corrections.review.team'),
+            $publisher->assignedCorrectionReviewer($employeeId)['user_id'] ?? null,
         ]);
         if (count($recipients) < 2) {
             $hrIds = User::query()->whereHas('roles', fn ($query) => $query->whereIn('roles.name', ['HR', 'Admin']))
@@ -1005,6 +1007,87 @@ class WorkModeService
             return $page;
         }
 
+        $context = $this->activityContext($days, [$employeeId => app(IdleExceptionService::class)->exclusionsForEmployee($employeeId)]);
+        $idle = app(\App\Services\Employees\IdleControlSetting::class);
+        $page->setCollection($days->map(fn (AttendanceDay $day): array => $this->activityDayRow(
+            $day,
+            $employeeId,
+            $context,
+            $idle->getAdjustment($employeeId, $day->work_date->toDateString())['seconds'],
+        )));
+
+        return $page;
+    }
+
+    /**
+     * Batch form of activityReport() for analytics over many employees
+     * (Dec 2026 performance pass): identical per-day rows, but the whole
+     * employee set is loaded with a fixed handful of queries instead of
+     * ~10 queries per employee. Per employee the same latest-31-days cap
+     * as activityReport(..., 31) applies, so totals reconcile exactly
+     * with the per-employee report.
+     *
+     * @param  list<int>  $employeeIds
+     * @return array<int, list<array<string, mixed>>> Rows keyed by employee id.
+     */
+    public function activityReportBatch(User $actor, array $employeeIds, string $fromDate, string $toDate): array
+    {
+        $employeeIds = array_values(array_unique(array_map('intval', $employeeIds)));
+        $rowsByEmployee = array_fill_keys($employeeIds, []);
+        if ($employeeIds === []) {
+            return $rowsByEmployee;
+        }
+        $this->attendance->assertCanViewActivityEmployees($actor, $employeeIds);
+
+        $days = AttendanceDay::query()->whereIn('employee_id', $employeeIds)
+            ->whereBetween('work_date', [$fromDate, $toDate])
+            ->with(['employee', 'shift'])
+            ->orderByDesc('work_date')->get()
+            ->groupBy('employee_id')
+            // Same cap as activityReport's paginate(31): latest 31 days.
+            ->map(fn ($employeeDays) => $employeeDays->take(31));
+        $allDays = $days->flatten();
+        if ($allDays->isEmpty()) {
+            return $rowsByEmployee;
+        }
+
+        $context = $this->activityContext(
+            $allDays,
+            app(IdleExceptionService::class)->exclusionsForEmployees($employeeIds),
+        );
+        $pairs = $allDays->map(static fn (AttendanceDay $day): array => [
+            'employee_id' => (int) $day->employee_id,
+            'work_date' => $day->work_date->toDateString(),
+        ])->all();
+        $adjustments = app(\App\Services\Employees\IdleControlSetting::class)
+            ->adjustmentSecondsForPairs($pairs);
+
+        foreach ($days as $employeeId => $employeeDays) {
+            foreach ($employeeDays as $day) {
+                $rowsByEmployee[(int) $employeeId][] = $this->activityDayRow(
+                    $day,
+                    (int) $employeeId,
+                    $context,
+                    $adjustments[$employeeId.'|'.$day->work_date->toDateString()] ?? 0,
+                );
+            }
+        }
+
+        return $rowsByEmployee;
+    }
+
+    /**
+     * Shared preload for activity rows: sessions/breaks/modes/desktop
+     * intervals/overtime/work-summaries for the given days, grouped for
+     * O(1) lookup while building rows. One query per relation regardless
+     * of how many employees/days are in the set.
+     *
+     * @param  \Illuminate\Support\Collection<int, AttendanceDay>  $days
+     * @param  array<int, list<\App\Models\IdleSessionExclusion>>  $exclusionsByEmployee
+     * @return array<string, mixed>
+     */
+    private function activityContext($days, array $exclusionsByEmployee): array
+    {
         $dayIds = $days->pluck('id')->all();
         $sessions = AttendanceSession::query()->whereIn('attendance_day_id', $dayIds)
             ->where('status', 'active')->whereNotNull('check_in_at_utc')->whereNotNull('check_out_at_utc')
@@ -1030,72 +1113,100 @@ class WorkModeService
             ->pluck('minutes', 'attendance_day_id');
         $workSummaryStatuses = DB::table('attendance_work_summaries')->whereIn('attendance_day_id', $dayIds)
             ->pluck('status', 'attendance_day_id');
-        // Approved idle exclusions (PDF §8), fetched once per employee.
-        $idleExclusionRows = app(IdleExceptionService::class)->exclusionsForEmployee($employeeId);
-        $idleExclusionRanges = array_map(fn ($row): array => [
-            'id' => (int) $row->getKey(),
-            // Microsecond-preserving format: toIso8601String() drops the
-            // fraction, and the calculator floors microsecond overlaps to
-            // whole seconds — a 300.000s window ending at ...19.997189
-            // read back as ...19.000000 and excluded only 299s (Dec 2026).
-            'started_at_utc' => $row->started_at_utc->utc()->format('Y-m-d\TH:i:s.u\Z'),
-            'ended_at_utc' => $row->ended_at_utc->utc()->format('Y-m-d\TH:i:s.u\Z'),
-        ], $idleExclusionRows);
+        // Approved idle exclusions (PDF §8), fetched once per employee set.
+        $exclusionRangesByEmployee = [];
+        foreach ($exclusionsByEmployee as $employeeId => $rows) {
+            $exclusionRangesByEmployee[$employeeId] = array_map(fn ($row): array => [
+                'id' => (int) $row->getKey(),
+                // Microsecond-preserving format: toIso8601String() drops the
+                // fraction, and the calculator floors microsecond overlaps to
+                // whole seconds — a 300.000s window ending at ...19.997189
+                // read back as ...19.000000 and excluded only 299s (Dec 2026).
+                'started_at_utc' => $row->started_at_utc->utc()->format('Y-m-d\TH:i:s.u\Z'),
+                'ended_at_utc' => $row->ended_at_utc->utc()->format('Y-m-d\TH:i:s.u\Z'),
+            ], $rows);
+        }
 
-        $page->setCollection($days->map(function (AttendanceDay $day) use ($employeeId, $sessions, $breaks, $modes, $computer, $approved, $workSummaryStatuses, $idleExclusionRows, $idleExclusionRanges): array {
-            $daySessions = $sessions->get($day->getKey(), collect());
-            $sessionRanges = $daySessions->map(fn (AttendanceSession $session): array => [
-                'started_at_utc' => $session->check_in_at_utc, 'ended_at_utc' => $session->check_out_at_utc,
-            ])->all();
-            $sessionIds = $daySessions->pluck('id');
-            $dayBreaks = $sessionIds->flatMap(fn ($id) => $breaks->get($id, collect()));
-            $breakRanges = $dayBreaks->map(fn (AttendanceBreakSession $break): array => [
-                'started_at_utc' => $break->started_at_utc, 'ended_at_utc' => $break->ended_at_utc,
-            ])->all();
-            $dayModes = $sessionIds->flatMap(fn ($id) => $modes->get($id, collect()));
-            $modeRanges = $dayModes->map(fn (AttendanceWorkModeInterval $mode): array => [
-                'mode' => $mode->mode, 'started_at_utc' => $mode->started_at_utc, 'ended_at_utc' => $mode->ended_at_utc,
-            ])->all();
-            $activityRanges = $sessionIds->flatMap(fn ($id) => $computer->get($id, collect()))
-                ->map(fn (DesktopActivityInterval $interval): array => [
-                    'activity_state' => $interval->activity_state,
-                    'connection_state' => $interval->connectivity_state,
-                    'client_end_reason' => $interval->client_end_reason,
-                    'reclassified_from_active' => (bool) ($interval->reclassified_from_active ?? false),
-                    'policy_countable' => $interval->policy_countable !== null && (bool) $interval->policy_countable,
-                    'policy_count_reason' => $interval->policy_count_reason,
-                    'started_at_utc' => $interval->started_at_utc,
-                    'ended_at_utc' => $interval->ended_at_utc,
-                ])->all();
-            $schedule = $this->scheduleContext->forDay($day);
-            $status = $workSummaryStatuses->get($day->getKey());
-            $idleAdjustment = app(\App\Services\Employees\IdleControlSetting::class)
-                ->getAdjustment($employeeId, $day->work_date->toDateString())['seconds'];
-            $activity = $this->summaryCalculator->calculateActivity(
-                $sessionRanges, $breakRanges, $modeRanges, $activityRanges,
-                is_string($schedule['start_at_utc'] ?? null) ? $schedule['start_at_utc'] : null,
-                is_string($schedule['end_at_utc'] ?? null) ? $schedule['end_at_utc'] : null,
-                (int) ($approved->get($day->getKey()) ?? 0),
-                app(\App\Services\Employees\IdleControlSetting::class)->effectiveThresholdSeconds(),
-                $idleAdjustment,
-                $idleExclusionRanges,
-            );
+        return [
+            'sessions' => $sessions,
+            'breaks' => $breaks,
+            'modes' => $modes,
+            'computer' => $computer,
+            'approved' => $approved,
+            'work_summary_statuses' => $workSummaryStatuses,
+            'exclusions' => $exclusionsByEmployee,
+            'exclusion_ranges' => $exclusionRangesByEmployee,
+            'idle_threshold_seconds' => app(\App\Services\Employees\IdleControlSetting::class)
+                ->effectiveThresholdSeconds(),
+        ];
+    }
 
-            return [
-                'employee_id' => $employeeId,
-                'attendance_day_id' => (int) $day->getKey(),
-                'work_date' => $day->work_date->toDateString(),
-                'work_timezone' => $day->work_timezone,
-                'completed_session_count' => $daySessions->count(),
-                'classification' => $this->summaryCalculator->calculate($sessionRanges, $breakRanges, $modeRanges),
-                'activity' => $activity,
-                'idle_exclusions' => $this->idleExclusionPayload($idleExclusionRows, $activity['idle_exclusion_breakdown'] ?? []),
-                'work_summary_status' => $status ?? 'not_ready',
-                'pending_summary_exception' => $status === 'pending',
-            ];
-        }));
+    /**
+     * One activity-report day row. Shared verbatim by activityReport()
+     * and activityReportBatch() so the two can never drift.
+     *
+     * @param  array<string, mixed>  $context
+     * @return array<string, mixed>
+     */
+    private function activityDayRow(AttendanceDay $day, int $employeeId, array $context, int $idleAdjustment): array
+    {
+        $sessions = $context['sessions'];
+        $breaks = $context['breaks'];
+        $modes = $context['modes'];
+        $computer = $context['computer'];
+        $approved = $context['approved'];
+        $workSummaryStatuses = $context['work_summary_statuses'];
+        $idleExclusionRows = $context['exclusions'][$employeeId] ?? [];
+        $idleExclusionRanges = $context['exclusion_ranges'][$employeeId] ?? [];
 
-        return $page;
+        $daySessions = $sessions->get($day->getKey(), collect());
+        $sessionRanges = $daySessions->map(fn (AttendanceSession $session): array => [
+            'started_at_utc' => $session->check_in_at_utc, 'ended_at_utc' => $session->check_out_at_utc,
+        ])->all();
+        $sessionIds = $daySessions->pluck('id');
+        $dayBreaks = $sessionIds->flatMap(fn ($id) => $breaks->get($id, collect()));
+        $breakRanges = $dayBreaks->map(fn (AttendanceBreakSession $break): array => [
+            'started_at_utc' => $break->started_at_utc, 'ended_at_utc' => $break->ended_at_utc,
+        ])->all();
+        $dayModes = $sessionIds->flatMap(fn ($id) => $modes->get($id, collect()));
+        $modeRanges = $dayModes->map(fn (AttendanceWorkModeInterval $mode): array => [
+            'mode' => $mode->mode, 'started_at_utc' => $mode->started_at_utc, 'ended_at_utc' => $mode->ended_at_utc,
+        ])->all();
+        $activityRanges = $sessionIds->flatMap(fn ($id) => $computer->get($id, collect()))
+            ->map(fn (DesktopActivityInterval $interval): array => [
+                'activity_state' => $interval->activity_state,
+                'connection_state' => $interval->connectivity_state,
+                'client_end_reason' => $interval->client_end_reason,
+                'reclassified_from_active' => (bool) ($interval->reclassified_from_active ?? false),
+                'policy_countable' => $interval->policy_countable !== null && (bool) $interval->policy_countable,
+                'policy_count_reason' => $interval->policy_count_reason,
+                'started_at_utc' => $interval->started_at_utc,
+                'ended_at_utc' => $interval->ended_at_utc,
+            ])->all();
+        $schedule = $this->scheduleContext->forDay($day);
+        $status = $workSummaryStatuses->get($day->getKey());
+        $activity = $this->summaryCalculator->calculateActivity(
+            $sessionRanges, $breakRanges, $modeRanges, $activityRanges,
+            is_string($schedule['start_at_utc'] ?? null) ? $schedule['start_at_utc'] : null,
+            is_string($schedule['end_at_utc'] ?? null) ? $schedule['end_at_utc'] : null,
+            (int) ($approved->get($day->getKey()) ?? 0),
+            $context['idle_threshold_seconds'],
+            $idleAdjustment,
+            $idleExclusionRanges,
+        );
+
+        return [
+            'employee_id' => $employeeId,
+            'attendance_day_id' => (int) $day->getKey(),
+            'work_date' => $day->work_date->toDateString(),
+            'work_timezone' => $day->work_timezone,
+            'completed_session_count' => $daySessions->count(),
+            'classification' => $this->summaryCalculator->calculate($sessionRanges, $breakRanges, $modeRanges),
+            'activity' => $activity,
+            'idle_exclusions' => $this->idleExclusionPayload($idleExclusionRows, $activity['idle_exclusion_breakdown'] ?? []),
+            'work_summary_status' => $status ?? 'not_ready',
+            'pending_summary_exception' => $status === 'pending',
+        ];
     }
 
     public function closeActiveForSession(AttendanceSession $session, ?User $actor, string $reason, CarbonImmutable $now): void
@@ -1133,7 +1244,7 @@ class WorkModeService
         if (! in_array($reason, ['logout', 'access_revoked', 'account_inactive'], true)) {
             throw new LogicException('Unsupported access closure reason.');
         }
-        if (! Schema::hasTable('attendance_work_mode_intervals')) {
+        if (! RequestMemo::hasTable('attendance_work_mode_intervals')) {
             return;
         }
         DB::transaction(function () use ($actor, $reason): void {

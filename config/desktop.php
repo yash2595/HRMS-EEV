@@ -43,7 +43,12 @@ return [
     // counts as idle — the desktop backdates the transition to the last
     // input and reclassifies the active slices stored since then.
     'idle_threshold_seconds' => (int) env('DESKTOP_IDLE_THRESHOLD_SECONDS', 300),
-    'system_work_required_heartbeat_max_age_seconds' => (int) env('DESKTOP_HEARTBEAT_FRESHNESS_SECONDS', 90),
+    // 180s, not 90s: the companion heartbeats ~every 15-30s, but on a slow
+    // DB a single heartbeat request can take 40-90s end to end, so a 90s
+    // freshness window flipped a connected desktop to
+    // DESKTOP_HEARTBEAT_STALE / DESKTOP_NOT_CONNECTED at clock-in
+    // (2026-12-14 role-flow check, same class as Yash's live disconnect).
+    'system_work_required_heartbeat_max_age_seconds' => (int) env('DESKTOP_HEARTBEAT_FRESHNESS_SECONDS', 180),
     'mid_session_heartbeat_grace_seconds' => (int) env('DESKTOP_MID_SESSION_HEARTBEAT_GRACE_SECONDS', 180),
     'count_grace_period_as_tracked' => (bool) env('DESKTOP_COUNT_GRACE_AS_TRACKED', false),
     // Every new work session requires a healthy paired EEV desktop.

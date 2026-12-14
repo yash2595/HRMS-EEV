@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Support\RequestMemo;
+
 use App\Http\Controllers\Controller;
 use App\Models\Employee;
 use App\Models\User;
@@ -297,7 +299,7 @@ class LoginGeofenceExemptionController extends Controller
 
     private function recordDeniedAttempt(User $actor, Request $request, string $reasonCode, ?int $exemptionId = null): void
     {
-        if (! DB::getSchemaBuilder()->hasTable('login_geofence_exemption_audit')) {
+        if (! RequestMemo::hasTable('login_geofence_exemption_audit')) {
             return;
         }
         DB::table('login_geofence_exemption_audit')->insert([

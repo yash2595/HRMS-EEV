@@ -5,6 +5,7 @@ namespace App\Services\Attendance;
 use App\Models\Employee;
 use App\Models\User;
 use App\Services\Employees\EmployeeScopedAuthorization;
+use App\Support\RequestMemo;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
@@ -43,14 +44,27 @@ class AttendanceAuthorization
 
         if ($this->employees->hasPermission($actor, 'attendance.history.view.department')) {
             $departmentId = $this->actorDepartmentId($actor);
+            // Department scope plus the actor's reporting subtree: a
+            // Manager must be able to view their reports' attendance even
+            // when a report sits in another department (or none), matching
+            // the dashboard / presence / org-chart subtree visibility.
+            $subtreeIds = $this->subtreeIdsIncludingSelf($actor);
 
-            return $departmentId === null
-                ? $this->activeEmployees()->whereRaw('1 = 0')
-                : $this->activeEmployees()->whereHas('designation', fn ($query) => $query->where('department_id', $departmentId));
+            return $this->activeEmployees()->where(function (Builder $query) use ($departmentId, $subtreeIds): void {
+                if ($departmentId !== null) {
+                    $query->whereHas('designation', fn ($designation) => $designation->where('department_id', $departmentId));
+                }
+                $query->orWhereIn('employees.id', $subtreeIds === [] ? [0] : $subtreeIds);
+            });
         }
 
         if ($this->employees->hasPermission($actor, 'attendance.history.view.team')) {
-            return $this->leaderScopedEmployees($actor);
+            $subtreeIds = $this->subtreeIdsIncludingSelf($actor);
+            $leaderScoped = $this->leaderScopedEmployees($actor)->select('employees.id');
+
+            return $this->activeEmployees()->where(fn (Builder $query) => $query
+                ->whereIn('employees.id', $leaderScoped)
+                ->orWhereIn('employees.id', $subtreeIds === [] ? [0] : $subtreeIds));
         }
 
         if ($this->employees->hasPermission($actor, 'attendance.history.view-own')) {
@@ -72,6 +86,31 @@ class AttendanceAuthorization
             && ! $this->employees->hasPermission($actor, 'attendance.history.view.all')) {
             abort_unless($this->employees->employees($actor, 'attendance.history.view.department',
                 ['self', 'direct_reports', 'indirect_reports'])->whereKey($employee->getKey())->exists(), 404);
+        }
+    }
+
+    /**
+     * Batch form of assertCanViewActivityEmployee(): identical rule,
+     * checked for a whole employee set in at most two queries instead of
+     * two per employee (analytics over a team-month).
+     *
+     * @param  list<int>  $employeeIds
+     */
+    public function assertCanViewActivityEmployees(User $actor, array $employeeIds): void
+    {
+        if ($employeeIds === []) {
+            return;
+        }
+        $viewable = $this->viewableEmployees($actor)->whereIn('employees.id', $employeeIds)
+            ->pluck('employees.id')->map(static fn ($id): int => (int) $id)->all();
+        abort_unless(array_diff($employeeIds, $viewable) === [], 404);
+        if ($this->employees->hasPermission($actor, 'attendance.history.view.department')
+            && ! $this->employees->hasPermission($actor, 'attendance.history.view.all')) {
+            $scoped = $this->employees->employees($actor, 'attendance.history.view.department',
+                ['self', 'direct_reports', 'indirect_reports'])
+                ->whereIn('employees.id', $employeeIds)
+                ->pluck('employees.id')->map(static fn ($id): int => (int) $id)->all();
+            abort_unless(array_diff($employeeIds, $scoped) === [], 404);
         }
     }
 
@@ -123,7 +162,27 @@ class AttendanceAuthorization
         abort(403);
     }
 
+    /** @return list<int> */
+    private function subtreeIdsIncludingSelf(User $actor): array
+    {
+        $ids = $this->employees->descendantEmployeeIds($actor);
+        $actorEmployeeId = $this->employees->activeEmployeeId($actor);
+        if ($actorEmployeeId !== null) {
+            $ids[] = $actorEmployeeId;
+        }
+
+        return array_values(array_unique($ids));
+    }
+
     private function actorDepartmentId(User $actor): ?int
+    {
+        // Memoized per request: viewableEmployees() is rebuilt for every
+        // per-employee authorization check in analytics loops.
+        return RequestMemo::remember('attendance.actor_department.'.$actor->getKey(),
+            fn (): ?int => $this->resolveActorDepartmentId($actor));
+    }
+
+    private function resolveActorDepartmentId(User $actor): ?int
     {
         if ($actor->relationLoaded('employee')) {
             $loaded = $actor->getRelation('employee');

@@ -19,7 +19,7 @@ const outcomes = ['verified', 'exception', 'tcr_pending', 'review_required'];
 function isoDate(date: Date): string { return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`; }
 function pastDate(days: number): string { const date = new Date(); date.setDate(date.getDate() - days); return isoDate(date); }
 
-export function AttendanceReconciliationDashboard() {
+export function AttendanceReconciliationDashboard({ role }: { role?: string } = {}) {
   const client = useQueryClient();
   const [from, setFrom] = useState(pastDate(7));
   const [to, setTo] = useState(isoDate(new Date()));
@@ -92,7 +92,7 @@ export function AttendanceReconciliationDashboard() {
 
     {selected && <section className="glass-card employee-data-card"><h2>HR review — {selected.employee_name} · {selected.work_date}</h2>
       <p className="form-note">Computed: <strong>{selected.system_status}</strong> · Current final decision: <strong>{selected.final_status ?? 'None'}</strong> · Record version: {selected.decision_version}</p>
-      {selected.locked_at_utc ? <div className="role-form"><p className="form-note">This record is locked after an HR decision.</p><label>Unlock reason<textarea value={reason} onChange={(event) => setReason(event.target.value)} maxLength={1000} /></label><button type="button" className="primary-button" disabled={reason.trim().length < 10 || unlock.isPending} onClick={() => unlock.mutate()}>Unlock (higher permission)</button></div>
+      {selected.locked_at_utc && role === 'Admin' ? <div className="role-form"><p className="form-note">This record is locked after an HR decision.</p><label>Unlock reason<textarea value={reason} onChange={(event) => setReason(event.target.value)} maxLength={1000} /></label><button type="button" className="primary-button" disabled={reason.trim().length < 10 || unlock.isPending} onClick={() => unlock.mutate()}>Unlock (higher permission)</button></div>
         : <div className="role-form"><label>Final status<select value={finalStatus} onChange={(event) => setFinalStatus(event.target.value)}>{outcomes.map((value) => <option key={value} value={value}>{value.replaceAll('_', ' ')}</option>)}</select></label><label>Reason (required when changing the computed result)<textarea value={reason} onChange={(event) => setReason(event.target.value)} maxLength={1000} /></label><button type="button" className="primary-button" disabled={decide.isPending || !finalStatus || (finalStatus !== selected.system_status && reason.trim().length < 10)} onClick={() => decide.mutate()}>Save HR decision and lock</button></div>}
     </section>}
 

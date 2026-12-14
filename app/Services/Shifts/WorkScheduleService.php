@@ -2,6 +2,8 @@
 
 namespace App\Services\Shifts;
 
+use App\Support\RequestMemo;
+
 use App\Models\Employee;
 use App\Models\EmployeeShiftAssignment;
 use App\Models\Shift;
@@ -79,7 +81,8 @@ class WorkScheduleService
     {
         $currentActor = $this->lockedActor($actor);
         $employee = Employee::query()->with('designation')->whereKey($employeeId)->firstOrFail();
-        $this->assertEmployeeScope($currentActor, $employee);
+        // Read path: an employee may view their own resolved schedule.
+        $this->assertEmployeeScope($currentActor, $employee, allowSelf: true);
 
         return $employee;
     }
@@ -223,7 +226,7 @@ class WorkScheduleService
             'is_default' => ['sometimes', 'boolean'],
         ])->validate();
         $data['is_default'] = (bool) ($data['is_default'] ?? false);
-        if (! Schema::hasColumn('weekly_work_schedules', 'is_default')) {
+        if (! RequestMemo::hasColumn('weekly_work_schedules', 'is_default')) {
             if ($data['is_default']) {
                 throw ValidationException::withMessages(['is_default' => 'The common shift is unavailable until the schedule migration has run.']);
             }
@@ -285,7 +288,7 @@ class WorkScheduleService
                 throw ValidationException::withMessages(['schedule' => 'At least one draft schedule field must be supplied.']);
             }
             if (array_key_exists('is_default', $data)) {
-                if (! Schema::hasColumn('weekly_work_schedules', 'is_default')) {
+                if (! RequestMemo::hasColumn('weekly_work_schedules', 'is_default')) {
                     throw ValidationException::withMessages(['is_default' => 'The common shift is unavailable until the schedule migration has run.']);
                 }
                 $data['is_default'] = (bool) $data['is_default'];
@@ -415,7 +418,7 @@ class WorkScheduleService
 
             $before = $this->scheduleAuditState($schedule);
             $schedule->status = 'archived';
-            if (Schema::hasColumn('weekly_work_schedules', 'is_default')) {
+            if (RequestMemo::hasColumn('weekly_work_schedules', 'is_default')) {
                 $schedule->is_default = false;
             }
             $schedule->archived_at = CarbonImmutable::now('UTC');
@@ -605,10 +608,12 @@ class WorkScheduleService
     {
         $currentActor = $this->lockedActor($actor);
         $employee = Employee::query()->with('designation')->whereKey($employeeId)->firstOrFail();
-        $this->assertEmployeeScope($currentActor, $employee);
+        $this->assertEmployeeScope($currentActor, $employee, allowSelf: true);
+        $isSelf = (int) $employee->user_id === (int) $currentActor->id;
 
         return EmployeeShiftAssignment::query()->with(['schedule.days.shift'])->where('employee_id', $employee->id)
-            ->whereHas('schedule', fn (Builder $scope) => $this->applyScheduleVisibilityScope($scope, $currentActor))
+            ->when(! $isSelf, fn (Builder $query) => $query
+                ->whereHas('schedule', fn (Builder $scope) => $this->applyScheduleVisibilityScope($scope, $currentActor)))
             ->orderByDesc('effective_from')->orderByDesc('id')
             ->paginate(max(1, min($perPage, 100)));
     }
@@ -618,12 +623,14 @@ class WorkScheduleService
         Validator::make(['work_date' => $workDate], ['work_date' => ['required', 'date_format:Y-m-d']])->validate();
         $currentActor = $this->lockedActor($actor);
         $employee = Employee::query()->with('designation')->whereKey($employeeId)->firstOrFail();
-        $this->assertEmployeeScope($currentActor, $employee);
+        $this->assertEmployeeScope($currentActor, $employee, allowSelf: true);
+        $isSelf = (int) $employee->user_id === (int) $currentActor->id;
         $assignments = EmployeeShiftAssignment::query()->with(['schedule.days.shift'])
             ->where('employee_id', $employee->id)->where('status', '!=', 'cancelled')
             ->where('effective_from', '<=', $workDate)
             ->where(fn ($query) => $query->whereNull('effective_to')->orWhere('effective_to', '>=', $workDate))
-            ->whereHas('schedule', fn (Builder $scope) => $this->applyScheduleVisibilityScope($scope, $currentActor))
+            ->when(! $isSelf, fn (Builder $query) => $query
+                ->whereHas('schedule', fn (Builder $scope) => $this->applyScheduleVisibilityScope($scope, $currentActor)))
             ->orderByDesc('effective_from')->limit(2)->get();
 
         if ($assignments->count() > 1) {
@@ -815,7 +822,7 @@ class WorkScheduleService
 
     private function makeOnlyDefaultSchedule(User $actor, WeeklyWorkSchedule $schedule): void
     {
-        if (! Schema::hasColumn('weekly_work_schedules', 'is_default')) {
+        if (! RequestMemo::hasColumn('weekly_work_schedules', 'is_default')) {
             return;
         }
 
@@ -852,7 +859,6 @@ class WorkScheduleService
         if ($this->hasActivePermission($actor, 'schedules.manage.all')) {
             return;
         }
-
         $actorEmployee = Employee::query()->with('designation')->where('user_id', $actor->id)
             ->where('status', 'active')->whereNull('archived_at')->whereNull('employment_ended_at')->first();
         if ($actorEmployee === null || $departmentId === null) {
@@ -869,12 +875,16 @@ class WorkScheduleService
         throw new AuthorizationException('Schedule configuration is outside the account scope.');
     }
 
-    private function assertEmployeeScope(User $actor, Employee $employee, ?int $requiredTeamId = null): void
+    private function assertEmployeeScope(User $actor, Employee $employee, ?int $requiredTeamId = null, bool $allowSelf = false): void
     {
         $this->assertActiveActor($actor);
         if ($this->hasActivePermission($actor, 'schedules.manage.all')) {
             return;
         }
+        if ($allowSelf && $employee->user_id !== null && (int) $employee->user_id === (int) $actor->id) {
+            return;
+        }
+
 
         $actorEmployee = Employee::query()->with('designation')->where('user_id', $actor->id)
             ->where('status', 'active')->whereNull('archived_at')->whereNull('employment_ended_at')->first();

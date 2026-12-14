@@ -2,6 +2,8 @@
 
 namespace App\Services\Projects;
 
+use App\Support\RequestMemo;
+
 use App\Models\Project;
 use App\Models\ProjectExpense;
 use App\Models\ProjectInvoice;
@@ -1112,7 +1114,7 @@ class ProjectFinanceService
 
     private function assertPeriodUnlocked(string $date): void
     {
-        if ($date === '' || ! Schema::hasTable('finance_period_locks')) {
+        if ($date === '' || ! RequestMemo::hasTable('finance_period_locks')) {
             return;
         }
         $month = substr($date, 0, 7);

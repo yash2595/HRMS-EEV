@@ -2,10 +2,13 @@
 
 namespace App\Services\Employees;
 
+use App\Support\RequestMemo;
+
 use App\Models\User;
 use App\Support\VersionedCache;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
 class NotificationPublisher
@@ -101,6 +104,9 @@ class NotificationPublisher
 
     public function assignedReviewer(int $employeeId, string $permission): ?int
     {
+        if (! RequestMemo::hasTable('reporting_relationships')) {
+            return null;
+        }
         $at = now('UTC');
         $managerId = DB::table('reporting_relationships as reports')
             ->join('employees as managers', 'managers.id', '=', 'reports.reports_to_employee_id')
@@ -122,8 +128,70 @@ class NotificationPublisher
             ->exists() ? (int) $managerId : null;
     }
 
+    /**
+     * Resolve the reviewer for a submission whose leaf reviewer is the team
+     * leader (team-scoped permission) and whose fallback is the direct
+     * reporting manager (direct-scoped permission), with an optional final
+     * organisation-wide permission held by the reporting manager (e.g. a
+     * Manager reporting to Admin). Team Leaders do not hold the direct
+     * permission and Managers are not the leaf employee's reporting
+     * manager, so resolving only the direct permission notified nobody.
+     *
+     * @return array{user_id: int, permission: string}|null
+     */
+    public function assignedTeamOrDirectReviewer(int $employeeId, string $teamPermission, string $directPermission, ?string $allPermission = null): ?array
+    {
+        $teamReviewerId = $this->assignedTeamReviewer($employeeId, $teamPermission);
+        if ($teamReviewerId !== null) {
+            return ['user_id' => $teamReviewerId, 'permission' => $teamPermission];
+        }
+
+        $directReviewerId = $this->assignedReviewer($employeeId, $directPermission);
+        if ($directReviewerId !== null) {
+            return ['user_id' => $directReviewerId, 'permission' => $directPermission];
+        }
+
+        if ($allPermission !== null) {
+            $orgReviewerId = $this->assignedReviewer($employeeId, $allPermission);
+            if ($orgReviewerId !== null) {
+                return ['user_id' => $orgReviewerId, 'permission' => $allPermission];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Reviewer for attendance-correction / idle-exception submissions: the
+     * team leader holding the team review permission first, then a reporting
+     * manager holding the team permission (Team Leader as reporting
+     * manager), then a reporting manager holding the department permission
+     * (Manager), then an organisation-wide holder as reporting manager.
+     *
+     * @return array{user_id: int, permission: string}|null
+     */
+    public function assignedCorrectionReviewer(int $employeeId): ?array
+    {
+        $teamReviewerId = $this->assignedTeamReviewer($employeeId, 'attendance.corrections.review.team');
+        if ($teamReviewerId !== null) {
+            return ['user_id' => $teamReviewerId, 'permission' => 'attendance.corrections.review.team'];
+        }
+
+        foreach (['attendance.corrections.review.team', 'attendance.corrections.review.department', 'attendance.corrections.review.all'] as $permission) {
+            $reviewerId = $this->assignedReviewer($employeeId, $permission);
+            if ($reviewerId !== null) {
+                return ['user_id' => $reviewerId, 'permission' => $permission];
+            }
+        }
+
+        return null;
+    }
+
     public function assignedTeamReviewer(int $employeeId, string $permission): ?int
     {
+        if (! RequestMemo::hasTable('team_members') || ! RequestMemo::hasTable('teams') || ! RequestMemo::hasTable('team_lead_assignments')) {
+            return null;
+        }
         $at = CarbonImmutable::now('UTC');
         $reviewerIds = DB::table('team_members as members')
             ->join('teams', 'teams.id', '=', 'members.team_id')

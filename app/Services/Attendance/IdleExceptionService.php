@@ -9,6 +9,8 @@ use App\Models\Employee;
 use App\Models\IdleException;
 use App\Models\IdleSessionExclusion;
 use App\Models\User;
+use App\Services\Employees\NotificationPublisher;
+use App\Support\RequestMemo;
 use App\Services\Employees\OrganizationAudit;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
@@ -88,6 +90,18 @@ class IdleExceptionService
                 'ended_at_utc' => $window['end']->toIso8601String(),
                 'reason' => $reason,
             ]);
+            // Notify the reviewer (previously nobody was notified). Same
+            // resolution as attendance corrections, which share the review
+            // permission scope.
+            $publisher = app(NotificationPublisher::class);
+            $reviewer = RequestMemo::hasTable('notifications') && RequestMemo::hasTable('notification_rules')
+                ? $publisher->assignedCorrectionReviewer((int) $employee->getKey())
+                : null;
+            if ($reviewer !== null && $reviewer['user_id'] !== (int) $actor->getKey()) {
+                $publisher->publish($reviewer['user_id'], 'idle_exception.requested', 'idle_exception', 'idle_exception',
+                    (int) $exception->getKey(), 'Idle exception pending',
+                    'An idle exception in your reporting scope needs review.', requiredPermission: $reviewer['permission']);
+            }
 
             return $exception->refresh();
         }, 3);
@@ -110,6 +124,7 @@ class IdleExceptionService
         $employeeIds = $this->attendance->reviewableEmployees($actor)->pluck('employees.id');
 
         return IdleException::query()->whereIn('employee_id', $employeeIds)
+            ->where('requested_by_user_id', '!=', $actor->getKey())
             ->when($status !== null, fn ($query) => $query->where('status', $status))
             ->orderByDesc('created_at')->orderByDesc('id')
             ->paginate(min(max($perPage, 1), 100));
@@ -126,6 +141,7 @@ class IdleExceptionService
         return DB::transaction(function () use ($actor, $id, $decision, $decisionReason, $identity): IdleException {
             $employee = Employee::query()->whereKey($identity->employee_id)->lockForUpdate()->firstOrFail();
             $this->attendance->assertCanReviewEmployee($actor, $employee);
+            abort_if((int) $identity->requested_by_user_id === (int) $actor->getKey(), 403);
             $exception = IdleException::query()->whereKey($id)->lockForUpdate()->firstOrFail();
             if ($exception->status !== 'pending') {
                 throw new ConflictHttpException('This idle exception has already been decided.');
@@ -205,7 +221,7 @@ class IdleExceptionService
      */
     public function exclusionRangesForEmployee(int $employeeId): array
     {
-        if (! Schema::hasTable('idle_session_exclusions')) {
+        if (! RequestMemo::hasTable('idle_session_exclusions')) {
             return [];
         }
 
@@ -223,13 +239,36 @@ class IdleExceptionService
     /** @return list<IdleSessionExclusion> */
     public function exclusionsForEmployee(int $employeeId): array
     {
-        if (! Schema::hasTable('idle_session_exclusions')) {
+        if (! RequestMemo::hasTable('idle_session_exclusions')) {
             return [];
         }
 
         return IdleSessionExclusion::query()->where('employee_id', $employeeId)
             ->whereNull('revoked_at_utc')
             ->orderBy('started_at_utc')->orderBy('id')->get()->all();
+    }
+
+    /**
+     * Batch variant for analytics over many employees: one query, grouped
+     * by employee id, same ordering as exclusionsForEmployee().
+     *
+     * @param  list<int>  $employeeIds
+     * @return array<int, list<IdleSessionExclusion>>
+     */
+    public function exclusionsForEmployees(array $employeeIds): array
+    {
+        $grouped = array_fill_keys($employeeIds, []);
+        if ($employeeIds === [] || ! RequestMemo::hasTable('idle_session_exclusions')) {
+            return $grouped;
+        }
+        $rows = IdleSessionExclusion::query()->whereIn('employee_id', $employeeIds)
+            ->whereNull('revoked_at_utc')
+            ->orderBy('started_at_utc')->orderBy('id')->get();
+        foreach ($rows as $row) {
+            $grouped[(int) $row->employee_id][] = $row;
+        }
+
+        return $grouped;
     }
 
     /**

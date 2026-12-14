@@ -59,7 +59,7 @@ class PolicySettingsTest extends TestCase
         $this->assertSame(150.0, $settings->attendanceLocationMaxAccuracyMeters());
         $this->assertSame(3, $settings->attendanceOutsideConfirmationSamples());
         $this->assertSame(15, $settings->attendanceLocationSampleIntervalSeconds());
-        $this->assertSame(90, $settings->desktopHeartbeatFreshnessSeconds());
+        $this->assertSame(180, $settings->desktopHeartbeatFreshnessSeconds());
         $this->assertSame(180, $settings->desktopMidSessionHeartbeatGraceSeconds());
         $this->assertFalse($settings->desktopCountGraceAsTracked());
         $this->assertSame(45, $settings->desktopPresenceOnlineSeconds());
@@ -278,7 +278,9 @@ class PolicySettingsTest extends TestCase
         $settings = app(PolicySettings::class);
         $handoffs = app(DesktopSessionHandoffService::class);
 
-        $this->assertSame(90, $handoffs->heartbeatMaxAgeSeconds());
+        // Default is 180s: a 90s window flipped connected desktops to
+        // stale when one heartbeat request took 40-90s on a slow DB.
+        $this->assertSame(180, $handoffs->heartbeatMaxAgeSeconds());
 
         // Legacy key (pre-policy-store) still works when no policy value exists.
         DB::table('system_settings')->insert([
@@ -290,9 +292,12 @@ class PolicySettingsTest extends TestCase
         $this->assertSame(200, $handoffs->heartbeatMaxAgeSeconds());
         $this->assertSame(200, $settings->desktopHeartbeatFreshnessSeconds());
 
-        // The admin policy value wins over the legacy key.
+        // The admin policy value wins over the legacy key in the store,
+        // but the effective clock-in window is floored at 180s so a stored
+        // stricter value cannot reintroduce the slow-DB disconnect flip.
         $settings->configure($actor, 'desktop.heartbeat_freshness_seconds', 120, 'Stricter heartbeat', app(OrganizationAudit::class));
-        $this->assertSame(120, $handoffs->heartbeatMaxAgeSeconds());
+        $this->assertSame(120, $settings->desktopHeartbeatFreshnessSeconds());
+        $this->assertSame(180, $handoffs->heartbeatMaxAgeSeconds());
     }
 
     public function test_missed_logout_grace_and_presence_window_follow_the_store(): void

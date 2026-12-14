@@ -3,6 +3,7 @@
 namespace App\Services\Employees;
 
 use App\Models\User;
+use App\Support\RequestMemo;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -175,7 +176,7 @@ class PolicySettings
             ],
             // Desktop heartbeat / presence (config/desktop.php).
             'desktop.heartbeat_freshness_seconds' => [
-                'type' => 'int', 'config' => 'desktop.system_work_required_heartbeat_max_age_seconds', 'default' => 90,
+                'type' => 'int', 'config' => 'desktop.system_work_required_heartbeat_max_age_seconds', 'default' => 180,
                 'min' => 30, 'max' => 600,
                 'label' => 'Desktop: how old (seconds) a heartbeat may be before clock-in treats the desktop as not connected.',
             ],
@@ -233,15 +234,25 @@ class PolicySettings
         return $this->configDefault($definition);
     }
 
-    /** @return int|float|bool|null Null when nothing is stored (or the stored value is invalid). */
+    /** @return int|float|bool|array|null Null when nothing is stored (or the stored value is invalid). */
     public function storedValue(string $suffix): mixed
     {
-        if (! Schema::hasTable('system_settings')) {
-            return null;
-        }
+        // Memoized per request: presence/dashboard paths read the same
+        // policy value once per row otherwise.
+        return RequestMemo::remember('policy.stored.'.$suffix, function () use ($suffix): mixed {
+            if (! RequestMemo::hasTable('system_settings')) {
+                return null;
+            }
 
-        $raw = DB::table('system_settings')->where('setting_key', self::key($suffix))->value('setting_value');
-        $decoded = is_string($raw) ? json_decode($raw, true) : null;
+            $raw = DB::table('system_settings')->where('setting_key', self::key($suffix))->value('setting_value');
+
+            return $this->decodeStoredValue($suffix, is_string($raw) ? $raw : null);
+        });
+    }
+
+    private function decodeStoredValue(string $suffix, ?string $raw): mixed
+    {
+        $decoded = $raw === null ? null : json_decode($raw, true);
         if (! is_array($decoded) || ! array_key_exists('value', $decoded)) {
             return null;
         }
@@ -254,6 +265,25 @@ class PolicySettings
     }
 
     /**
+     * Prime the per-request memo for every defined policy in ONE query
+     * (all() otherwise pays a settings lookup per definition).
+     */
+    private function primeStoredValues(): void
+    {
+        $suffixes = array_keys(self::definitions());
+        $rows = RequestMemo::hasTable('system_settings')
+            ? DB::table('system_settings')
+                ->whereIn('setting_key', array_map(static fn (string $suffix): string => self::key($suffix), $suffixes))
+                ->pluck('setting_value', 'setting_key')
+            : collect();
+        foreach ($suffixes as $suffix) {
+            $raw = $rows[self::key($suffix)] ?? null;
+            RequestMemo::put('policy.stored.'.$suffix,
+                $this->decodeStoredValue($suffix, is_string($raw) ? $raw : null));
+        }
+    }
+
+    /**
      * All policies with their resolved value, whether an admin value is
      * stored, and the default — for the Admin settings read endpoint.
      * The idle threshold is included read-only (managed by IdleControlSetting).
@@ -262,6 +292,7 @@ class PolicySettings
      */
     public function all(): array
     {
+        $this->primeStoredValues();
         $result = [];
         foreach (self::definitions() as $suffix => $definition) {
             $stored = $this->storedValue($suffix);
@@ -386,6 +417,7 @@ class PolicySettings
             $audit->record($actor, self::AUDIT_EVENT, 'system_setting', $row?->id,
                 ['policy' => $suffix, 'value' => $beforeValue, 'reason' => trim($reason)],
                 ['policy' => $suffix, 'value' => $validated]);
+            RequestMemo::forget('policy.stored.'.$suffix);
 
             return ['key' => $suffix, 'value' => $validated, 'updated_at_utc' => $now->toIso8601String()];
         }, 3);
@@ -539,7 +571,7 @@ class PolicySettings
         if ($stored !== null) {
             return (int) $stored;
         }
-        if (Schema::hasTable('system_settings')) {
+        if (RequestMemo::hasTable('system_settings')) {
             $raw = DB::table('system_settings')->where('setting_key', self::LEGACY_HEARTBEAT_KEY)->value('setting_value');
             $decoded = is_string($raw) ? json_decode($raw, true) : $raw;
             $legacy = is_array($decoded) && array_key_exists('value', $decoded) ? $decoded['value'] : $decoded;
@@ -548,7 +580,7 @@ class PolicySettings
             }
         }
 
-        return max(30, (int) config('desktop.system_work_required_heartbeat_max_age_seconds', 90));
+        return max(30, (int) config('desktop.system_work_required_heartbeat_max_age_seconds', 180));
     }
 
     public function desktopMidSessionHeartbeatGraceSeconds(): int

@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Support\RequestMemo;
+
 use App\Http\Controllers\Controller;
 use App\Models\User;
 use Illuminate\Http\JsonResponse;
@@ -15,7 +17,7 @@ class LegacyAttendanceSessionController extends Controller
     {
         $actor = $request->user();
         abort_unless($actor instanceof User && $actor->can('attendance.history.view.all'), 403);
-        abort_unless(Schema::hasTable('legacy_attendance_session_flags'), 503, 'Legacy attendance review is not available until the safe pairing migration is applied.');
+        abort_unless(RequestMemo::hasTable('legacy_attendance_session_flags'), 503, 'Legacy attendance review is not available until the safe pairing migration is applied.');
 
         $page = DB::table('legacy_attendance_session_flags as flags')
             ->leftJoin('employees', 'employees.id', '=', 'flags.employee_id')

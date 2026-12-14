@@ -185,19 +185,17 @@ test('retroactive idle reclassifies checkpoint slices stored since the last inpu
     const rows = store.recent(10);
     const byStart = new Map(rows.map((row) => [row.started_at_utc, row]));
     assert.equal(byStart.get(time(0).toISOString()).state, 'active');
-    assert.equal(byStart.get(time(12).toISOString()).state, 'idle');
-    assert.equal(byStart.get(time(22).toISOString()).state, 'idle');
-    // Two rows start at 32s: the zero-length active slice and the new idle
-    // interval that starts where it ended.
-    const at32 = rows.filter((row) => row.started_at_utc === time(32).toISOString());
-    assert.equal(at32.filter((row) => row.state === 'idle' && row.ended_at_utc === null).length, 1);
-    assert.equal(at32.filter((row) => row.state === 'active' && row.duration_seconds === 0).length, 1);
+    // Checkpoint splits are contiguous (overnight audit 2026-12-14): the
+    // slice after a heartbeat checkpoint starts exactly where the previous
+    // slice ended, so no 2s gaps leak into unknown time.
+    assert.equal(byStart.get(time(10).toISOString()).state, 'idle');
+    assert.equal(byStart.get(time(20).toISOString()).state, 'idle');
+    const at30 = rows.filter((row) => row.started_at_utc === time(30).toISOString());
+    assert.equal(at30.filter((row) => row.state === 'idle' && row.ended_at_utc === null).length, 1);
+    assert.equal(at30.filter((row) => row.state === 'active' && row.duration_seconds === 0).length, 1);
     assert.deepEqual(store.todaySummary(time(0).toISOString(), time(313).toISOString()), {
-      // Idle = flipped slices [12,20] + [22,30] + new idle [32,312], plus the
-      // 2s heartbeat-checkpoint gap [20,22] between the flipped slices,
-      // which the merged (remote 52e98d0) summary bridges as one idle run.
-      // Pre-merge local summary did not bridge it and reported 296.
-      activeSeconds: 10, idleSeconds: 298, unverifiedSeconds: 0,
+      // Idle = the full retroactive episode [10,312] = 302s exactly.
+      activeSeconds: 10, idleSeconds: 302, unverifiedSeconds: 0,
       pendingCount: 3, syncedCount: 0, rejectedCount: 0, productivityPercent: 3,
     });
   } finally { cleanup(); }
@@ -223,9 +221,10 @@ test('already-synced slices are flagged for server reclassify and sent under the
     const byStart = new Map(rows.map((row) => [row.started_at_utc, row]));
     assert.equal(byStart.get(time(0).toISOString()).state, 'active');
     assert.equal(byStart.get(time(0).toISOString()).reclassify_pending, 0);
-    assert.equal(byStart.get(time(12).toISOString()).state, 'idle');
-    assert.equal(byStart.get(time(12).toISOString()).reclassify_pending, 1);
-    assert.ok(syncedIds.includes(byStart.get(time(12).toISOString()).sync_id));
+    // Contiguous checkpoint splits: the flipped slice is [10,20].
+    assert.equal(byStart.get(time(10).toISOString()).state, 'idle');
+    assert.equal(byStart.get(time(10).toISOString()).reclassify_pending, 1);
+    assert.ok(syncedIds.includes(byStart.get(time(10).toISOString()).sync_id));
     const batches = store.pendingBatches(50);
     // Only the reclassified slice is due: the [0,10] slice was already
     // synced and is not reclassified, and the zero-length slice is dropped.
@@ -712,5 +711,59 @@ test('sub-second intervals do not stall sync batches and lease issued_at_utc clo
     assert.equal(batches[0].length, 1);
     assert.equal(batches[0][0].started_at_utc, '2026-01-01T09:00:05.000Z');
     assert.equal(batches[0][0].ended_at_utc, '2026-01-01T09:00:07.000Z');
+  } finally { cleanup(); }
+});
+
+test('companion totals never double-count retroactive idle after long active work', () => {
+  // Overnight audit 2026-12-14: 400s continuous input, then no input,
+  // input returns at 704 (idle episode 304s). Stored intervals are already
+  // backdated to the last input; todaySummary must show active 400 /
+  // idle 304, not the old double-counted 100 / 604.
+  const { engine, store, cleanup } = fixture();
+  try {
+    authorize(engine, 'session-long-active', 'SYSTEM_WORK', true, 30 * 60 * 1000);
+    for (let second = 0; second <= 400; second += 2) {
+      engine.sample('active', time(second), second * 1000);
+    }
+    engine.sample('idle', time(702), 702_000, time(400));
+    engine.sample('active', time(704), 704_000, time(704));
+    const summary = store.todaySummary(time(0).toISOString(), time(704).toISOString());
+    assert.equal(summary.activeSeconds, 400);
+    assert.equal(summary.idleSeconds, 304);
+  } finally { cleanup(); }
+});
+
+test('idle crossing right after a heartbeat checkpoint still reclassifies retroactively', () => {
+  // Overnight audit 2026-12-14: checkpoint closes the open interval, then
+  // the threshold-crossing sample arrives. lastState must carry the
+  // transition so slices since the last input flip to idle.
+  const { engine, store, cleanup } = fixture();
+  try {
+    authorize(engine, 'session-crossing-checkpoint', 'SYSTEM_WORK', true, 30 * 60 * 1000);
+    engine.sample('active', time(0), 0);
+    engine.sample('active', time(400), 400_000);
+    engine.checkpoint('heartbeat_checkpoint');
+    engine.sample('idle', time(702), 702_000, time(400));
+    const summary = store.todaySummary(time(0).toISOString(), time(702).toISOString());
+    assert.equal(summary.activeSeconds, 400);
+    assert.equal(summary.idleSeconds, 302);
+  } finally { cleanup(); }
+});
+
+test('heartbeat checkpoint splits are contiguous with no unknown leak', () => {
+  const { engine, store, cleanup } = fixture();
+  try {
+    authorize(engine, 'session-contiguous', 'SYSTEM_WORK', true, 30 * 60 * 1000);
+    engine.sample('active', time(0), 0);
+    engine.sample('active', time(14), 14_000);
+    engine.checkpoint('heartbeat_checkpoint');
+    engine.sample('active', time(16), 16_000);
+    engine.sample('active', time(30), 30_000);
+    engine.checkpoint('heartbeat_checkpoint');
+    engine.sample('active', time(32), 32_000);
+    engine.sample('active', time(60), 60_000);
+    const summary = store.todaySummary(time(0).toISOString(), time(60).toISOString());
+    assert.equal(summary.activeSeconds, 60);
+    assert.equal(summary.idleSeconds, 0);
   } finally { cleanup(); }
 });

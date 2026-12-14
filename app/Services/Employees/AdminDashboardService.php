@@ -185,11 +185,18 @@ class AdminDashboardService
     /** @return array<string, int> */
     private function officeSummary(): array
     {
-        $query = DB::table('offices')->whereNull('deleted_at');
-        $total = (int) (clone $query)->count('id');
-        $active = (int) (clone $query)->whereIn('status', config('admin_dashboard.office_active_statuses', ['active']))->count('id');
+        $activeStatuses = array_values((array) config('admin_dashboard.office_active_statuses', ['active']));
+        $row = DB::table('offices')->whereNull('deleted_at')
+            ->selectRaw('COUNT(id) AS total')
+            ->when($activeStatuses !== [],
+                fn ($query) => $query->selectRaw(
+                    'COUNT(CASE WHEN status IN ('.implode(',', array_fill(0, count($activeStatuses), '?')).') THEN id END) AS active',
+                    $activeStatuses,
+                ),
+                fn ($query) => $query->selectRaw('0 AS active'))
+            ->first();
 
-        return ['total_offices' => $total, 'active_offices' => $active];
+        return ['total_offices' => (int) ($row->total ?? 0), 'active_offices' => (int) ($row->active ?? 0)];
     }
 
     /** @param callable(): Builder $employeeQuery @param array<string, mixed> $filters @return array<string, mixed> */
@@ -286,6 +293,11 @@ class AdminDashboardService
         }
 
         $overBudget = $employees->count() > 50;
+        if (! $overBudget) {
+            // One batch for the whole set; per-department group totals
+            // below then cost zero queries.
+            $this->productivity->prime($actor, $employees, $first, $last);
+        }
         $rows = [];
         $orgActive = 0;
         $orgIdle = 0;

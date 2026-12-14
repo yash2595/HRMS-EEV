@@ -2,6 +2,8 @@
 
 namespace App\Services\Employees;
 
+use App\Support\RequestMemo;
+
 use App\Models\User;
 use Carbon\CarbonImmutable;
 use DateTimeZone;
@@ -30,7 +32,7 @@ class OfficeHoursSetting
     /** @return array{start: string, end: string, timezone: string}|null Null when no setting is stored. */
     public function get(): ?array
     {
-        if (! Schema::hasTable('system_settings')) {
+        if (! RequestMemo::hasTable('system_settings')) {
             return null;
         }
 

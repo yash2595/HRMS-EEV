@@ -8,6 +8,7 @@ use App\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
+use App\Support\RequestMemo;
 
 class EmployeeScopedAuthorization
 {
@@ -108,6 +109,95 @@ class EmployeeScopedAuthorization
         return $this->employees($actor, $permission, $scopes)->whereKey($employeeId)->exists();
     }
 
+    /**
+     * All reporting descendants (direct + indirect) of the actor. Fails
+     * closed (empty) on a cyclic/oversized reporting graph, matching the
+     * indirect_reports scope.
+     *
+     * @return list<int>
+     */
+    public function descendantEmployeeIds(User $actor): array
+    {
+        // Memoized per request: analytics/approval paths resolve the
+        // reporting subtree once per employee row otherwise (the BFS is
+        // one query per reporting depth, every time).
+        return RequestMemo::remember('scope.descendants.'.$actor->getKey(), function () use ($actor): array {
+            $actorEmployeeId = $this->activeEmployeeId($actor);
+            if ($actorEmployeeId === null || ! RequestMemo::hasTable('reporting_relationships')) {
+                return [];
+            }
+
+            return $this->indirectReportIds($actorEmployeeId, CarbonImmutable::now('UTC'), includeDirect: true) ?? [];
+        });
+    }
+
+    /**
+     * Teams visible through the actor's reporting subtree: teams with at
+     * least one active member among the actor's descendants, plus teams
+     * the actor leads or is a member of. A Manager who is not a team
+     * member still sees their subtree's teams; teams outside the subtree
+     * stay hidden.
+     *
+     * @return list<int>
+     */
+    public function subtreeTeamIds(User $actor): array
+    {
+        return RequestMemo::remember('scope.subtree_teams.'.$actor->getKey(),
+            fn (): array => $this->resolveSubtreeTeamIds($actor));
+    }
+
+    /** @return list<int> */
+    private function resolveSubtreeTeamIds(User $actor): array
+    {
+        $actorEmployeeId = $this->activeEmployeeId($actor);
+        if ($actorEmployeeId === null) {
+            return [];
+        }
+        $now = CarbonImmutable::now('UTC');
+        $descendantIds = $this->descendantEmployeeIds($actor);
+
+        $teamIds = collect();
+        $hasMembershipTables = RequestMemo::hasTable('team_members') && RequestMemo::hasTable('teams');
+        if ($descendantIds !== [] && $hasMembershipTables) {
+            $teamIds = $teamIds->merge(DB::table('team_members as memberships')
+                ->join('teams', 'teams.id', '=', 'memberships.team_id')
+                ->join('employees as members', 'members.id', '=', 'memberships.employee_id')
+                ->whereIn('memberships.employee_id', $descendantIds)
+                ->where('memberships.status', 'active')
+                ->where('memberships.effective_from', '<=', $now)
+                ->where(fn ($query) => $query->whereNull('memberships.effective_to')->orWhere('memberships.effective_to', '>', $now))
+                ->where('teams.status', 'active')->whereNull('teams.deleted_at')
+                ->where('members.status', 'active')->whereNull('members.archived_at')
+                ->whereNull('members.employment_ended_at')
+                ->pluck('memberships.team_id'));
+        }
+
+        // Own membership (active or scheduled, matching the organisation
+        // catalog) and led teams (active or scheduled leadership).
+        if ($hasMembershipTables) {
+            $teamIds = $teamIds->merge(DB::table('team_members as memberships')
+                ->join('teams', 'teams.id', '=', 'memberships.team_id')
+                ->where('memberships.employee_id', $actorEmployeeId)
+                ->whereIn('memberships.status', ['active', 'scheduled'])
+                ->where('memberships.effective_from', '<=', $now)
+                ->where(fn ($query) => $query->whereNull('memberships.effective_to')->orWhere('memberships.effective_to', '>', $now))
+                ->where('teams.status', 'active')->whereNull('teams.deleted_at')
+                ->pluck('memberships.team_id'));
+        }
+        if (RequestMemo::hasTable('team_lead_assignments') && RequestMemo::hasTable('teams')) {
+            $teamIds = $teamIds->merge(DB::table('team_lead_assignments as leadership')
+                ->join('teams', 'teams.id', '=', 'leadership.team_id')
+                ->where('leadership.employee_id', $actorEmployeeId)
+                ->whereIn('leadership.status', ['active', 'scheduled'])
+                ->where('leadership.effective_from', '<=', $now)
+                ->where(fn ($query) => $query->whereNull('leadership.effective_to')->orWhere('leadership.effective_to', '>', $now))
+                ->where('teams.status', 'active')->whereNull('teams.deleted_at')
+                ->pluck('leadership.team_id'));
+        }
+
+        return $teamIds->map(fn ($id): int => (int) $id)->unique()->values()->all();
+    }
+
     public function activeEmployeeId(User $actor): ?int
     {
         if ($actor->relationLoaded('employee')) {
@@ -123,13 +213,15 @@ class EmployeeScopedAuthorization
                 : null;
         }
 
-        $id = Employee::query()
-            ->active()
-            ->whereNull('employment_ended_at')
-            ->where('user_id', $actor->getKey())
-            ->value('id');
+        return RequestMemo::remember('scope.active_employee.'.$actor->getKey(), static function () use ($actor): ?int {
+            $id = Employee::query()
+                ->active()
+                ->whereNull('employment_ended_at')
+                ->where('user_id', $actor->getKey())
+                ->value('id');
 
-        return $id === null ? null : (int) $id;
+            return $id === null ? null : (int) $id;
+        });
     }
 
     private function activePrimaryReportIds(int $managerId, CarbonImmutable $at): Builder
@@ -148,7 +240,21 @@ class EmployeeScopedAuthorization
     }
 
     /** @return list<int>|null Null means the graph was too deep, too large, or cyclic. */
-    private function indirectReportIds(int $managerId, CarbonImmutable $at): ?array
+    private function indirectReportIds(int $managerId, CarbonImmutable $at, bool $includeDirect = false): ?array
+    {
+        // Memoized per request: employees(..., ['indirect_reports']) is
+        // rebuilt inside per-employee authorization checks, and each
+        // rebuild re-walked the reporting BFS (one query per depth).
+        // The effective-at instant only matters at second granularity
+        // within a single request.
+        return RequestMemo::remember(
+            'scope.indirect.'.$managerId.'.'.($includeDirect ? '1' : '0'),
+            fn (): ?array => $this->resolveIndirectReportIds($managerId, $at, $includeDirect),
+        );
+    }
+
+    /** @return list<int>|null */
+    private function resolveIndirectReportIds(int $managerId, CarbonImmutable $at, bool $includeDirect = false): ?array
     {
         $frontier = [$managerId];
         $visited = [$managerId => true];
@@ -179,7 +285,7 @@ class EmployeeScopedAuthorization
                 }
 
                 $visited[$employeeId] = true;
-                if ($depth > 0) {
+                if ($depth > 0 || $includeDirect) {
                     $descendants[] = $employeeId;
                 }
                 $next[] = $employeeId;

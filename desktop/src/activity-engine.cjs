@@ -1,5 +1,5 @@
 class ActivityEngine {
-  constructor({ store, now = () => new Date(), monotonicNow = () => Number(process.hrtime.bigint() / 1_000_000n), uuid = () => crypto.randomUUID(), connectivityState = () => 'unknown', maxClockDriftMs = 120_000, maxSegmentMs = 240_000 }) {
+  constructor({ store, now = () => new Date(), monotonicNow = () => Number(process.hrtime.bigint() / 1_000_000n), uuid = () => crypto.randomUUID(), connectivityState = () => 'unknown', maxClockDriftMs = 30_000, maxSegmentMs = 240_000 }) {
     this.store = store;
     this.now = now;
     this.uuid = uuid;
@@ -20,6 +20,11 @@ class ActivityEngine {
     // whenever tracking genuinely stops (break/lock/suspend/ineligible),
     // never on routine checkpoint/lease-renewal splits.
     this.lastState = null;
+    // End of the last routine checkpoint split. The next interval starts
+    // exactly there (same state, within one sample gap) so heartbeat
+    // checkpoints never leak 0-2s slices into unknown time.
+    this.checkpointEndMs = null;
+    this.checkpointState = null;
   }
 
   setEligibility({ authorized, sessionId, workMode, onBreak = false, connected = true, authorization = null, allowExpiredLease = false }) {
@@ -142,6 +147,15 @@ class ActivityEngine {
       this.activeInterval = false;
     }
     if (!this.activeInterval) {
+      if (intervalStartMs === wall.getTime()
+        && this.checkpointEndMs !== null
+        && this.checkpointState === state
+        && wall.getTime() - this.checkpointEndMs >= 0
+        && wall.getTime() - this.checkpointEndMs <= 6_000) {
+        intervalStartMs = this.checkpointEndMs;
+      }
+      this.checkpointEndMs = null;
+      this.checkpointState = null;
       const effectiveStartMs = this.eligibility.leaseIssuedMs !== null
         ? Math.max(intervalStartMs, this.eligibility.leaseIssuedMs)
         : intervalStartMs;
@@ -162,6 +176,8 @@ class ActivityEngine {
   }
 
   stop(at = this.lastSample?.wall ?? this.now(), reason = 'tracking_stopped') {
+    this.checkpointEndMs = null;
+    this.checkpointState = null;
     if (!this.activeInterval) return;
     this.store.end(this.activeInterval.sessionRef, at.toISOString(), reason);
     this.activeInterval = false;
@@ -169,7 +185,10 @@ class ActivityEngine {
 
   checkpoint(reason = 'synchronization_checkpoint') {
     if (!this.activeInterval) return;
-    this.store.end(this.activeInterval.sessionRef, this.lastSample?.wall?.toISOString() ?? this.now().toISOString(), reason);
+    const endWall = this.lastSample?.wall ?? this.now();
+    this.store.end(this.activeInterval.sessionRef, endWall.toISOString(), reason);
+    this.checkpointEndMs = endWall.getTime();
+    this.checkpointState = this.activeInterval.state;
     this.activeInterval = false;
   }
 

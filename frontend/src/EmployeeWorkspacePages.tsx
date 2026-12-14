@@ -492,7 +492,7 @@ function RequestForm({ kind, onDone }: { kind: 'leave' | 'wfh' | 'overtime' | 'o
   const toApiIso = (value: string) => new Date(value).toISOString().replace(/\.\d{3}Z$/, '+00:00');
   const mutation = useMutation({ mutationFn: async () => {
     if (kind === 'leave') return api('/api/v1/leave/applications', { method: 'POST', body: JSON.stringify({ leave_type_id: Number(form.leave_type_id), starts_on: form.starts_on, ends_on: form.ends_on, reason: form.reason, half_day: form.half_day === 'true', half_day_period: form.half_day === 'true' ? form.half_day_period : null, pay_classification: form.pay_classification || 'paid', supporting_document_id: form.supporting_document_id ? Number(form.supporting_document_id) : null }) });
-    if (kind === 'wfh') return api('/api/v1/wfh-requests', { method: 'POST', body: JSON.stringify({ period_type: 'partial_day', starts_at: toApiIso(form.starts_at), ends_at: toApiIso(form.ends_at), reason: form.reason }) });
+    if (kind === 'wfh') return api('/api/v1/wfh-requests', { method: 'POST', body: JSON.stringify({ period_type: form.wfh_period_type || 'full_day', starts_at: toApiIso(form.starts_at), ends_at: toApiIso(form.ends_at), reason: form.reason }) });
     if (kind === 'overtime') return api('/api/v1/overtime/requests', { method: 'POST', body: JSON.stringify({ attendance_day_id: Number(form.attendance_day_id), attendance_session_ids: selectedSessionIds.map(Number), requested_minutes: Number(form.requested_minutes), reason: form.reason, regular_work_summary: form.regular_work_summary, overtime_work_summary: form.overtime_work_summary }) });
     return api('/api/v1/official-duty-requests', { method: 'POST', body: JSON.stringify({ duty_date: form.duty_date, period_type: form.period_type, work_timezone: form.timezone, purpose: form.purpose, work_description: form.work_description, intervals: [{ starts_at: toApiIso(form.starts_at), ends_at: toApiIso(form.ends_at), visit_location: form.visit_location, work_description: form.work_description }] }) });
   }, onSuccess: () => { setMessage('Request submitted to the server.'); onDone(); }, onError: (error) => setMessage(error instanceof ApiError ? error.message : 'Request failed. Your entries are still available to retry.') });
@@ -523,9 +523,9 @@ function RequestForm({ kind, onDone }: { kind: 'leave' | 'wfh' | 'overtime' | 'o
       <label>Attendance sessions<select required multiple value={selectedSessionIds} disabled={!selectedAttendanceDay} onChange={(e) => setForm({ ...form, attendance_session_ids: Array.from(e.target.selectedOptions, (option) => option.value).join(',') })}>{selectedAttendanceDay?.sessions.map((session) => <option key={session.id} value={session.id}>{session.check_in_at_utc ? formatTimestamp(session.check_in_at_utc) : `Session ${session.id}`}{session.check_out_at_utc ? ` – ${formatTimestamp(session.check_out_at_utc)}` : ' – in progress'}</option>)}</select></label>
       {selectedAttendanceDay && selectedAttendanceDay.sessions.length === 0 && <p className="dashboard-empty role-form-full">No sessions were recorded on this work date.</p>}
     </>}
-    {kind === 'wfh' && <label>Timezone<input value={form.timezone} onChange={(e) => setForm({ ...form, timezone: e.target.value })} /></label>}
+    {kind === 'wfh' && <label>WFH period<select value={form.wfh_period_type || 'full_day'} onChange={(e) => setForm({ ...form, wfh_period_type: e.target.value })}><option value="full_day">Full day</option><option value="partial_day">Partial day (within one shift)</option><option value="multi_day">Multiple days</option></select></label>}
     {kind === 'official' && <><label>Period<select value={form.period_type} onChange={(e) => setForm({ ...form, period_type: e.target.value })}><option value="full_day">Full day</option><option value="partial_day">Partial day</option></select></label><label>Timezone<input value={form.timezone} onChange={(e) => setForm({ ...form, timezone: e.target.value })} /></label></>}
-    {fields[kind].map(([key, label, type]) => <label key={key} className={type === 'textarea' ? 'role-form-full' : undefined}>{label}{type === 'textarea' ? <textarea required={key !== 'work_description' && key !== 'regular_work_summary'} value={form[key] ?? ''} onChange={(e) => setForm({ ...form, [key]: e.target.value })} /> : <input required type={type} min={kind === 'leave' && key === 'starts_on' ? date() : kind === 'leave' && key === 'ends_on' ? form.starts_on : undefined} disabled={kind === 'leave' && key === 'ends_on' && form.half_day === 'true'} value={form[key] ?? ''} onChange={(e) => setForm((s) => ({ ...s, [key]: e.target.value, ...(kind === 'leave' && key === 'starts_on' && s.half_day === 'true' ? { ends_on: e.target.value } : {}) }))} />}</label>)}
+    {fields[kind].map(([key, label, type]) => <label key={key} className={type === 'textarea' ? 'role-form-full' : undefined}>{label}{type === 'textarea' ? <textarea required={key !== 'work_description'} minLength={3} value={form[key] ?? ''} onChange={(e) => setForm({ ...form, [key]: e.target.value })} /> : <input required type={type} min={kind === 'leave' && key === 'starts_on' ? date() : kind === 'leave' && key === 'ends_on' ? form.starts_on : undefined} disabled={kind === 'leave' && key === 'ends_on' && form.half_day === 'true'} value={form[key] ?? ''} onChange={(e) => setForm((s) => ({ ...s, [key]: e.target.value, ...(kind === 'leave' && key === 'starts_on' && s.half_day === 'true' ? { ends_on: e.target.value } : {}) }))} />}</label>)}
     {kind === 'leave' && <p className="status role-form-full">The server calculates working days from your shift, weekly offs, holidays and leave policy. A paid/unpaid split, if allowed by the policy, is shown after submission.</p>}
     <button className="primary-button" disabled={mutation.isPending || (kind === 'overtime' && (attendanceQuery.isPending || attendanceQuery.isError || attendanceDays.length === 0))}>{mutation.isPending ? 'Submitting…' : 'Submit request'}</button>{message && <p role={mutation.isError ? 'alert' : 'status'} className={mutation.isError ? 'status error role-form-full' : 'status role-form-full'}>{message}</p>}
   </form>;
@@ -534,18 +534,21 @@ function RequestForm({ kind, onDone }: { kind: 'leave' | 'wfh' | 'overtime' | 'o
 export function EmployeeWorkspacePage({ item, user }: { item: PageItem; user: CurrentUser }) {
   const paths = useMemo(() => employeeWorkspaceEndpoints(item.path, user.employee?.id), [item.path, user.employee?.id]);
   const liveInterval = item.path === '/notifications' ? 60_000 : ['/attendance', '/tasks'].includes(item.path) ? 45_000 : false;
+  // Per-endpoint failure isolation (overnight audit 2026-12-14): one
+  // failing endpoint must not blank the whole page — its section shows an
+  // error card while the rest renders normally.
   const queries = useQuery({ queryKey: ['employee-page', item.path, paths], queryFn: async () => Promise.all(paths.map(async (path) => {
     try {
-      return { path, payload: await api<PageData>(path) };
+      return { path, payload: await api<PageData>(path), error: null as string | null };
     } catch (error) {
       if (error instanceof ApiError && error.status === 404 && (
         (item.path === '/work-summary' && path.endsWith('/work-summary'))
         || path.includes('/tcr/daily/')
         || path.includes('/salary-documents')
       )) {
-        return { path, payload: { data: [] } };
+        return { path, payload: { data: [] }, error: null as string | null };
       }
-      throw error;
+      return { path, payload: { data: [] }, error: error instanceof ApiError ? error.message : 'This section could not be loaded.' };
     }
   })), enabled: paths.length > 0, refetchInterval: liveInterval, refetchIntervalInBackground: false });
   const client = useQueryClient();
@@ -564,7 +567,7 @@ export function EmployeeWorkspacePage({ item, user }: { item: PageItem; user: Cu
     {queries.isPending && <p role="status" className="dashboard-empty">Loading current records…</p>}{queries.isError && <div role="alert" className="inline-error">{queries.error instanceof ApiError && queries.error.status === 403 ? 'This account cannot access these records in the active workspace.' : 'The service is unavailable. Your current page data was not changed.'}<button onClick={() => void queries.refetch()}>Retry</button></div>}
     {item.path === '/leave-calendar' && <MonthlyCalendarCard filter={filter} />}
     {item.path === '/leave' && leaveTypesPayload && <LeaveTypesCard value={leaveTypesPayload} filter={filter} />}
-    {cardPaths.map(({ path, payload }) => <DataCard key={path} path={path} value={payload} filter={filter} />)}
+    {cardPaths.map(({ path, payload, error }) => error ? <section className="glass-card" key={path}><p role="alert" className="status error">This section could not be loaded: {error}</p><button type="button" className="secondary-button" onClick={() => void queries.refetch()}>Retry</button></section> : <DataCard key={path} path={path} value={payload} filter={filter} />)}
     {item.path === '/policies' && <EmployeePolicyLibrary />}
     {item.path === '/sessions' && <MySessionsPanel />}
     {item.path === '/notifications' && <NotificationActions notifications={notificationList} onChanged={() => void queries.refetch()} />}
@@ -944,6 +947,12 @@ function AttendanceControls({ employeeId, assignedOfficeId, assignedOfficeName, 
     .map((session) => ({ ...session, work_date: day.work_date })));
   const selectedSession = activeSessions.find((session) => String(session.id) === sessionId);
   const activeBreaks = selectedSession?.breaks.filter((item) => item.ended_at_utc === null) ?? [];
+  useEffect(() => {
+    if (!sessionId && activeSessions.length === 1) setSessionId(String(activeSessions[0].id));
+  }, [sessionId, activeSessions]);
+  useEffect(() => {
+    if (!breakId && activeBreaks.length === 1) setBreakId(String(activeBreaks[0].id));
+  }, [breakId, activeBreaks]);
   async function location() {
     try {
       return await captureLoginLocation();
@@ -956,8 +965,29 @@ function AttendanceControls({ employeeId, assignedOfficeId, assignedOfficeName, 
     try {
       let outcomeNote = '';
       if (action === 'start') {
-        const loc = await location();
-        const result = await api<{ data?: { id?: number } }>('/api/v1/attendance/work-sessions', { method: 'POST', body: JSON.stringify({ work_mode: mode, ...(mode === 'office' ? { office_id: assignedOfficeId } : {}), location: loc }) });
+        // Mirror the dashboard flow (overnight audit 2026-12-14): POST
+        // without location first — outside the shift the server needs
+        // none and the browser must not prompt — capture only on a 422
+        // location validation error (inside shift).
+        const postStart = (loc?: Awaited<ReturnType<typeof location>>) =>
+          api<{ data?: { id?: number } }>('/api/v1/attendance/work-sessions', {
+            method: 'POST',
+            body: JSON.stringify({
+              work_mode: mode,
+              activity_mode: 'SYSTEM_WORK',
+              ...(mode === 'office' && assignedOfficeId ? { office_id: assignedOfficeId } : {}),
+              ...(loc ? { location: loc } : {}),
+            }),
+          });
+        let result: Awaited<ReturnType<typeof postStart>>;
+        try {
+          result = await postStart();
+        } catch (error) {
+          const needsLocation = error instanceof ApiError && error.status === 422
+            && Array.isArray(error.errors?.location) && error.errors.location.length > 0;
+          if (!needsLocation) throw error;
+          result = await postStart(await location());
+        }
         if (result.data?.id) setSessionId(String(result.data.id));
       } else if (action === 'end') {
         // The task-wise work summary is mandatory (server 422s without it

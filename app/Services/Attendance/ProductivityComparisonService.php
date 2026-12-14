@@ -6,6 +6,7 @@ use App\Models\Department;
 use App\Models\Employee;
 use App\Models\Team;
 use App\Models\User;
+use App\Support\RequestMemo;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -24,8 +25,9 @@ use Illuminate\Support\Facades\DB;
  * Scoping reuses the existing attendance visibility rules
  * (AttendanceAuthorization::viewableEmployees):
  * - Admin / HR (view.all): every team and department.
- * - Manager / Team Leader: only the teams they lead, and only the
- *   departments that contain employees they may view.
+ * - Manager / Team Leader: teams they lead or that contain members of
+ *   their reporting subtree, and only the departments that contain
+ *   employees they may view.
  * - Employee (view-own only): no comparison rows (comparing other people
  *   is outside their visibility); the response is an empty list with a note.
  *
@@ -50,12 +52,17 @@ class ProductivityComparisonService
         [$first, $last] = $this->monthBounds($month, $timezone);
 
         $teams = $this->visibleTeams($actor);
+        $membersByTeam = [];
+        foreach ($teams as $team) {
+            $membersByTeam[(int) $team->getKey()] = $this->visibleTeamMembers($actor, (int) $team->getKey());
+        }
+        $this->primeWithinBudget($actor, array_values($membersByTeam), $first, $last);
         $budget = self::MAX_EMPLOYEES_PER_REQUEST;
         $rows = [];
         $orgActive = 0;
         $orgIdle = 0;
         foreach ($teams as $team) {
-            $members = $this->visibleTeamMembers($actor, (int) $team->getKey());
+            $members = $membersByTeam[(int) $team->getKey()];
             $row = $this->groupRow($actor, $members, $first, $last, $timezone, $budget);
             $budget = $row['_budget_left'];
             unset($row['_budget_left']);
@@ -74,7 +81,7 @@ class ProductivityComparisonService
         }
 
         return $this->rankedResponse($rows, $orgActive, $orgIdle, $first, $last,
-            $teams->isEmpty() ? 'No teams are visible to this account — employees see their own analytics only; Managers and Team Leaders see the teams they lead.' : null);
+            $teams->isEmpty() ? 'No teams are visible to this account — employees see their own analytics only; Managers and Team Leaders see teams they lead or that contain their reporting subtree.' : null);
     }
 
     /** @return array<string, mixed> */
@@ -84,13 +91,20 @@ class ProductivityComparisonService
         [$first, $last] = $this->monthBounds($month, $timezone);
 
         $departments = $this->visibleDepartments($actor);
+        // Viewable employees fetched once (with designation) and grouped
+        // in PHP, instead of one whereHas query per department.
+        $viewableByDepartment = $departments->isEmpty() ? collect()
+            : $this->attendance->viewableEmployees($actor)->with('designation')->get()
+                ->groupBy(fn (Employee $e) => $e->designation?->department_id);
+        $this->primeWithinBudget($actor, $departments
+            ->map(fn (Department $department) => $viewableByDepartment->get($department->getKey(), collect()))
+            ->all(), $first, $last);
         $budget = self::MAX_EMPLOYEES_PER_REQUEST;
         $rows = [];
         $orgActive = 0;
         $orgIdle = 0;
         foreach ($departments as $department) {
-            $members = $this->attendance->viewableEmployees($actor)
-                ->whereHas('designation', fn ($q) => $q->where('department_id', $department->getKey()))->get();
+            $members = $viewableByDepartment->get($department->getKey(), collect());
             $row = $this->groupRow($actor, $members, $first, $last, $timezone, $budget);
             $budget = $row['_budget_left'];
             unset($row['_budget_left']);
@@ -108,6 +122,27 @@ class ProductivityComparisonService
 
         return $this->rankedResponse($rows, $orgActive, $orgIdle, $first, $last,
             $departments->isEmpty() ? 'No departments are visible to this account — employees see their own analytics only; Managers and Team Leaders see departments of employees they may view.' : null);
+    }
+
+    /**
+     * Batch-fetch activity rows for exactly the groups that will be
+     * aggregated (same budget walk as the row loop), so each groupRow()
+     * then costs zero queries.
+     *
+     * @param  list<Collection<int, Employee>>  $groups
+     */
+    private function primeWithinBudget(User $actor, array $groups, CarbonImmutable $first, CarbonImmutable $last): void
+    {
+        $budget = self::MAX_EMPLOYEES_PER_REQUEST;
+        $union = collect();
+        foreach ($groups as $members) {
+            if ($members->count() > $budget) {
+                continue;
+            }
+            $budget -= $members->count();
+            $union = $union->merge($members);
+        }
+        $this->aggregator->prime($actor, $union->unique('id')->values(), $first, $last);
     }
 
     /**
@@ -193,22 +228,21 @@ class ProductivityComparisonService
     private function visibleTeams(User $actor): Collection
     {
         if ($this->isOrgViewer($actor)) {
-            return Team::query()->where('status', 'active')->orderBy('name')->get();
+            return Team::query()->with('department')->where('status', 'active')->orderBy('name')->get();
         }
 
-        $leaderId = app(\App\Services\Employees\EmployeeScopedAuthorization::class)->activeEmployeeId($actor);
-        if ($leaderId === null || ! DB::getSchemaBuilder()->hasTable('team_lead_assignments')) {
+        $scope = app(\App\Services\Employees\EmployeeScopedAuthorization::class);
+        // Employees (view-own only) get no comparison rows; Managers and
+        // Team Leaders see led teams plus teams containing members of
+        // their reporting subtree (a Manager need not be a team member).
+        if (! $scope->hasPermission($actor, 'attendance.history.view.department')
+            && ! $scope->hasPermission($actor, 'attendance.history.view.team')) {
             return collect();
         }
-        $now = CarbonImmutable::now('UTC');
-        $teamIds = DB::table('team_lead_assignments')
-            ->where('employee_id', $leaderId)->whereIn('status', ['active', 'scheduled'])
-            ->where('effective_from', '<=', $now)
-            ->where(fn ($q) => $q->whereNull('effective_to')->orWhere('effective_to', '>', $now))
-            ->pluck('team_id')->all();
+        $teamIds = $scope->subtreeTeamIds($actor);
 
         return $teamIds === [] ? collect()
-            : Team::query()->whereIn('id', $teamIds)->where('status', 'active')->orderBy('name')->get();
+            : Team::query()->with('department')->whereIn('id', $teamIds)->where('status', 'active')->orderBy('name')->get();
     }
 
     /** @return Collection<int, Department> */
@@ -231,11 +265,45 @@ class ProductivityComparisonService
     private function visibleTeamMembers(User $actor, int $teamId): Collection
     {
         $members = $this->teamMembers($teamId);
-        $viewable = $this->attendance->viewableEmployees($actor);
+        if ($this->isOrgViewer($actor) || $this->isTeamLeader($actor, $teamId)) {
+            return $members->values();
+        }
+        $scope = app(\App\Services\Employees\EmployeeScopedAuthorization::class);
+        $subtreeIds = $scope->descendantEmployeeIds($actor);
+        $actorEmployeeId = $scope->activeEmployeeId($actor);
+        if ($actorEmployeeId !== null) {
+            $subtreeIds[] = $actorEmployeeId;
+        }
+        // One query for the viewable subset of this team, instead of an
+        // exists() round trip per member.
+        $viewableIds = $this->attendance->viewableEmployees($actor)
+            ->whereIn('employees.id', $members->pluck('id')->all())
+            ->pluck('employees.id')->map(static fn ($id): int => (int) $id)->all();
 
-        // Clone per check: whereKey mutates the builder, so reusing one
-        // instance across filter() iterations would AND the ids together.
-        return $members->filter(fn (Employee $e): bool => (clone $viewable)->whereKey($e->getKey())->exists())->values();
+        return $members->filter(fn (Employee $e): bool => in_array((int) $e->getKey(), $subtreeIds, true)
+            || in_array((int) $e->getKey(), $viewableIds, true))->values();
+    }
+
+    private function isTeamLeader(User $actor, int $teamId): bool
+    {
+        return RequestMemo::remember('analytics.team_leader.'.$actor->getKey().'.'.$teamId,
+            fn (): bool => $this->resolveIsTeamLeader($actor, $teamId));
+    }
+
+    private function resolveIsTeamLeader(User $actor, int $teamId): bool
+    {
+        $leaderId = app(\App\Services\Employees\EmployeeScopedAuthorization::class)->activeEmployeeId($actor);
+        if ($leaderId === null || ! RequestMemo::hasTable('team_lead_assignments')) {
+            return false;
+        }
+        $now = CarbonImmutable::now('UTC');
+
+        return DB::table('team_lead_assignments')
+            ->where('team_id', $teamId)->where('employee_id', $leaderId)
+            ->whereIn('status', ['active', 'scheduled'])
+            ->where('effective_from', '<=', $now)
+            ->where(fn ($q) => $q->whereNull('effective_to')->orWhere('effective_to', '>', $now))
+            ->exists();
     }
 
     /** @return Collection<int, Employee> */
@@ -255,7 +323,11 @@ class ProductivityComparisonService
 
     private function isOrgViewer(User $actor): bool
     {
-        return $this->attendance->viewableEmployees($actor)->count() > 0
-            && app(\App\Services\Employees\EmployeeScopedAuthorization::class)->hasPermission($actor, 'attendance.history.view.all');
+        // Memoized per request; permission check first (request-cached,
+        // no query) so non-org viewers never pay the count query. This
+        // was re-run per team/member in the analytics loops.
+        return RequestMemo::remember('analytics.org_viewer.'.$actor->getKey(), fn (): bool =>
+            app(\App\Services\Employees\EmployeeScopedAuthorization::class)->hasPermission($actor, 'attendance.history.view.all')
+            && $this->attendance->viewableEmployees($actor)->count() > 0);
     }
 }

@@ -145,6 +145,7 @@ export function PolicyManagement() {
 }
 
 export function EmployeePolicyLibrary() {
+  const [openError, setOpenError] = useState('');
   const query = useQuery({ queryKey: ['employee-policy-library'], queryFn: () => api<PolicyPayload>('/api/v1/onboarding/policies') });
   const policies = query.data?.data?.policies ?? [];
   return <section className="glass-card employee-data-card policy-library">
@@ -152,6 +153,7 @@ export function EmployeePolicyLibrary() {
     <p>Published policies are available only to signed-in, authorized employees.</p>
     {query.isPending && <p role="status" className="dashboard-empty">Loading company policies…</p>}
     {query.isError && <p className="status error" role="alert">Company policies could not be loaded.</p>}
+    {openError && <p className="status error" role="alert">{openError}</p>}
     {query.data && policies.length === 0 && <p className="dashboard-empty">No published policies are available.</p>}
     {policies.map((policy) => {
       const path = policyContentPath(policy.content_url);
@@ -166,7 +168,7 @@ export function EmployeePolicyLibrary() {
               window.open(url, '_blank', 'noopener,noreferrer');
               window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
             }).catch((err) => {
-              window.alert(err instanceof ApiError ? err.message : 'Unable to open policy PDF.');
+              setOpenError(err instanceof ApiError ? err.message : 'Unable to open policy PDF.');
             });
           }}>Open private policy PDF</button>}
         {!path && <p className="status error" role="alert">The policy returned an invalid private content path.</p>}

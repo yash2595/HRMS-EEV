@@ -2,6 +2,8 @@
 
 namespace App\Services\Attendance;
 
+use App\Support\RequestMemo;
+
 use App\Models\AttendanceDay;
 use App\Models\Employee;
 use App\Models\User;
@@ -224,7 +226,7 @@ class AdminAttendanceVisibilityService
             ->get(['attendance_session_id', 'started_at_utc', 'ended_at_utc'])
             ->groupBy('attendance_session_id');
 
-        $modesBySession = ($sessionIds === [] || ! Schema::hasTable('attendance_work_mode_intervals'))
+        $modesBySession = ($sessionIds === [] || ! RequestMemo::hasTable('attendance_work_mode_intervals'))
             ? collect()
             : DB::table('attendance_work_mode_intervals')
                 ->whereIn('attendance_session_id', $sessionIds)
@@ -335,7 +337,7 @@ class AdminAttendanceVisibilityService
         $from = (string) ($filters['from'] ?? CarbonImmutable::now($tz)->subDays(6)->toDateString());
         $to = (string) ($filters['to'] ?? $today);
 
-        $exceptions = Schema::hasTable('attendance_exceptions')
+        $exceptions = RequestMemo::hasTable('attendance_exceptions')
             ? DB::table('attendance_exceptions as ex')
                 ->join('attendance_days as ad', 'ad.id', '=', 'ex.attendance_day_id')
                 ->join('employees as e', 'e.id', '=', 'ex.employee_id')
@@ -356,7 +358,7 @@ class AdminAttendanceVisibilityService
 
         $missingTcr = [];
         $pendingTcr = [];
-        if (Schema::hasTable('daily_tcr_reports')) {
+        if (RequestMemo::hasTable('daily_tcr_reports')) {
             $pendingTcr = DB::table('daily_tcr_reports as tcr')
                 ->join('employees as e', 'e.id', '=', 'tcr.employee_id')
                 ->join('users as u', 'u.id', '=', 'e.user_id')
@@ -636,10 +638,10 @@ class AdminAttendanceVisibilityService
             ->leftJoin('designations as des', 'des.id', '=', 'e.designation_id')
             ->leftJoin('departments as d', 'd.id', '=', 'des.department_id')
             ->where('e.status', 'active')
-            ->when(Schema::hasColumn('employees', 'archived_at'), fn ($q) => $q->whereNull('e.archived_at'))
+            ->when(RequestMemo::hasColumn('employees', 'archived_at'), fn ($q) => $q->whereNull('e.archived_at'))
             ->when(isset($filters['employee_id']), fn ($q) => $q->where('e.id', (int) $filters['employee_id']))
             ->when(isset($filters['department_id']), fn ($q) => $q->where('d.id', (int) $filters['department_id']))
-            ->when(isset($filters['manager_id']) && Schema::hasTable('employee_reporting_assignments'), function ($q) use ($filters): void {
+            ->when(isset($filters['manager_id']) && RequestMemo::hasTable('employee_reporting_assignments'), function ($q) use ($filters): void {
                 $q->whereExists(function ($sub) use ($filters): void {
                     $sub->selectRaw('1')->from('employee_reporting_assignments as era')
                         ->whereColumn('era.employee_id', 'e.id')
@@ -647,7 +649,7 @@ class AdminAttendanceVisibilityService
                         ->whereNull('era.effective_to');
                 });
             })
-            ->when(isset($filters['project_id']) && Schema::hasTable('project_allocations'), function ($q) use ($filters): void {
+            ->when(isset($filters['project_id']) && RequestMemo::hasTable('project_allocations'), function ($q) use ($filters): void {
                 $q->whereExists(function ($sub) use ($filters): void {
                     $sub->selectRaw('1')->from('project_allocations as pa')
                         ->whereColumn('pa.employee_id', 'e.id')
@@ -708,21 +710,21 @@ class AdminAttendanceVisibilityService
             ->get(['attendance_session_id', 'started_at_utc', 'ended_at_utc'])
             ->groupBy('attendance_session_id');
 
-        $reconciliationsByDay = ($dayIds === [] || ! Schema::hasTable('attendance_reconciliations'))
+        $reconciliationsByDay = ($dayIds === [] || ! RequestMemo::hasTable('attendance_reconciliations'))
             ? collect()
             : DB::table('attendance_reconciliations')
                 ->whereIn('attendance_day_id', $dayIds)
                 ->get()
                 ->keyBy('attendance_day_id');
 
-        $exceptionsByDay = ($dayIds === [] || ! Schema::hasTable('attendance_exceptions'))
+        $exceptionsByDay = ($dayIds === [] || ! RequestMemo::hasTable('attendance_exceptions'))
             ? collect()
             : DB::table('attendance_exceptions')
                 ->whereIn('attendance_day_id', $dayIds)
                 ->get(['id', 'attendance_day_id', 'exception_code', 'status'])
                 ->groupBy('attendance_day_id');
 
-        $leaves = Schema::hasTable('leave_applications')
+        $leaves = RequestMemo::hasTable('leave_applications')
             ? DB::table('leave_applications')
                 ->whereIn('employee_id', $employeeIds)
                 ->where('status', 'approved')
@@ -735,7 +737,7 @@ class AdminAttendanceVisibilityService
         $fromUtc = CarbonImmutable::parse($from, $tz)->startOfDay()->utc()->format('Y-m-d H:i:s');
         $toUtc = CarbonImmutable::parse($to, $tz)->endOfDay()->utc()->format('Y-m-d H:i:s');
 
-        $wfh = Schema::hasTable('employee_wfh_requests')
+        $wfh = RequestMemo::hasTable('employee_wfh_requests')
             ? DB::table('employee_wfh_requests')
                 ->whereIn('employee_id', $employeeIds)
                 ->where('status', 'approved')
@@ -746,7 +748,7 @@ class AdminAttendanceVisibilityService
                 ->groupBy('employee_id')
             : collect();
 
-        $od = (Schema::hasTable('official_duty_requests') && Schema::hasTable('official_duty_intervals'))
+        $od = (RequestMemo::hasTable('official_duty_requests') && RequestMemo::hasTable('official_duty_intervals'))
             ? DB::table('official_duty_requests as requests')
                 ->join('official_duty_intervals as intervals', 'intervals.official_duty_request_id', '=', 'requests.id')
                 ->whereIn('requests.employee_id', $employeeIds)
@@ -757,7 +759,7 @@ class AdminAttendanceVisibilityService
                 ->groupBy('employee_id')
             : collect();
 
-        $holidays = Schema::hasTable('holidays')
+        $holidays = RequestMemo::hasTable('holidays')
             ? DB::table('holidays')
                 ->where('status', 'active')
                 ->whereBetween('holiday_date', [$from, $to])

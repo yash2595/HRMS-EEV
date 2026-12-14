@@ -1255,7 +1255,7 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             ->where('attendance_session_id', $sessId)->where('mode', 'NON_SYSTEM_WORK')->count());
 
         // With count_grace_period_as_tracked = true, SYSTEM_WORK runs to
-        // last heartbeat + freshness (90s) + grace (180s) before the gap,
+        // last heartbeat + freshness (180s) + grace (180s) before the gap,
         // and the session still stays open.
         config()->set('desktop.count_grace_period_as_tracked', true);
         $secondSessionId = DB::table('attendance_sessions')->insertGetId([
@@ -1274,7 +1274,7 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         $interval2 = DB::table('attendance_work_mode_intervals')->where('id', $intId2)->first();
         $this->assertSame('heartbeat_lost', $interval2->ended_reason);
         $this->assertSame(
-            $lastHb->addSeconds(270)->format('Y-m-d H:i:s'),
+            $lastHb->addSeconds(360)->format('Y-m-d H:i:s'),
             CarbonImmutable::parse($interval2->ended_at_utc)->format('Y-m-d H:i:s'),
         );
         $gap2 = DB::table('attendance_work_mode_intervals')
@@ -1317,21 +1317,24 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         $dayId = DB::table('attendance_days')->insertGetId([
             'employee_id' => $empId, 'work_date' => $workDate, 'work_timezone' => 'Asia/Kolkata', 'status' => 'present',
         ]);
-        // Checked in 60 minutes ago: the summary may claim at most 60 minutes.
+        // Checked in 59 minutes ago: the summary may claim at most ~60
+        // minutes (elapsed rounds up, so 60 would already allow 61).
         $sessId = DB::table('attendance_sessions')->insertGetId([
             'attendance_day_id' => $dayId, 'employee_id' => $empId, 'session_number' => 1,
-            'check_in_at_utc' => $now->subMinutes(60)->format('Y-m-d H:i:s.u'),
+            'check_in_at_utc' => $now->subMinutes(59)->format('Y-m-d H:i:s.u'),
             'work_mode' => 'remote', 'status' => 'active',
         ]);
 
         $projectId = DB::table('projects')->insertGetId(['name' => 'Logout Project', 'project_code' => 'LO-1']);
-        $taskId = DB::table('project_tasks')->insertGetId(['project_id' => $projectId, 'title' => 'Logout task', 'task_code' => 'LO-T1']);
+        // Directly assigned to the employee but NO project_task_assignments
+        // row: the clock-out summary must still accept the employee's own
+        // task (2026-12-14 role-flow check).
+        $taskId = DB::table('project_tasks')->insertGetId([
+            'project_id' => $projectId, 'title' => 'Logout task', 'task_code' => 'LO-T1',
+            'assigned_employee_id' => $empId,
+        ]);
         DB::table('project_members')->insert([
             'project_id' => $projectId, 'employee_id' => $empId, 'status' => 'active',
-            'effective_from_utc' => $now->subDay()->format('Y-m-d H:i:s.u'),
-        ]);
-        DB::table('project_task_assignments')->insert([
-            'project_task_id' => $taskId, 'employee_id' => $empId, 'assigned_by_user_id' => $empUser->id,
             'effective_from_utc' => $now->subDay()->format('Y-m-d H:i:s.u'),
         ]);
 
@@ -1886,6 +1889,64 @@ class SystemWorkDesktopEnforcementTest extends TestCase
             ->get('desktop:session-handoff:active-session:'.$fixture['device_id']);
         $this->assertIsArray($binding);
         $this->assertTrue($binding['confirmed']);
+    }
+
+
+    public function test_transient_binding_validation_failure_preserves_confirmed_binding(): void
+    {
+        // Slow-DB flip (2026-12-14): the portal session row is still
+        // active but its pulse timestamp is stale, so binding validation
+        // fails for this heartbeat. Self-heal must NOT overwrite the
+        // confirmed binding with an unconfirmed one — that turned a
+        // transient flip into a real disconnect. Once the pulse is fresh
+        // again the same binding validates with no re-link.
+        $fixture = $this->bindingResilienceFixture('transient');
+        $this->putConfirmedBinding($fixture);
+        DB::table('system_access_sessions')->where('id', $fixture['access_session_id'])
+            ->update(['updated_at' => CarbonImmutable::now('UTC')->subHours(5)->format('Y-m-d H:i:s.u')]);
+        $service = app(\App\Services\Desktop\DesktopDeviceService::class);
+        $device = \App\Models\DesktopDevice::query()->findOrFail($fixture['device_id']);
+        $payload = [
+            'activity_state' => 'unknown',
+            'client_time_utc' => CarbonImmutable::now('UTC')->format('Y-m-d\TH:i:s.u\Z'),
+            'system_access_session_id' => 0,
+        ];
+
+        $response = $service->heartbeat($fixture['user']->fresh(), $device->fresh(), $payload, 202);
+        $this->assertFalse($response['browser_session_active']);
+        $this->assertNull($response['pending_handoff_code']);
+        $binding = \Illuminate\Support\Facades\Cache::store('database')
+            ->get('desktop:session-handoff:active-session:'.$fixture['device_id']);
+        $this->assertIsArray($binding);
+        $this->assertTrue($binding['confirmed']);
+        $this->assertSame($fixture['access_session_id'], $binding['system_access_session_id']);
+
+        DB::table('system_access_sessions')->where('id', $fixture['access_session_id'])
+            ->update(['updated_at' => CarbonImmutable::now('UTC')->format('Y-m-d H:i:s.u')]);
+        $response = $service->heartbeat($fixture['user']->fresh(), $device->fresh(), $payload, 202);
+        $this->assertTrue($response['browser_session_active']);
+    }
+
+    public function test_pending_handoff_ttl_is_at_least_600_seconds(): void
+    {
+        // Even if config is lowered, a pending handoff must survive a slow
+        // round trip (observed expiring at ~90s under load).
+        config(['desktop.session_handoff_ttl_seconds' => 90]);
+        $fixture = $this->bindingResilienceFixture('ttl');
+        $service = app(\App\Services\Desktop\DesktopDeviceService::class);
+        $device = \App\Models\DesktopDevice::query()->findOrFail($fixture['device_id']);
+        $response = $service->heartbeat($fixture['user']->fresh(), $device->fresh(), [
+            'activity_state' => 'unknown',
+            'client_time_utc' => CarbonImmutable::now('UTC')->format('Y-m-d\TH:i:s.u\Z'),
+            'system_access_session_id' => 0,
+        ], 202);
+        $this->assertIsString($response['pending_handoff_code']);
+        $handoff = \Illuminate\Support\Facades\Cache::store('database')
+            ->get('desktop:session-handoff:code:'.hash('sha256', $response['pending_handoff_code']));
+        $this->assertIsArray($handoff);
+        $expiresIn = CarbonImmutable::parse($handoff['expires_at_utc'])->getTimestamp()
+            - CarbonImmutable::now('UTC')->getTimestamp();
+        $this->assertGreaterThanOrEqual(590, $expiresIn);
     }
 
     public function test_after_hours_office_session_heartbeat_authorizes_collection_without_location(): void

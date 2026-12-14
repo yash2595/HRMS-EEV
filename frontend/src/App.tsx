@@ -179,7 +179,11 @@ const navigation: Record<Role, NavItem[]> = {
     { label: 'Monthly Analytics', path: '/monthly-analytics', icon: 'bars', group: 'Governance' },
     { label: 'Team Comparison', path: '/team-comparison', icon: 'bars', group: 'Governance' },
     { label: 'Location exemptions', path: '/location-exemptions', icon: 'lock', group: 'Governance' },
+    { label: 'Holiday Calendar', path: '/holiday-calendar', icon: 'doc', group: 'Governance' },
+    { label: 'Shifts', path: '/shifts', icon: 'clock', group: 'Governance' },
     { label: 'Notifications', path: '/notifications', icon: 'bell', endpoint: '/api/v1/notifications', group: 'Workspace' },
+    { label: 'Profile', path: '/profile', icon: 'usr', group: 'Workspace' },
+    { label: 'Security', path: '/security', icon: 'lock', group: 'Workspace' },
     { label: 'Sessions & devices', path: '/sessions', icon: 'shield', group: 'Workspace' },
     { label: 'AI Assistant', path: '/assistant', icon: 'sparkle', group: 'Workspace' },
   ],
@@ -194,6 +198,9 @@ const navigation: Record<Role, NavItem[]> = {
     { label: 'Idle Exceptions', path: '/idle-exceptions', icon: 'clock', group: 'Operations' },
     { label: 'Finance', path: '/finance', icon: 'coins', group: 'Operations' },
     { label: 'Approvals', path: '/approvals', icon: 'ok', endpoint: '/api/v1/approvals', group: 'Operations' },
+    { label: 'Leave Management', path: '/leave', icon: 'calok', group: 'Operations' },
+    { label: 'Performance', path: '/performance', icon: 'trend', group: 'Operations' },
+    { label: 'Assets', path: '/assets', icon: 'box', group: 'Operations' },
     { label: 'Offices', path: '/offices', icon: 'building', group: 'Infrastructure' },
     { label: 'Devices', path: '/devices', icon: 'mon', group: 'Infrastructure' },
     { label: 'Shifts', path: '/shifts', icon: 'clock', group: 'Infrastructure' },
@@ -208,6 +215,9 @@ const navigation: Record<Role, NavItem[]> = {
     { label: 'Automation', path: '/automations', icon: 'bolt', group: 'System' },
     { label: 'Settings', path: '/settings', icon: 'gear', group: 'System' },
     { label: 'Location exemptions', path: '/location-exemptions', icon: 'lock', group: 'System' },
+    { label: 'Bulk Import', path: '/import', icon: 'cloud', group: 'System' },
+    { label: 'Profile', path: '/profile', icon: 'usr', group: 'System' },
+    { label: 'Security', path: '/security', icon: 'lock', group: 'System' },
     { label: 'Notifications', path: '/notifications', icon: 'bell', endpoint: '/api/v1/notifications', group: 'System' },
     { label: 'Sessions & devices', path: '/sessions', icon: 'shield', group: 'System' },
     { label: 'AI Assistant', path: '/assistant', icon: 'sparkle', group: 'System' },
@@ -244,7 +254,7 @@ function ResourcePage({ item, role, user }: { item: NavItem; role: Role; user: C
   if (item.path === '/policy-settings') return <AdminPolicyManagementPage />;
   if (item.path === '/holiday-calendar') return <HolidayCalendarPage />;
   if (item.path === '/idle-exceptions') return <IdleExceptionsPage role={role} />;
-  if (role === 'Employee') return <EmployeeWorkspacePage item={item} user={user} />;
+  if (role === 'Employee' || item.path === '/profile' || item.path === '/security') return <EmployeeWorkspacePage item={item} user={user} />;
   return <RoleWorkspacePage role={role} item={item} />;
 }
 
@@ -461,7 +471,7 @@ function WorkspaceSelection({ user, onSelect, busy }: { user: CurrentUser; onSel
   </AuthPanel>;
 }
 
-export function DesktopHandoffNotice({ handoff, availableDevices, canPair, desktopHeartbeatFresh, readinessState, handoffError, retryAt = 0, connectStatus, connectError, connectLaunchUrl, allowConnectWithoutDevice = false, onConnect }: { handoff: DesktopHandoff | null; availableDevices: { id: number; name: string }[]; canPair: boolean; desktopHeartbeatFresh: boolean; readinessState?: string; handoffError?: string; retryAt?: number; connectStatus: DesktopConnectStatus; connectError: string; connectLaunchUrl: string | null; allowConnectWithoutDevice?: boolean; onConnect: (deviceId?: number) => void }) {
+export function DesktopHandoffNotice({ handoff, availableDevices, canPair, desktopHeartbeatFresh, readinessState, handoffError, retryAt = 0, connectStatus, connectError, connectLaunchUrl, allowConnectWithoutDevice = false, onConnect, onCancelConnect }: { handoff: DesktopHandoff | null; availableDevices: { id: number; name: string }[]; canPair: boolean; desktopHeartbeatFresh: boolean; readinessState?: string; handoffError?: string; retryAt?: number; connectStatus: DesktopConnectStatus; connectError: string; connectLaunchUrl: string | null; allowConnectWithoutDevice?: boolean; onConnect: (deviceId?: number) => void; onCancelConnect?: () => void }) {
   const [deviceId, setDeviceId] = useState('');
   const [copiedUrl, setCopiedUrl] = useState('');
   const [handoffClock, setHandoffClock] = useState(Date.now);
@@ -515,7 +525,7 @@ export function DesktopHandoffNotice({ handoff, availableDevices, canPair, deskt
   return <section className="desktop-handoff" aria-label="Desktop companion status">
     <div><strong>Desktop companion</strong><p role="status">{message}</p></div>
     {canPair && !connecting && <button type="button" className="primary-button" disabled={cooldownSeconds > 0 || (needsDeviceSelection && !deviceId && !allowConnectWithoutDevice) || handoff.status === 'checking'} onClick={() => onConnect(deviceId ? Number(deviceId) : undefined)}>{cooldownSeconds > 0 ? `Retry in ${cooldownSeconds}s` : handoff.status === 'checking' ? 'Checking…' : 'Connect EEV Desktop'}</button>}
-    {canPair && connecting && <button type="button" className="primary-button" disabled>Connecting…</button>}
+    {canPair && connecting && <><button type="button" className="primary-button" disabled>Connecting…</button>{onCancelConnect && <button type="button" className="text-button" onClick={onCancelConnect}>Cancel</button>}</>}
     {!canPair && <p className="status">Desktop pairing needs the manage-own-devices permission for this workspace.</p>}
     {connectError && !connecting && <p className="inline-error" role="alert">{connectError}</p>}
     {copyLaunchUrl && (connecting || connectStatus === 'failed') && <div className="desktop-actions"><button type="button" className="text-button" onClick={() => void copyLink(copyLaunchUrl, 'Desktop link')}>Link not opening? Copy it</button></div>}
@@ -606,7 +616,10 @@ export function App() {
   const desktopReadinessQuery = useQuery({
     queryKey: ['desktop-readiness-status'],
     queryFn: () => api<{ data?: { connected?: boolean; state?: string; code?: string | null; message?: string; last_heartbeat_at_utc?: string | null; device_id?: number | null; max_age_seconds?: number } }>('/api/v1/desktop/status'),
-    enabled: Boolean(user && !user.initial_setup_required && role === 'Employee' && onboardingAllowed),
+    // Every role can pair + clock in (TL/Manager dual-role); gating this to
+    // Employee left the banner permanently "not connected" for other roles
+    // and looped auto-handoff issuance (overnight audit 2026-12-14).
+    enabled: Boolean(user && !user.initial_setup_required && onboardingAllowed && workspace?.permissions.includes('desktop.devices.manage-own')),
     staleTime: 5_000,
     refetchInterval: (query) => query.state.data?.data?.connected === true ? 15_000 : 2_500,
     refetchIntervalInBackground: false,
@@ -1147,7 +1160,7 @@ export function App() {
               ref={searchInputRef}
               type="search"
               value={searchTerm}
-              placeholder={role === 'HR' ? 'Search employees, onboarding, leaves, policies…' : role === 'Admin' ? 'Search employees, offices, devices, reports…' : 'Search projects, tasks, attendance, pages…'}
+              placeholder="Search pages…"
               aria-label="Search portal"
               onFocus={() => setSearchOpen(true)}
               onBlur={() => window.setTimeout(() => setSearchOpen(false), 180)}
@@ -1230,7 +1243,7 @@ export function App() {
       </header>
       {(switchError || logoutError) && <p className="inline-error" role="alert">{switchError || logoutError}</p>}
       <main className="content-panel">
-        <DesktopHandoffNotice handoff={desktopHandoff ?? restoredDesktopHandoff} availableDevices={activeDesktopDevices.map((device) => ({ id: device.id, name: `${device.device_name} (Device ${device.id})` }))} canPair={workspace!.permissions.includes('desktop.devices.manage-own')} desktopHeartbeatFresh={desktopHeartbeatFresh} readinessState={connectedToDifferentDevice ? 'device_mismatch' : readinessData?.state ?? (desktopReadinessQuery.isPending ? 'checking' : undefined)} handoffError={desktopHandoffError} retryAt={desktopHandoffRetryAt} connectStatus={desktopConnect.status} connectError={desktopConnect.error} connectLaunchUrl={desktopConnect.launchUrl} allowConnectWithoutDevice={isDesktopAbandoned(readinessData)} onConnect={handleDesktopConnect} />
+        <DesktopHandoffNotice handoff={desktopHandoff ?? restoredDesktopHandoff} availableDevices={activeDesktopDevices.map((device) => ({ id: device.id, name: `${device.device_name} (Device ${device.id})` }))} canPair={workspace!.permissions.includes('desktop.devices.manage-own')} desktopHeartbeatFresh={desktopHeartbeatFresh} readinessState={connectedToDifferentDevice ? 'device_mismatch' : readinessData?.state ?? (desktopReadinessQuery.isPending ? 'checking' : undefined)} handoffError={desktopHandoffError} retryAt={desktopHandoffRetryAt} connectStatus={desktopConnect.status} connectError={desktopConnect.error} connectLaunchUrl={desktopConnect.launchUrl} allowConnectWithoutDevice={isDesktopAbandoned(readinessData)} onConnect={handleDesktopConnect} onCancelConnect={desktopConnect.cancel} />
         <Suspense fallback={<p role="status" className="dashboard-empty">Loading workspace page…</p>}>
           <div key={location.pathname} className="anim-page">
           <Routes><Route path="/onboarding" element={role === 'HR' || role === 'Admin'

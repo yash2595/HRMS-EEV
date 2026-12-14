@@ -2,6 +2,8 @@
 
 namespace App\Services\Attendance;
 
+use App\Support\RequestMemo;
+
 use App\Models\AttendanceCorrectionRequest;
 use App\Models\AttendanceDay;
 use App\Models\AttendanceSession;
@@ -122,10 +124,10 @@ class AttendanceCorrectionService
                 'proposed_at_utc' => $proposedAt?->format('Y-m-d H:i:s.u'),
             ]);
             $publisher = app(NotificationPublisher::class);
-            $reviewerId = $publisher->assignedReviewer((int) $employee->getKey(), 'attendance.corrections.review.team');
-            if ($reviewerId !== null && $reviewerId !== (int) $actor->getKey()) {
-                $publisher->publish($reviewerId, 'correction.requested', 'attendance_correction', 'attendance_correction_request', (int) $correction->getKey(),
-                    'Attendance correction pending', 'A request in your reporting scope needs review.', requiredPermission: 'attendance.corrections.review.team');
+            $reviewer = $publisher->assignedCorrectionReviewer((int) $employee->getKey());
+            if ($reviewer !== null && $reviewer['user_id'] !== (int) $actor->getKey()) {
+                $publisher->publish($reviewer['user_id'], 'correction.requested', 'attendance_correction', 'attendance_correction_request', (int) $correction->getKey(),
+                    'Attendance correction pending', 'A request in your reporting scope needs review.', requiredPermission: $reviewer['permission']);
             }
 
             return $correction;
@@ -179,7 +181,7 @@ class AttendanceCorrectionService
                 'at_utc' => $session?->{$boundaryColumn},
                 'source' => $session?->{$sourceColumn},
                 'desktop_device_id' => $session?->desktop_device_id,
-                'desktop_pairing_enforced' => Schema::hasColumn('attendance_sessions', 'desktop_pairing_enforced')
+                'desktop_pairing_enforced' => RequestMemo::hasColumn('attendance_sessions', 'desktop_pairing_enforced')
                     ? (bool) $session?->desktop_pairing_enforced
                     : null,
             ];
@@ -196,7 +198,7 @@ class AttendanceCorrectionService
                         ], 409));
                     }
                     $session->desktop_device_id = $pairedDevice['device_id'] ?? null;
-                    if (Schema::hasColumn('attendance_sessions', 'desktop_pairing_enforced')) {
+                    if (RequestMemo::hasColumn('attendance_sessions', 'desktop_pairing_enforced')) {
                         $session->desktop_pairing_enforced = $pairedDevice !== null;
                     }
                 }
@@ -218,7 +220,7 @@ class AttendanceCorrectionService
                 'source' => $session?->{$sourceColumn},
                 'attendance_session_id' => $session?->getKey(),
                 'desktop_device_id' => $session?->desktop_device_id,
-                'desktop_pairing_enforced' => Schema::hasColumn('attendance_sessions', 'desktop_pairing_enforced')
+                'desktop_pairing_enforced' => RequestMemo::hasColumn('attendance_sessions', 'desktop_pairing_enforced')
                     ? (bool) $session?->desktop_pairing_enforced
                     : null,
             ]);
@@ -251,6 +253,7 @@ class AttendanceCorrectionService
 
         return AttendanceCorrectionRequest::query()
             ->where('status', 'pending')
+            ->where('requested_by_user_id', '!=', $actor->getKey())
             ->whereIn('employee_id', $employeeIds)
             ->with(['attendanceDay', 'attendanceSession', 'employee'])
             ->orderBy('id')

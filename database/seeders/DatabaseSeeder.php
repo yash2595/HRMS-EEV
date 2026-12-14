@@ -136,6 +136,10 @@ class DatabaseSeeder extends Seeder
             ],
             'HR' => [
                 'leave.applications.review.all',
+                'tcr.review.all',
+                'overtime.requests.review.all',
+                'wfh.requests.decide.all',
+                'official-duty.requests.decide.all',
                 'assets.manage',
                 'assets.view.all',
                 'employee-exits.manage',
@@ -224,6 +228,10 @@ class DatabaseSeeder extends Seeder
             'Admin' => [
                 'organization.dashboard.view',
                 'leave.applications.review.all',
+                'tcr.review.all',
+                'overtime.requests.review.all',
+                'wfh.requests.decide.all',
+                'official-duty.requests.decide.all',
                 'assets.manage',
                 'assets.view.all',
                 'employee-exits.manage',

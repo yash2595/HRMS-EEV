@@ -2,6 +2,7 @@
 
 namespace App\Services\Attendance;
 
+use App\Support\RequestMemo;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Collection;
 
@@ -59,11 +60,10 @@ class ProductivityAggregator
      */
     public function daysForEmployees(\App\Models\User $actor, Collection $employees, CarbonImmutable $first, CarbonImmutable $last, string $timezone): array
     {
+        $rowsByEmployee = $this->activityRows($actor, $employees, $first, $last);
         $byDate = [];
         foreach ($employees as $employee) {
-            $page = $this->workModes->activityReport($actor, (int) $employee->getKey(),
-                $first->toDateString(), $last->toDateString(), 31);
-            foreach ($page->items() as $row) {
+            foreach ($rowsByEmployee[(int) $employee->getKey()] ?? [] as $row) {
                 $date = $row['work_date'];
                 $a = $row['activity'];
                 $byDate[$date] ??= $this->emptyDay($date);
@@ -90,6 +90,61 @@ class ProductivityAggregator
         }
 
         return $days;
+    }
+
+    /**
+     * Pre-fetch (and memoize) activity rows for a whole employee set in
+     * one batch, so subsequent per-group daysForEmployees() calls over
+     * subsets of the set cost zero queries. Group comparisons
+     * (teams/departments) otherwise pay one batch context per group.
+     *
+     * @param  Collection<int, \App\Models\Employee>  $employees
+     */
+    public function prime(\App\Models\User $actor, Collection $employees, CarbonImmutable $first, CarbonImmutable $last): void
+    {
+        if ($employees->isNotEmpty()) {
+            $this->activityRows($actor, $employees, $first, $last);
+        }
+    }
+
+    /**
+     * Per-employee activity rows for the range, memoized per request and
+     * batch-fetched for whoever is not memoized yet. Monthly analytics
+     * asks for the same employee-range up to three times (org totals,
+     * per-employee rows, department average) and team/department
+     * comparisons overlap heavily; each repeat used to re-run the whole
+     * per-employee activity report against the remote DB.
+     *
+     * @param  Collection<int, \App\Models\Employee>  $employees
+     * @return array<int, list<array<string, mixed>>>
+     */
+    private function activityRows(\App\Models\User $actor, Collection $employees, CarbonImmutable $first, CarbonImmutable $last): array
+    {
+        $from = $first->toDateString();
+        $to = $last->toDateString();
+        $key = static fn (int $employeeId): string =>
+            'productivity.rows.'.$actor->getKey().'.'.$employeeId.'.'.$from.'.'.$to;
+
+        $rowsByEmployee = [];
+        $missing = [];
+        foreach ($employees as $employee) {
+            $employeeId = (int) $employee->getKey();
+            if (RequestMemo::has($key($employeeId))) {
+                $rowsByEmployee[$employeeId] = RequestMemo::get($key($employeeId));
+            } else {
+                $missing[] = $employeeId;
+            }
+        }
+        if ($missing !== []) {
+            $fetched = $this->workModes->activityReportBatch($actor, $missing, $from, $to);
+            foreach ($missing as $employeeId) {
+                $rows = $fetched[$employeeId] ?? [];
+                RequestMemo::put($key($employeeId), $rows);
+                $rowsByEmployee[$employeeId] = $rows;
+            }
+        }
+
+        return $rowsByEmployee;
     }
 
     /** @param list<array<string, mixed>> $days @return array<string, mixed> */

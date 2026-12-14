@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers\Api\V1;
 
+use App\Support\RequestMemo;
+
 use App\Http\Controllers\Controller;
 use App\Models\AttendanceWorkModeInterval;
 use App\Models\Employee;
@@ -372,7 +374,7 @@ class WorkModeController extends Controller
             ? CarbonImmutable::parse($deployedRaw, 'UTC')
             : null;
         $includeLegacy = $request->boolean('include_legacy');
-        $hasHandoffTable = Schema::hasTable('desktop_session_handoffs');
+        $hasHandoffTable = RequestMemo::hasTable('desktop_session_handoffs');
 
         $query = DB::table('attendance_work_mode_intervals as wmi')
             ->join('employees as e', 'e.id', '=', 'wmi.employee_id')

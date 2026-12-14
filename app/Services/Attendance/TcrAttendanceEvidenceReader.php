@@ -2,6 +2,8 @@
 
 namespace App\Services\Attendance;
 
+use App\Support\RequestMemo;
+
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
@@ -19,7 +21,7 @@ class TcrAttendanceEvidenceReader
         // Legacy/minimal schemas may not have submitted_at_utc yet: only
         // select it when the column exists, and read it null-safely.
         $columns = ['id', 'status'];
-        if (Schema::hasColumn('daily_tcr_reports', 'submitted_at_utc')) {
+        if (RequestMemo::hasColumn('daily_tcr_reports', 'submitted_at_utc')) {
             $columns[] = 'submitted_at_utc';
         }
         $report = DB::table('daily_tcr_reports')

@@ -174,11 +174,21 @@ export function useDesktopConnect(options: UseDesktopConnectOptions = {}) {
     }
   }, []);
 
-  // Poll GET /api/v1/desktop/status while launched, until the companion connects.
+  // Poll GET /api/v1/desktop/status while launched, until the companion
+  // connects. Capped at 120s (overnight audit 2026-12-14): a companion
+  // that never opens must not leave the UI stuck on "Connecting…" forever.
   useEffect(() => {
     if (status !== 'launched') return;
     let cancelled = false;
+    const startedAt = Date.now();
     const checkConnection = async () => {
+      if (Date.now() - startedAt > 120_000) {
+        if (!cancelled) {
+          setStatus('failed');
+          setError('EEV Desktop did not connect within 2 minutes. Open the companion app, then try Connect again.');
+        }
+        return;
+      }
       try {
         const res = await api<{ data?: { connected?: boolean } }>('/api/v1/desktop/status');
         if (!cancelled && res.data?.connected === true) markConnected();
@@ -195,5 +205,10 @@ export function useDesktopConnect(options: UseDesktopConnectOptions = {}) {
     };
   }, [status, pollIntervalMs, markConnected]);
 
-  return { status, launchUrl, error, connect, openLaunchUrl, clearError };
+  const cancel = useCallback(() => {
+    setStatus('idle');
+    setError('');
+  }, []);
+
+  return { status, launchUrl, error, connect, openLaunchUrl, clearError, cancel };
 }

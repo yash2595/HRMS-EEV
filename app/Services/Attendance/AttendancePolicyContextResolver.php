@@ -109,6 +109,8 @@ class AttendancePolicyContextResolver
                 'previous_shift_end_at_utc' => $previousEnd,
                 'previous_overtime_cutoff_at_utc' => $previousCutoff,
                 'overtime_cutoff_at_utc' => $overtimeCutoff,
+                'arrival_grace_minutes' => is_array($shift) ? (int) ($shift['arrival_grace_minutes'] ?? 0) : 0,
+                'departure_grace_minutes' => is_array($shift) ? (int) ($shift['departure_grace_minutes'] ?? 0) : 0,
             ],
             'working_day_info' => [
                 'is_working_day' => $workingDay,

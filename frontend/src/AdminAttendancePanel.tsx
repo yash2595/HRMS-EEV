@@ -138,13 +138,13 @@ export function AdminAttendancePanel() {
 
   const blockedQuery = useQuery({
     queryKey: ['admin-att-blocked', from, to],
-    queryFn: () => api<{ data: Array<Record<string, unknown>> }>(`/api/v1/attendance/system-work/blocked-attempts?from=${from}&to=${to}&per_page=50`),
+    queryFn: () => api<{ data: Array<Record<string, unknown>>; meta?: { total: number } }>(`/api/v1/attendance/system-work/blocked-attempts?from=${from}&to=${to}&per_page=50`),
     enabled: tab === 'desktop',
   });
 
   const heartbeatLossQuery = useQuery({
     queryKey: ['admin-att-hb-loss', from, to],
-    queryFn: () => api<{ data: Array<Record<string, unknown>> }>(`/api/v1/attendance/system-work/heartbeat-loss-closures?from=${from}&to=${to}&per_page=50`),
+    queryFn: () => api<{ data: Array<Record<string, unknown>>; meta?: { total: number } }>(`/api/v1/attendance/system-work/heartbeat-loss-closures?from=${from}&to=${to}&per_page=50`),
     enabled: tab === 'desktop',
   });
 
@@ -440,7 +440,7 @@ export function AdminAttendancePanel() {
               <button type="button" className="secondary-button" onClick={() => void downloadCsv(`/api/v1/attendance/system-work/blocked-attempts?from=${from}&to=${to}&format=csv`, 'blocked-attempts.csv')}>Export CSV</button>
             </div>
             {blockedQuery.isError ? <p className="status error">Unable to load blocked attempts.</p> : (
-              <p className="status">{(blockedQuery.data?.data ?? []).length} blocked attempt(s) in range.</p>
+              <p className="status">{blockedQuery.data?.meta?.total ?? (blockedQuery.data?.data ?? []).length} blocked attempt(s) in range.</p>
             )}
           </div>
           <div className="data-card-item">
@@ -449,7 +449,7 @@ export function AdminAttendancePanel() {
               <button type="button" className="secondary-button" onClick={() => void downloadCsv(`/api/v1/attendance/system-work/heartbeat-loss-closures?from=${from}&to=${to}&format=csv`, 'heartbeat-loss-closures.csv')}>Export CSV</button>
             </div>
             {heartbeatLossQuery.isError ? <p className="status error">Unable to load heartbeat-loss closures.</p> : (
-              <p className="status">{(heartbeatLossQuery.data?.data ?? []).length} closure(s) in range.</p>
+              <p className="status">{heartbeatLossQuery.data?.meta?.total ?? (heartbeatLossQuery.data?.data ?? []).length} closure(s) in range.</p>
             )}
           </div>
           <div className="data-card-item">

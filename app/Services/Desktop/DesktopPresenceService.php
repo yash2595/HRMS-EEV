@@ -62,10 +62,14 @@ class DesktopPresenceService
             }
         }
 
-        return $page->through(static function (DesktopDevice $device) use ($now, $todayStats): array {
+        // Read once, not once per device row (each read is a settings
+        // round trip against the remote DB).
+        $onlineCutoff = $now->subSeconds(app(PolicySettings::class)->desktopPresenceOnlineSeconds());
+
+        return $page->through(static function (DesktopDevice $device) use ($onlineCutoff, $todayStats): array {
             $connectionState = $device->last_heartbeat_at_utc === null
                 ? 'unknown'
-                : ($device->last_heartbeat_at_utc->greaterThanOrEqualTo($now->subSeconds(app(PolicySettings::class)->desktopPresenceOnlineSeconds())) ? 'online' : 'offline');
+                : ($device->last_heartbeat_at_utc->greaterThanOrEqualTo($onlineCutoff) ? 'online' : 'offline');
 
             $workState = 'unknown';
             if ($connectionState === 'online') {

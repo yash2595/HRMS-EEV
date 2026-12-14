@@ -249,6 +249,39 @@ class CommonShiftFallbackTest extends TestCase
         $this->assertSame(1, DB::table('weekly_work_schedules')->where('is_default', true)->count());
     }
 
+
+    public function test_employee_can_view_own_resolved_schedule_but_not_others(): void
+    {
+        $authorization = Mockery::mock(EmployeeScopedAuthorization::class);
+        $authorization->shouldReceive('hasPermission')->andReturnFalse();
+        $this->app->instance(EmployeeScopedAuthorization::class, $authorization);
+        $audit = Mockery::mock(OrganizationAudit::class);
+        $audit->shouldIgnoreMissing();
+        $service = new WorkScheduleService($audit);
+
+        DB::table('users')->insert([
+            'id' => 2, 'name' => 'Worker', 'email' => 'worker@example.test',
+            'password' => 'not-used', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $self = $this->employee(20, '2026-12-01');
+        DB::table('employees')->where('id', 20)->update(['user_id' => 2]);
+        $other = $this->employee(21, '2026-12-01');
+        $actor = User::query()->findOrFail(2);
+
+        $this->assertSame(20, (int) $service->employeeForScheduleAccess($actor, 20)->getKey());
+        $this->assertNull($service->assignmentForWorkDate($actor, 20, '2026-12-14'));
+        $this->assertSame(0, $service->assignmentsForEmployee($actor, 20)->total());
+        $resolved = app(WorkScheduleResolver::class)->resolve($self->fresh(), '2026-12-14');
+        $this->assertTrue($resolved['is_common_shift']);
+
+        try {
+            $service->employeeForScheduleAccess($actor, 21);
+            $this->fail('Employee must not view another employee schedule');
+        } catch (\Illuminate\Auth\Access\AuthorizationException) {
+            $this->assertTrue(true);
+        }
+    }
+
     private function employee(int $id, string $startedAt, string $status = 'active'): Employee
     {
         DB::table('employees')->insert([

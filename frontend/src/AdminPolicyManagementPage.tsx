@@ -334,7 +334,7 @@ export function AdminPolicyManagementPage() {
               </p>
               <p className="status">{entry.description}</p>
               {entry.editable_here && entry.type === 'bool' && <label className="notification-rule-toggle">
-                <input type="checkbox" checked={raw === 'true'} onChange={(e) => setDrafts({ ...drafts, [entry.name]: e.target.checked ? 'true' : 'false' })} /> {entry.value === true ? 'On' : 'Off'}
+                <input type="checkbox" checked={raw === 'true'} onChange={(e) => setDrafts({ ...drafts, [entry.name]: e.target.checked ? 'true' : 'false' })} /> {raw === 'true' ? 'On' : 'Off'}
               </label>}
               {entry.editable_here && entry.type === 'time' && <label>{entry.label} (HH:MM)
                 <input type="time" required value={raw} onChange={(e) => setDrafts({ ...drafts, [entry.name]: e.target.value })} />

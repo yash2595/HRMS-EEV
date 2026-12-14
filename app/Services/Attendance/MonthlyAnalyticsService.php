@@ -6,6 +6,7 @@ use App\Models\Department;
 use App\Models\Employee;
 use App\Models\Team;
 use App\Models\User;
+use App\Support\RequestMemo;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 
@@ -26,7 +27,8 @@ use Illuminate\Support\Facades\DB;
  * view.team / view-own). No new auth system is invented:
  * - employee (view-own only): self; ?employee_id must be self.
  * - Manager / Team Leader: their team (leader-scoped employees);
- *   ?team_id narrows to one team they lead, 404 otherwise.
+ *   ?team_id narrows to one team they lead or that contains members of
+ *   their reporting subtree, 404 otherwise.
  * - Admin / HR (view.all): the organisation; ?employee_id / ?department_id
  *   narrow it, 404 when the employee is outside the visible set.
  *
@@ -54,8 +56,10 @@ class MonthlyAnalyticsService
 
         $days = $this->aggregator->daysForEmployees($actor, $employees, $first, $last, $timezone);
         $totals = $this->aggregator->sumDays($days);
-        $previous = $this->previousMonth($actor, $employees, $first, $totals, $timezone);
-        $weekly = $this->weekly($actor, $employees, $timezone);
+        $prevFirst = $first->subMonthNoOverflow()->startOfMonth();
+        $previousDays = $this->daysForEmployees($actor, $employees, $prevFirst, $prevFirst->endOfMonth(), $timezone);
+        $previous = $this->previousMonth($prevFirst, $previousDays, $totals);
+        $weekly = $this->weekly($actor, $employees, $timezone, $first, $last, $days, $previousDays);
 
         $response = [
             'month' => $first->format('Y-m'),
@@ -154,11 +158,18 @@ class MonthlyAnalyticsService
         $timezone = (string) config('app.business_timezone', 'Asia/Kolkata');
         $first = $this->monthStart($month, $timezone);
         $last = $first->endOfMonth();
-        $viewable = $this->attendance->viewableEmployees($actor);
+        // Viewable employees fetched once (with designation) and grouped
+        // in PHP, instead of one whereHas query per department.
+        $viewableByDepartment = $this->attendance->viewableEmployees($actor)
+            ->with('designation')->get()
+            ->groupBy(fn (Employee $e) => $e->designation?->department_id);
+
+        $this->aggregator->prime($actor,
+            $viewableByDepartment->flatten()->unique('id')->values(), $first, $last);
 
         $rows = [];
         foreach (Department::query()->orderBy('name')->get() as $department) {
-            $employees = (clone $viewable)->whereHas('designation', fn ($q) => $q->where('department_id', $department->getKey()))->get();
+            $employees = $viewableByDepartment->get($department->getKey(), collect());
             if ($employees->isEmpty()) {
                 continue;
             }
@@ -206,17 +217,30 @@ class MonthlyAnalyticsService
         $timezone = (string) config('app.business_timezone', 'Asia/Kolkata');
         $first = $this->monthStart($month, $timezone);
         $last = $first->endOfMonth();
-        $viewable = $this->attendance->viewableEmployees($actor);
 
-        $rows = [];
-        foreach (Team::query()->with('department')->orderBy('name')->get() as $team) {
-            $members = $this->teamMembers((int) $team->getKey());
+        $teams = Team::query()->with('department')->orderBy('name')->get();
+        $membersByTeam = $this->teamMembersForTeams($teams->pluck('id')->map(static fn ($id): int => (int) $id)->all());
+
+        $visibleByTeam = [];
+        foreach ($teams as $team) {
+            $members = $membersByTeam[(int) $team->getKey()] ?? collect();
             if ($members->isEmpty()) {
                 continue;
             }
-            // Same visibility filter as the team branch of resolveScope.
-            $visible = $members->filter(fn (Employee $e): bool => (clone $viewable)->whereKey($e->getKey())->exists())->values();
-            if ($visible->isEmpty()) {
+            // Same visibility filter as the team branch of resolveScope
+            // (includes reporting-subtree members for Managers).
+            $visible = $this->visibleTeamMembers($actor, (int) $team->getKey(), $members);
+            if ($visible->isNotEmpty()) {
+                $visibleByTeam[(int) $team->getKey()] = $visible;
+            }
+        }
+        $this->aggregator->prime($actor,
+            collect($visibleByTeam)->flatten()->unique('id')->values(), $first, $last);
+
+        $rows = [];
+        foreach ($teams as $team) {
+            $visible = $visibleByTeam[(int) $team->getKey()] ?? null;
+            if ($visible === null) {
                 continue;
             }
             $totals = $this->sumDays($this->daysForEmployees($actor, $visible, $first, $last, $timezone));
@@ -269,24 +293,24 @@ class MonthlyAnalyticsService
             $members = $this->teamMembers($teamId);
             abort_unless($members->isNotEmpty(), 404);
             // Admin/HR (view.all) may view any team; a leader may view a team
-            // they lead; anyone else gets 404 (same shape as the other
-            // attendance visibility denials).
-            abort_unless($this->isOrgViewer($actor) || $this->isTeamLeader($actor, $teamId), 404);
-            $viewable = $this->attendance->viewableEmployees($actor);
-            // Clone per check: whereKey mutates the builder, so reusing one
-            // instance across filter() iterations would AND the ids together.
-            $visible = $members->filter(fn (Employee $e): bool => (clone $viewable)->whereKey($e->getKey())->exists())->values();
+            // they lead; a Manager/Team Leader may view a team containing
+            // members of their reporting subtree (membership not required);
+            // anyone else gets 404 (same shape as the other attendance
+            // visibility denials).
+            abort_unless($this->isOrgViewer($actor) || $this->isTeamLeader($actor, $teamId)
+                || $this->isSubtreeTeamViewer($actor, $teamId), 404);
+            $visible = $this->visibleTeamMembers($actor, $teamId, $members);
 
             return ['type' => 'team', 'employee_id' => null, 'team_id' => $teamId,
                 'department_id' => null, 'employees' => $visible];
         }
 
         if ($departmentId !== null) {
-            $inDepartment = $viewable->whereHas('designation', fn ($q) => $q->where('department_id', $departmentId));
-            abort_unless($inDepartment->exists(), 404);
+            $inDepartment = $viewable->whereHas('designation', fn ($q) => $q->where('department_id', $departmentId))->get();
+            abort_unless($inDepartment->isNotEmpty(), 404);
 
             return ['type' => 'department', 'employee_id' => null, 'team_id' => null,
-                'department_id' => $departmentId, 'employees' => $inDepartment->get()];
+                'department_id' => $departmentId, 'employees' => $inDepartment];
         }
 
         if ($this->isOrgViewer($actor)) {
@@ -302,14 +326,64 @@ class MonthlyAnalyticsService
 
     private function isOrgViewer(User $actor): bool
     {
-        return $this->attendance->viewableEmployees($actor)->count() > 0
-            && app(\App\Services\Employees\EmployeeScopedAuthorization::class)->hasPermission($actor, 'attendance.history.view.all');
+        // Memoized per request; permission check first (request-cached,
+        // no query) so non-org viewers never pay the count query. This
+        // was re-run per team/member in the analytics loops.
+        return RequestMemo::remember('analytics.org_viewer.'.$actor->getKey(), fn (): bool =>
+            app(\App\Services\Employees\EmployeeScopedAuthorization::class)->hasPermission($actor, 'attendance.history.view.all')
+            && $this->attendance->viewableEmployees($actor)->count() > 0);
+    }
+
+    private function isSubtreeTeamViewer(User $actor, int $teamId): bool
+    {
+        $scope = app(\App\Services\Employees\EmployeeScopedAuthorization::class);
+        if (! $scope->hasPermission($actor, 'attendance.history.view.department')
+            && ! $scope->hasPermission($actor, 'attendance.history.view.team')) {
+            return false;
+        }
+
+        return in_array($teamId, $scope->subtreeTeamIds($actor), true);
+    }
+
+    /**
+     * Members the actor may see in a team they can access: attendance-
+     * viewable members, plus reporting-subtree members and the actor
+     * themself; a team leader sees the whole team they lead.
+     *
+     * @param  \Illuminate\Support\Collection<int, Employee>  $members
+     * @return \Illuminate\Support\Collection<int, Employee>
+     */
+    private function visibleTeamMembers(User $actor, int $teamId, \Illuminate\Support\Collection $members): \Illuminate\Support\Collection
+    {
+        if ($this->isOrgViewer($actor) || $this->isTeamLeader($actor, $teamId)) {
+            return $members->values();
+        }
+        $scope = app(\App\Services\Employees\EmployeeScopedAuthorization::class);
+        $subtreeIds = $scope->descendantEmployeeIds($actor);
+        $actorEmployeeId = $scope->activeEmployeeId($actor);
+        if ($actorEmployeeId !== null) {
+            $subtreeIds[] = $actorEmployeeId;
+        }
+        // One query for the viewable subset of this team, instead of an
+        // exists() round trip per member.
+        $viewableIds = $this->attendance->viewableEmployees($actor)
+            ->whereIn('employees.id', $members->pluck('id')->all())
+            ->pluck('employees.id')->map(static fn ($id): int => (int) $id)->all();
+
+        return $members->filter(fn (Employee $e): bool => in_array((int) $e->getKey(), $subtreeIds, true)
+            || in_array((int) $e->getKey(), $viewableIds, true))->values();
     }
 
     private function isTeamLeader(User $actor, int $teamId): bool
     {
+        return RequestMemo::remember('analytics.team_leader.'.$actor->getKey().'.'.$teamId,
+            fn (): bool => $this->resolveIsTeamLeader($actor, $teamId));
+    }
+
+    private function resolveIsTeamLeader(User $actor, int $teamId): bool
+    {
         $leaderId = app(\App\Services\Employees\EmployeeScopedAuthorization::class)->activeEmployeeId($actor);
-        if ($leaderId === null || ! DB::getSchemaBuilder()->hasTable('team_lead_assignments')) {
+        if ($leaderId === null || ! RequestMemo::hasTable('team_lead_assignments')) {
             return false;
         }
         $now = CarbonImmutable::now('UTC');
@@ -335,6 +409,36 @@ class MonthlyAnalyticsService
             ->where('employees.status', 'active')->whereNull('employees.archived_at')
             ->whereNull('employees.employment_ended_at')
             ->select('employees.*')->distinct()->get();
+    }
+
+    /**
+     * Active members for many teams in one query, grouped by team id.
+     * Same membership window as teamMembers().
+     *
+     * @param  list<int>  $teamIds
+     * @return array<int, \Illuminate\Support\Collection<int, Employee>>
+     */
+    private function teamMembersForTeams(array $teamIds): array
+    {
+        if ($teamIds === []) {
+            return [];
+        }
+        $now = CarbonImmutable::now('UTC');
+        $rows = Employee::query()
+            ->join('team_members as tm', 'tm.employee_id', '=', 'employees.id')
+            ->whereIn('tm.team_id', $teamIds)->where('tm.status', 'active')
+            ->where('tm.effective_from', '<=', $now)
+            ->where(fn ($q) => $q->whereNull('tm.effective_to')->orWhere('tm.effective_to', '>', $now))
+            ->where('employees.status', 'active')->whereNull('employees.archived_at')
+            ->whereNull('employees.employment_ended_at')
+            ->select('employees.*', 'tm.team_id as membership_team_id')->distinct()->get();
+
+        $grouped = [];
+        foreach ($rows as $row) {
+            $grouped[(int) $row->membership_team_id][] = $row;
+        }
+
+        return array_map(static fn (array $members) => collect($members), $grouped);
     }
 
     private function monthStart(?string $month, string $timezone): CarbonImmutable
@@ -398,12 +502,12 @@ class MonthlyAnalyticsService
         ];
     }
 
-    /** @param \Illuminate\Support\Collection<int, Employee> $employees @return array<string, mixed> */
-    private function previousMonth(User $actor, \Illuminate\Support\Collection $employees, CarbonImmutable $first, array $currentTotals, string $timezone): array
+    /**
+     * @param  list<array<string, mixed>>  $days  Previous month's aggregated days.
+     * @return array<string, mixed>
+     */
+    private function previousMonth(CarbonImmutable $prevFirst, array $days, array $currentTotals): array
     {
-        $prevFirst = $first->subMonthNoOverflow()->startOfMonth();
-        $prevLast = $prevFirst->endOfMonth();
-        $days = $this->daysForEmployees($actor, $employees, $prevFirst, $prevLast, $timezone);
         $totals = $this->sumDays($days);
         $current = $currentTotals;
 
@@ -421,13 +525,34 @@ class MonthlyAnalyticsService
         ];
     }
 
-    /** @param \Illuminate\Support\Collection<int, Employee> $employees @return array<string, mixed> */
-    private function weekly(User $actor, \Illuminate\Support\Collection $employees, string $timezone): array
+    /**
+     * @param  \Illuminate\Support\Collection<int, Employee>  $employees
+     * @param  list<array<string, mixed>>  $monthDays  Requested month's aggregated days.
+     * @param  list<array<string, mixed>>  $previousDays  Previous month's aggregated days.
+     * @return array<string, mixed>
+     */
+    private function weekly(User $actor, \Illuminate\Support\Collection $employees, string $timezone, CarbonImmutable $first, CarbonImmutable $last, array $monthDays, array $previousDays): array
     {
         $today = CarbonImmutable::now($timezone);
         $weekStart = $today->startOfWeek(CarbonImmutable::MONDAY);
         $weekEnd = $weekStart->endOfWeek(CarbonImmutable::SUNDAY);
-        $days = $this->daysForEmployees($actor, $employees, $weekStart, $weekEnd, $timezone);
+        // When the requested month is the current month and the whole
+        // week falls inside previous+current month, the week's days are
+        // already in hand — slicing them avoids a third batch fetch.
+        // (Weekly is always the CURRENT week, even for a past ?month=.)
+        if ($first->equalTo($today->startOfMonth()) && $weekEnd->lessThanOrEqualTo($last)) {
+            $byDate = [];
+            foreach (array_merge($previousDays, $monthDays) as $day) {
+                $byDate[$day['date']] = $day;
+            }
+            $days = [];
+            for ($cursor = $weekStart; $cursor->lessThanOrEqualTo($weekEnd); $cursor = $cursor->addDay()) {
+                $days[] = $byDate[$cursor->toDateString()]
+                    ?? $this->aggregator->emptyDay($cursor->toDateString());
+            }
+        } else {
+            $days = $this->daysForEmployees($actor, $employees, $weekStart, $weekEnd, $timezone);
+        }
         $totals = $this->sumDays($days);
 
         return [
@@ -450,6 +575,8 @@ class MonthlyAnalyticsService
      */
     private function employeeRows(User $actor, \Illuminate\Support\Collection $employees, CarbonImmutable $first, CarbonImmutable $last, string $timezone, array $scope): array
     {
+        // designation/user are read per row below; load once for the set.
+        $employees->loadMissing(['designation', 'user']);
         $rows = [];
         foreach ($employees as $employee) {
             $days = $this->daysForEmployees($actor, collect([$employee]), $first, $last, $timezone);

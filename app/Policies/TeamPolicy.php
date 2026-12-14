@@ -6,8 +6,6 @@ use App\Models\Employee;
 use App\Models\Team;
 use App\Models\User;
 use App\Services\Employees\EmployeeScopedAuthorization;
-use Carbon\CarbonImmutable;
-use Illuminate\Support\Facades\DB;
 
 class TeamPolicy extends OrganizationCatalogPolicy
 {
@@ -28,24 +26,14 @@ class TeamPolicy extends OrganizationCatalogPolicy
             return true;
         }
 
-        if (! app(EmployeeScopedAuthorization::class)->hasPermission($actor, 'employees.team-members.view')) {
+        $scope = app(EmployeeScopedAuthorization::class);
+        if (! $scope->hasPermission($actor, 'employees.team-members.view')) {
             return false;
         }
 
-        $employeeId = app(EmployeeScopedAuthorization::class)->activeEmployeeId($actor);
-        if ($employeeId === null) {
-            return false;
-        }
-
-        $now = CarbonImmutable::now('UTC');
-
-        return DB::table('team_members')
-            ->where('employee_id', $employeeId)
-            ->where('team_id', $team->getKey())
-            ->where('status', 'active')
-            ->where('effective_from', '<=', $now)
-            ->where(fn ($query) => $query->whereNull('effective_to')->orWhere('effective_to', '>', $now))
-            ->exists();
+        // Members, leaders, and managers whose reporting subtree contains
+        // an active member of the team (a Manager need not be a member).
+        return in_array((int) $team->getKey(), $scope->subtreeTeamIds($actor), true);
     }
 
     public function viewLeadership(User $actor, Team $team): bool

@@ -279,6 +279,9 @@ describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.includes('/api/v1/desktop/status')) return okJson({ data: { connected: true, state: 'connected' } });
+      // Pin office hours around the session so the overtime logout path
+      // never triggers regardless of the wall-clock time the test runs at.
+      if (url.includes('/api/v1/office-hours')) return okJson({ data: { configured: true, start: '00:00', end: '23:59', timezone: 'Asia/Kolkata', is_after_hours: false } });
       if (url.includes('/api/v1/dashboard')) {
         return okJson({ data: { sections: { profile: { availability: 'ready', data: { employee_id: 9 } } } } });
       }
@@ -328,7 +331,7 @@ describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
     const form = await screen.findByRole('form', { name: /clock-out work summary/i });
     const minutesInput = await within(form).findByLabelText(/Minutes for ALP-T1/i) as HTMLInputElement;
     expect(minutesInput.value).toBe('60'); // pre-filled from tracked task time
-    const submit = within(form).getByRole('button', { name: 'Clock out' }) as HTMLButtonElement;
+    const submit = within(form).getByRole('button', { name: /^Clock out/ }) as HTMLButtonElement;
     expect(submit.disabled).toBe(true); // no work-done note yet — logout blocked
 
     fireEvent.change(within(form).getByLabelText(/Work done for ALP-T1/i), {

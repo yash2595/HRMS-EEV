@@ -34,6 +34,17 @@ const RECLASSIFY_CHAIN_BREAK_REASONS = new Set([
 // reclassify walk (a mode change is a real boundary for flipping stored
 // intervals) but a <=6s gap it leaves behind is still bridgeable when
 // projecting the threshold window.
+// Mirror of WorkModeSummaryCalculator::BACKDATED_SPLIT_REASONS: routine
+// checkpoint splits proving the idle start is already the last input.
+const BACKDATED_SPLIT_REASONS = new Set([
+  'authorization_renewal_checkpoint',
+  'authorization_renewed',
+  'heartbeat_checkpoint',
+  'network_checkpoint',
+  'segment_limit',
+  'synchronization_checkpoint',
+]);
+
 const CONTINUITY_CHECKPOINT_REASONS = new Set([
   'authorization_renewal_checkpoint',
   'authorization_renewed',
@@ -358,6 +369,21 @@ class ActivityStore {
 
     const retroactiveIdleRanges = [];
     for (const idleRun of idleRuns) {
+      // Backdated-shape guards (server parity, overnight audit 2026-12-14):
+      // the current engine already records idle from the last input, so an
+      // idle run spanning a full threshold IS the whole episode — projecting
+      // another threshold window before it double-counts (+300s idle /
+      // -300s active in the companion totals). Same for a contiguous active
+      // sibling ending exactly at the idle start with a checkpoint reason.
+      // The projection below remains only for legacy rows whose idle start
+      // is the detection moment.
+      if (idleRun.end - idleRun.start >= thresholdMs) continue;
+      const hasCheckpointSibling = connectedActive.some((row) => {
+        if (row.session_ref !== idleRun.sessionRef) return false;
+        if (!BACKDATED_SPLIT_REASONS.has(row.end_reason)) return false;
+        return intervalRange(row).end === idleRun.start;
+      });
+      if (hasCheckpointSibling) continue;
       const idleStart = idleRun.start;
       const candidateStart = idleStart - thresholdMs;
       const hasBarrier = rows.some((row) => {

@@ -3,9 +3,9 @@
 namespace App\Services\Employees;
 
 use App\Models\User;
+use App\Support\RequestMemo;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -57,23 +57,27 @@ class IdleControlSetting
     /** @return int|null Null when no admin threshold is stored. */
     public function getThreshold(): ?int
     {
-        if (! Schema::hasTable('system_settings')) {
-            return null;
-        }
+        // Memoized per request: the activity calculator asks for the
+        // threshold once per employee-day.
+        return RequestMemo::remember('idle.threshold', static function (): ?int {
+            if (! RequestMemo::hasTable('system_settings')) {
+                return null;
+            }
 
-        $raw = DB::table('system_settings')->where('setting_key', self::THRESHOLD_KEY)->value('setting_value');
-        $decoded = is_string($raw) ? json_decode($raw, true) : null;
-        if (! is_array($decoded) || ! isset($decoded['seconds']) || ! is_int($decoded['seconds'])) {
-            return null;
-        }
+            $raw = DB::table('system_settings')->where('setting_key', self::THRESHOLD_KEY)->value('setting_value');
+            $decoded = is_string($raw) ? json_decode($raw, true) : null;
+            if (! is_array($decoded) || ! isset($decoded['seconds']) || ! is_int($decoded['seconds'])) {
+                return null;
+            }
 
-        return $decoded['seconds'];
+            return $decoded['seconds'];
+        });
     }
 
     /** @return array{seconds: int, updated_at_utc: ?string, configured: bool} */
     public function threshold(): array
     {
-        $row = Schema::hasTable('system_settings')
+        $row = RequestMemo::hasTable('system_settings')
             ? DB::table('system_settings')->where('setting_key', self::THRESHOLD_KEY)->first(['setting_value', 'updated_at'])
             : null;
         $stored = $this->getThreshold();
@@ -111,6 +115,7 @@ class IdleControlSetting
             }
             $audit->record($actor, 'attendance.idle_threshold.configured', 'system_setting', $row?->id,
                 ['idle_threshold_seconds' => $before, 'reason' => trim($reason)], ['idle_threshold_seconds' => $value]);
+            RequestMemo::forget('idle.threshold');
 
             return ['seconds' => $seconds, 'updated_at_utc' => $now->toIso8601String()];
         }, 3);
@@ -129,14 +134,33 @@ class IdleControlSetting
      */
     public function getAdjustment(int $employeeId, string $workDate): array
     {
-        $empty = ['seconds' => 0, 'reason' => null, 'set_by_user_id' => null, 'updated_at_utc' => null];
-        if (! Schema::hasTable('system_settings')) {
-            return $empty;
-        }
-        $raw = DB::table('system_settings')->where('setting_key', self::adjustmentKey($employeeId, $workDate))->value('setting_value');
-        $decoded = is_string($raw) ? json_decode($raw, true) : null;
+        // Memoized per request (one lookup per employee-day otherwise).
+        return RequestMemo::remember(
+            'idle.adjustment.'.$employeeId.'.'.$workDate,
+            function () use ($employeeId, $workDate): array {
+                if (! RequestMemo::hasTable('system_settings')) {
+                    return self::emptyAdjustment();
+                }
+                $raw = DB::table('system_settings')
+                    ->where('setting_key', self::adjustmentKey($employeeId, $workDate))->value('setting_value');
+
+                return self::decodeAdjustment(is_string($raw) ? $raw : null);
+            },
+        );
+    }
+
+    /** @return array{seconds: int, reason: string|null, set_by_user_id: int|null, updated_at_utc: string|null} */
+    private static function emptyAdjustment(): array
+    {
+        return ['seconds' => 0, 'reason' => null, 'set_by_user_id' => null, 'updated_at_utc' => null];
+    }
+
+    /** @return array{seconds: int, reason: string|null, set_by_user_id: int|null, updated_at_utc: string|null} */
+    private static function decodeAdjustment(?string $raw): array
+    {
+        $decoded = $raw === null ? null : json_decode($raw, true);
         if (! is_array($decoded) || ! isset($decoded['seconds']) || ! is_int($decoded['seconds'])) {
-            return $empty;
+            return self::emptyAdjustment();
         }
 
         return [
@@ -147,12 +171,49 @@ class IdleControlSetting
         ];
     }
 
-    /** @return array<int, int> employee-day keyed idle-adjustment seconds, for the given dates. */
-    public function getAdjustmentsForDays(int $employeeId, array $workDates): array
+    /**
+     * Batch idle-adjustment seconds for many employee-days in ONE query
+     * (analytics over a team-month otherwise pays a settings lookup per
+     * employee-day). Also primes the per-day memo.
+     *
+     * @param  list<array{employee_id: int, work_date: string}>  $pairs
+     * @return array<string, int> Keyed "employee_id|work_date".
+     */
+    public function adjustmentSecondsForPairs(array $pairs): array
     {
         $result = [];
+        $keys = [];
+        foreach ($pairs as $pair) {
+            $result[$pair['employee_id'].'|'.$pair['work_date']] = 0;
+            $keys[self::adjustmentKey($pair['employee_id'], $pair['work_date'])] = $pair;
+        }
+        if ($keys === [] || ! RequestMemo::hasTable('system_settings')) {
+            return $result;
+        }
+        $rows = DB::table('system_settings')->whereIn('setting_key', array_keys($keys))
+            ->pluck('setting_value', 'setting_key');
+        foreach ($keys as $key => $pair) {
+            $adjustment = self::decodeAdjustment(
+                isset($rows[$key]) && is_string($rows[$key]) ? $rows[$key] : null,
+            );
+            $result[$pair['employee_id'].'|'.$pair['work_date']] = $adjustment['seconds'];
+            RequestMemo::put('idle.adjustment.'.$pair['employee_id'].'.'.$pair['work_date'], $adjustment);
+        }
+
+        return $result;
+    }
+
+    /** @return array<string, int> work_date keyed idle-adjustment seconds, for the given dates. */
+    public function getAdjustmentsForDays(int $employeeId, array $workDates): array
+    {
+        $pairs = array_map(
+            static fn (string $date): array => ['employee_id' => $employeeId, 'work_date' => $date],
+            array_values($workDates),
+        );
+        $byPair = $this->adjustmentSecondsForPairs($pairs);
+        $result = [];
         foreach ($workDates as $date) {
-            $result[$date] = $this->getAdjustment($employeeId, $date)['seconds'];
+            $result[$date] = $byPair[$employeeId.'|'.$date] ?? 0;
         }
 
         return $result;
@@ -186,6 +247,7 @@ class IdleControlSetting
             $audit->record($actor, 'attendance.idle_adjustment.set', 'system_setting', $row?->id,
                 ['idle_adjustment' => $before, 'reason' => trim($reason)],
                 ['idle_adjustment' => $value, 'employee_id' => $employeeId, 'work_date' => $workDate]);
+            RequestMemo::forget('idle.adjustment.'.$employeeId.'.'.$workDate);
 
             return ['employee_id' => $employeeId, 'work_date' => $workDate, 'seconds' => $seconds,
                 'reason' => trim($reason), 'updated_at_utc' => $now->toIso8601String()];

@@ -64,6 +64,15 @@ let syncInFlight;
 let heartbeatRetryCapMs = INITIAL_HEARTBEAT_RETRY_MS;
 let collectionPaused = false;
 let networkState = 'offline';
+// Connectivity label is fixed at interval start; checkpoint on every
+// online/offline transition so the first slice of an outage is not
+// mislabelled 'connected' (and vice versa after reconnect).
+function setNetworkState(next) {
+  if (networkState === next) return;
+  engine?.checkpoint('network_checkpoint');
+  networkState = next;
+}
+
 let handoffRetrying = false;
 let lastMessage = '';
 let idleThresholdSeconds = DEFAULT_IDLE_THRESHOLD_SECONDS;
@@ -319,7 +328,12 @@ function sample() {
   }
   const wall = new Date();
   const monotonicMs = Number(process.hrtime.bigint() / 1_000_000n);
-  const previousState = engine.activeInterval?.state ?? null;
+  // A heartbeat checkpoint may have closed the open interval just before
+  // this sample; lastState still holds the classified state, and the
+  // retroactive-idle transition depends on it (overnight audit 2026-12-14:
+  // without this, a crossing sample right after a checkpoint counted the
+  // full ~301s idle window as active).
+  const previousState = engine.activeInterval?.state ?? engine.lastState ?? null;
   const transitionAtMs = estimateClassificationTransitionMs({
     previousState,
     nextState: state,
@@ -512,7 +526,7 @@ function scheduleLeaseExpiry(lease) {
     // last server authorization; records are durable locally and sync
     // when the heartbeat reconnects. The stored lease is kept as the
     // identity evidence for those buffered intervals.
-    networkState = 'offline';
+    setNetworkState('offline');
     lastMessage = 'Connection to the HRMS is interrupted. EEV keeps recording locally and will sync automatically when the connection returns.';
     publish();
     scheduleHeartbeat(0);
@@ -530,7 +544,7 @@ async function handleDeepLink(url) {
     const result = await sessionLifecycle.handle(url);
     if (result.status === 'started') {
       handoffRetrying = false;
-      networkState = 'online';
+      setNetworkState('online');
       lastMessage = 'Browser session linked. Collection still requires current server-authorized System Work.';
       publish();
       try {
@@ -609,7 +623,7 @@ async function pairFromDeepLink(intent) {
   const result = await pairingLifecycle.pair(intent.pairingCode, intent.clientDeviceUuid);
   if (result.status === 'paired') {
     deviceUuid = intent.clientDeviceUuid;
-    networkState = 'online';
+    setNetworkState('online');
     lastMessage = 'Desktop paired securely. Sign in to the EEV portal with the same employee account; the session connects automatically.';
     scheduleHeartbeat(0);
   } else if (result.status === 'already_paired') lastMessage = 'This desktop is already paired. Revoke it before pairing another account.';
@@ -632,8 +646,11 @@ async function flushPending({ maxBatches = MAX_BATCHES_PER_SYNC, timeoutMs = ACT
   syncInFlight = (async () => {
     let acknowledged = 0;
     const batches = store.pendingBatches(MAX_LEASE_BATCH_SIZE).slice(0, maxBatches);
-    for (const [index, rows] of batches.entries()) {
-      if (index > 0) await new Promise((resolve) => setTimeout(resolve, 2200));
+    // One bad interval must not permanently reject its whole batch
+    // (overnight audit 2026-12-14): a 404/409/422 on a multi-row batch
+    // retries every row as a singleton, and only rows the server rejects
+    // individually are marked rejected. Legitimate records still sync.
+    const sendBatch = async (rows) => {
       const lease = JSON.parse(rows[0].offline_lease_json);
       // Retroactive idle (Dec 2026): already-synced rows flagged for
       // reclassify travel under the explicit `reclassifications` key — the
@@ -672,10 +689,15 @@ async function flushPending({ maxBatches = MAX_BATCHES_PER_SYNC, timeoutMs = ACT
         });
       } catch (error) {
         if (error?.status === 404 || error?.status === 409 || error?.status === 422) {
+          if (rows.length > 1) {
+            let recovered = 0;
+            for (const row of rows) recovered += await sendBatch([row]);
+            return recovered;
+          }
           store.markRejected(rows.map((row) => row.sync_id), error.message);
           lastMessage = `${rows.length} activity record(s) were rejected by the HRMS and kept on this computer for review. ${String(error.message || '').slice(0, 220)}`;
           publish();
-          continue;
+          return 0;
         }
         throw error;
       }
@@ -687,11 +709,17 @@ async function flushPending({ maxBatches = MAX_BATCHES_PER_SYNC, timeoutMs = ACT
         ...(Array.isArray(result?.reclassified_event_uuids) ? result.reclassified_event_uuids : []),
       ]);
       const known = rows.filter((row) => confirmed.has(row.sync_id)).map((row) => row.sync_id);
-      acknowledged += store.markSynced(known);
+      const synced = store.markSynced(known);
       if (Array.isArray(result?.reclassified_event_uuids) && result.reclassified_event_uuids.length > 0) {
         store.clearReclassifyPending?.(result.reclassified_event_uuids);
       }
-      if (known.length !== rows.length) break;
+      return synced;
+    };
+    for (const [index, rows] of batches.entries()) {
+      if (index > 0) await new Promise((resolve) => setTimeout(resolve, 2200));
+      const synced = await sendBatch(rows);
+      acknowledged += synced;
+      if (synced === 0) break; // no progress: stop until next flush
     }
     return acknowledged;
   })();
@@ -774,7 +802,7 @@ async function heartbeatNow() {
     }
     if (handoffResult.status === 'started') {
         handoffRetrying = false;
-        networkState = 'online';
+        setNetworkState('online');
         lastMessage = 'Desktop connected to the signed-in portal. Clock in and select System Work to start activity tracking.';
         publish();
         scheduleHeartbeat(0);
@@ -809,7 +837,7 @@ async function heartbeatNow() {
         resetSampler();
       }
     }
-    networkState = response?.connection_state === 'online' ? 'online' : 'unknown';
+    setNetworkState(response?.connection_state === 'online' ? 'online' : 'unknown');
     lastServerWorkState = response?.work_state ?? 'unknown';
     locationSampleRequired = response?.location_sample_required === true;
     if (!locationSampleRequired) {
@@ -864,7 +892,7 @@ async function heartbeatNow() {
     publish();
     void pendingSync.then(() => publish());
   } catch (error) {
-    networkState = 'offline';
+    setNetworkState('offline');
     const failure = Number.isInteger(error?.status)
       ? `HTTP ${error.status}`
       : error?.name === 'TimeoutError' ? 'request timed out' : 'network request failed';

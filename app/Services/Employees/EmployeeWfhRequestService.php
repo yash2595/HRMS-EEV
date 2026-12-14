@@ -12,6 +12,7 @@ use App\Services\Attendance\WorkModeLifecycleService;
 use App\Services\Employees\AuditHashChain;
 use App\Services\Projects\EmployeeTaskTimeTrackingService;
 use App\Services\Shifts\ShiftTiming;
+use App\Services\Shifts\WorkScheduleResolver;
 use Carbon\CarbonImmutable;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Collection;
@@ -85,10 +86,18 @@ class EmployeeWfhRequestService
                 $this->recordApprovalHistory($approval, $currentActor->id, 'created', null, 'pending');
                 $this->recordAudit($currentActor->id, $request, 'wfh.requested', null, $this->state($request));
                 $publisher = app(NotificationPublisher::class);
+                // Team Leader / Manager reporting managers hold
+                // wfh.requests.decide; an Admin/HR reporting manager holds
+                // wfh.requests.decide.all instead.
                 $reviewerId = $publisher->assignedReviewer((int) $employee->id, 'wfh.requests.decide');
+                $reviewerPermission = 'wfh.requests.decide';
+                if ($reviewerId === null) {
+                    $reviewerId = $publisher->assignedReviewer((int) $employee->id, 'wfh.requests.decide.all');
+                    $reviewerPermission = 'wfh.requests.decide.all';
+                }
                 if ($reviewerId !== null && $reviewerId !== (int) $currentActor->id) {
                     $publisher->publish($reviewerId, 'wfh.requested', 'wfh', 'employee_wfh', (int) $request->id,
-                        'WFH request pending', 'A request in your reporting scope needs review.', requiredPermission: 'wfh.requests.decide');
+                        'WFH request pending', 'A request in your reporting scope needs review.', requiredPermission: $reviewerPermission);
                 }
 
                 return $request->refresh();
@@ -124,13 +133,17 @@ class EmployeeWfhRequestService
         Gate::forUser($currentActor)->authorize('viewReportingCollection', EmployeeWfhRequest::class);
         // Direct reports first; Managers / Team Leaders also see requesters in
         // their team scope (shared teams / indirect reports) — see
-        // EmployeeWfhRequestPolicy::isTeamScopeRequest.
-        $employeeIds = app(EmployeeScopedAuthorization::class)
-            ->employees($currentActor, 'wfh.requests.decide', ['direct_reports', 'shared_teams', 'indirect_reports'])
-            ->select('employees.id');
+        // EmployeeWfhRequestPolicy::isTeamScopeRequest. Admin/HR holders of
+        // wfh.requests.decide.all see the whole organisation.
+        $scope = app(EmployeeScopedAuthorization::class);
+        $employeeIds = $scope->hasPermission($currentActor, 'wfh.requests.decide.all')
+            ? $scope->employees($currentActor, 'wfh.requests.decide.all', ['organization'])->select('employees.id')
+            : $scope->employees($currentActor, 'wfh.requests.decide', ['direct_reports', 'shared_teams', 'indirect_reports'])
+                ->select('employees.id');
 
         return EmployeeWfhRequest::query()
             ->whereIn('employee_id', $employeeIds)
+            ->where('requested_by_user_id', '!=', $currentActor->id)
             ->with(['employee:id,employee_number,user_id', 'requestedBy:id,name', 'decidedBy:id,name', 'cancelledBy:id,name', 'revokedBy:id,name'])
             ->orderByRaw("CASE WHEN status = 'pending' THEN 0 ELSE 1 END")
             ->orderByDesc('requested_at_utc')
@@ -295,8 +308,34 @@ class EmployeeWfhRequestService
             ->whereIn('status', ['active', 'scheduled'])
             ->with(['schedule.days.shift'])
             ->get();
-        foreach ($assignments as $assignment) {
-            $schedule = $assignment->schedule;
+        // Common/default shift: an employee with no explicit assignment is
+        // on the published is_default schedule (clock-in/login resolve it),
+        // so a WFH request must validate against it too instead of 422ing
+        // (2026-12-14 role-flow check). It is tried last and skipped when
+        // an explicit assignment covers the requested period — explicit
+        // assignments always win, matching WorkScheduleResolver.
+        $candidates = $assignments->map(fn ($assignment): array => [
+            'schedule' => $assignment->schedule,
+            'effective_from' => $assignment->effective_from?->toDateString(),
+            'effective_to' => $assignment->effective_to?->toDateString(),
+            'is_common' => false,
+        ])->all();
+        $commonSchedule = app(WorkScheduleResolver::class)->commonSchedule();
+        if ($commonSchedule !== null) {
+            $commonSchedule->loadMissing(['days.shift']);
+            $candidates[] = [
+                'schedule' => $commonSchedule,
+                'effective_from' => null,
+                'effective_to' => null,
+                'is_common' => true,
+            ];
+        }
+        $explicitCoversPeriod = false;
+        foreach ($candidates as $candidate) {
+            if ($candidate['is_common'] && $explicitCoversPeriod) {
+                continue;
+            }
+            $schedule = $candidate['schedule'];
             if ($schedule === null || $schedule->status !== 'published') {
                 continue;
             }
@@ -316,9 +355,12 @@ class EmployeeWfhRequestService
             $firstDate = $localStart->toDateString();
             $lastDate = $localEnd->subMicrosecond()->toDateString();
             $businessEndDate = in_array($periodType, ['full_day', 'partial_day'], true) ? $firstDate : $lastDate;
-            if ($assignment->effective_from->toDateString() > $firstDate
-                || ($assignment->effective_to !== null && $assignment->effective_to->toDateString() < $businessEndDate)) {
+            if (($candidate['effective_from'] !== null && $candidate['effective_from'] > $firstDate)
+                || ($candidate['effective_to'] !== null && $candidate['effective_to'] < $businessEndDate)) {
                 continue;
+            }
+            if (! $candidate['is_common']) {
+                $explicitCoversPeriod = true;
             }
 
             $workdays = $schedule->days->keyBy('day_of_week');
@@ -327,8 +369,9 @@ class EmployeeWfhRequestService
             if ($firstWorkDate === null || $lastWorkDate === null) {
                 continue;
             }
-            if (($schedule->department_id !== null && (int) $employee->designation?->department_id !== (int) $schedule->department_id)
-                || ! $this->isScheduleTeamValid($employee->id, $schedule->team_id, $firstWorkDate, $lastWorkDate)) {
+            if (! $candidate['is_common']
+                && (($schedule->department_id !== null && (int) $employee->designation?->department_id !== (int) $schedule->department_id)
+                || ! $this->isScheduleTeamValid($employee->id, $schedule->team_id, $firstWorkDate, $lastWorkDate))) {
                 continue;
             }
 

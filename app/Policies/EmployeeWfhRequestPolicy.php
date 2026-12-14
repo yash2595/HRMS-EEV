@@ -18,7 +18,8 @@ class EmployeeWfhRequestPolicy
 
     public function viewReportingCollection(User $actor): bool
     {
-        return $this->scope->hasPermission($actor, 'wfh.requests.decide')
+        return ($this->scope->hasPermission($actor, 'wfh.requests.decide')
+                || $this->scope->hasPermission($actor, 'wfh.requests.decide.all'))
             && $this->scope->activeEmployeeId($actor) !== null;
     }
 
@@ -26,7 +27,8 @@ class EmployeeWfhRequestPolicy
     {
         return $this->owns($actor, $request)
             || $this->isDirectReportRequest($actor, $request)
-            || $this->isTeamScopeRequest($actor, $request);
+            || $this->isTeamScopeRequest($actor, $request)
+            || $this->isOrgReviewerRequest($actor, $request);
     }
 
     public function submit(User $actor): bool
@@ -50,19 +52,37 @@ class EmployeeWfhRequestPolicy
     public function approve(User $actor, EmployeeWfhRequest $request): bool
     {
         return $this->isDirectReportRequest($actor, $request)
-            || $this->isTeamScopeRequest($actor, $request);
+            || $this->isTeamScopeRequest($actor, $request)
+            || $this->isOrgReviewerRequest($actor, $request);
     }
 
     public function reject(User $actor, EmployeeWfhRequest $request): bool
     {
         return $this->isDirectReportRequest($actor, $request)
-            || $this->isTeamScopeRequest($actor, $request);
+            || $this->isTeamScopeRequest($actor, $request)
+            || $this->isOrgReviewerRequest($actor, $request);
     }
 
     public function revoke(User $actor, EmployeeWfhRequest $request): bool
     {
         return $this->isDirectReportRequest($actor, $request)
-            || $this->isTeamScopeRequest($actor, $request);
+            || $this->isTeamScopeRequest($actor, $request)
+            || $this->isOrgReviewerRequest($actor, $request);
+    }
+
+    /**
+     * Admin/HR organisation-wide reviewer (wfh.requests.decide.all). Self
+     * requests are still denied: the requester and the employee must both
+     * differ from the actor.
+     */
+    private function isOrgReviewerRequest(User $actor, EmployeeWfhRequest $request): bool
+    {
+        $actorEmployeeId = $this->scope->activeEmployeeId($actor);
+
+        return (int) $request->requested_by_user_id !== (int) $actor->getKey()
+            && $actorEmployeeId !== null
+            && $actorEmployeeId !== (int) $request->employee_id
+            && $this->scope->containsEmployee($actor, 'wfh.requests.decide.all', (int) $request->employee_id, ['organization']);
     }
 
     private function owns(User $actor, EmployeeWfhRequest $request): bool

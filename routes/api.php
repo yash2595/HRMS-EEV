@@ -401,15 +401,15 @@ Route::prefix('v1')
         Route::post('/employees/{employee}/official-duty-requests', [OfficialDutyController::class, 'assign'])
             ->whereNumber('employee')->middleware(['permission:official-duty.requests.assign', 'throttle:10,1,api.v1.official-duty.assign'])->name('api.v1.official-duty.assign');
         Route::get('/reporting/official-duty-requests', [OfficialDutyController::class, 'review'])
-            ->middleware('permission:official-duty.requests.decide')->name('api.v1.official-duty.review');
+            ->middleware('permission:official-duty.requests.decide|official-duty.requests.decide.all')->name('api.v1.official-duty.review');
         Route::post('/official-duty-requests/{duty}/decision', [OfficialDutyController::class, 'decide'])
-            ->whereNumber('duty')->middleware(['permission:official-duty.requests.decide', 'throttle:20,1,api.v1.official-duty.decide'])->name('api.v1.official-duty.decide');
+            ->whereNumber('duty')->middleware(['permission:official-duty.requests.decide|official-duty.requests.decide.all', 'throttle:20,1,api.v1.official-duty.decide'])->name('api.v1.official-duty.decide');
         Route::post('/official-duty-requests/{duty}/cancel', [OfficialDutyController::class, 'cancel'])
             ->whereNumber('duty')->middleware(['permission:official-duty.requests.manage-own', 'throttle:10,1,api.v1.official-duty.cancel'])->name('api.v1.official-duty.cancel');
         Route::post('/official-duty-requests/{duty}/revoke', [OfficialDutyController::class, 'revoke'])
-            ->whereNumber('duty')->middleware(['permission:official-duty.requests.decide', 'throttle:20,1,api.v1.official-duty.revoke'])->name('api.v1.official-duty.revoke');
+            ->whereNumber('duty')->middleware(['permission:official-duty.requests.decide|official-duty.requests.decide.all', 'throttle:20,1,api.v1.official-duty.revoke'])->name('api.v1.official-duty.revoke');
         Route::patch('/official-duty-requests/{duty}', [OfficialDutyController::class, 'correct'])
-            ->whereNumber('duty')->middleware(['permission:official-duty.requests.decide', 'throttle:10,1,api.v1.official-duty.correct'])->name('api.v1.official-duty.correct');
+            ->whereNumber('duty')->middleware(['permission:official-duty.requests.decide|official-duty.requests.decide.all', 'throttle:10,1,api.v1.official-duty.correct'])->name('api.v1.official-duty.correct');
 
         Route::get('/approvals', [CentralApprovalController::class, 'index'])->name('api.v1.approvals.index');
         Route::get('/approvals/counts', [CentralApprovalController::class, 'counts'])->name('api.v1.approvals.counts');
@@ -766,15 +766,15 @@ Route::prefix('v1')
         Route::post('/wfh-requests', [EmployeeWfhRequestController::class, 'store'])
             ->middleware(['permission:wfh.requests.manage-own', 'throttle:10,1,api.v1.wfh-requests.store'])->name('api.v1.wfh-requests.store');
         Route::get('/reporting/wfh-requests', [EmployeeWfhRequestController::class, 'reportingIndex'])
-            ->middleware('permission:wfh.requests.decide')->name('api.v1.wfh-requests.reporting-index');
+            ->middleware('permission:wfh.requests.decide|wfh.requests.decide.all')->name('api.v1.wfh-requests.reporting-index');
         Route::post('/wfh-requests/{wfhRequest}/approve', [EmployeeWfhRequestController::class, 'approve'])
-            ->middleware(['permission:wfh.requests.decide', 'throttle:20,1,api.v1.wfh-requests.approve'])->whereNumber('wfhRequest')->name('api.v1.wfh-requests.approve');
+            ->middleware(['permission:wfh.requests.decide|wfh.requests.decide.all', 'throttle:20,1,api.v1.wfh-requests.approve'])->whereNumber('wfhRequest')->name('api.v1.wfh-requests.approve');
         Route::post('/wfh-requests/{wfhRequest}/reject', [EmployeeWfhRequestController::class, 'reject'])
-            ->middleware(['permission:wfh.requests.decide', 'throttle:20,1,api.v1.wfh-requests.reject'])->whereNumber('wfhRequest')->name('api.v1.wfh-requests.reject');
+            ->middleware(['permission:wfh.requests.decide|wfh.requests.decide.all', 'throttle:20,1,api.v1.wfh-requests.reject'])->whereNumber('wfhRequest')->name('api.v1.wfh-requests.reject');
         Route::post('/wfh-requests/{wfhRequest}/cancel', [EmployeeWfhRequestController::class, 'cancel'])
             ->middleware(['permission:wfh.requests.manage-own', 'throttle:10,1,api.v1.wfh-requests.cancel'])->whereNumber('wfhRequest')->name('api.v1.wfh-requests.cancel');
         Route::post('/wfh-requests/{wfhRequest}/revoke', [EmployeeWfhRequestController::class, 'revoke'])
-            ->middleware(['permission:wfh.requests.decide', 'throttle:20,1,api.v1.wfh-requests.revoke'])->whereNumber('wfhRequest')->name('api.v1.wfh-requests.revoke');
+            ->middleware(['permission:wfh.requests.decide|wfh.requests.decide.all', 'throttle:20,1,api.v1.wfh-requests.revoke'])->whereNumber('wfhRequest')->name('api.v1.wfh-requests.revoke');
 
         Route::get('/tcr/daily/{workDate}', [TcrController::class, 'show'])
             ->where('workDate', '[0-9]{4}-[0-9]{2}-[0-9]{2}')->name('api.v1.tcr.daily.show');

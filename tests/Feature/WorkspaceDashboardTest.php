@@ -113,6 +113,8 @@ class WorkspaceDashboardTest extends TestCase
                     ->assertJsonPath('data.sections.activity_summary.data.activity.gross_recorded_seconds', 0)
                     ->assertJsonPath('data.sections.activity_summary.data.activity.verified_productivity_seconds', null)
                     ->assertJsonPath('data.sections.current_work_state.data.state', 'no_recorded_session')
+                    ->assertJsonPath('data.sections.current_work_state.data.open_session', null)
+                    ->assertJsonPath('data.sections.current_work_state.data.check_in_at_utc', null)
                     ->assertJsonPath('data.sections.break_summary.data.scheduled_allowance_minutes', null)
                     ->assertJsonPath('data.sections.pending_requests.data.wfh', 0);
             }

@@ -243,8 +243,10 @@ class CentralApprovalService
     {
         abort_unless($actor->account_status === 'active' && ! $actor->trashed(), 403);
         $queries = [];
-        if ($this->scope->hasPermission($actor, 'wfh.requests.decide')) {
-            $employees = $this->scope->employees($actor, 'wfh.requests.decide', ['direct_reports'])->select('employees.id');
+        if ($this->scope->hasPermission($actor, 'wfh.requests.decide') || $this->scope->hasPermission($actor, 'wfh.requests.decide.all')) {
+            $employees = $this->scope->hasPermission($actor, 'wfh.requests.decide.all')
+                ? $this->scope->employees($actor, 'wfh.requests.decide.all', ['organization'])->select('employees.id')
+                : $this->scope->employees($actor, 'wfh.requests.decide', ['direct_reports'])->select('employees.id');
             $queries[] = DB::table('employee_wfh_requests')->whereIn('employee_id', $employees)
                 ->where('requested_by_user_id', '!=', $actor->getKey())
                 ->whereExists(fn (Builder $query) => $query->selectRaw('1')->from('approval_records')
@@ -252,7 +254,8 @@ class CentralApprovalService
                     ->where(fn (Builder $assignee) => $assignee->whereNull('assigned_to_user_id')->orWhere('assigned_to_user_id', $actor->getKey())))
                 ->selectRaw("'wfh' AS category, id AS request_id, employee_id, NULL AS project_id, requested_by_user_id, status, requested_at_utc AS submitted_at_utc");
         }
-        if ($this->scope->hasPermission($actor, 'official-duty.requests.decide')) {
+        if ($this->scope->hasPermission($actor, 'official-duty.requests.decide') || $this->scope->hasPermission($actor, 'official-duty.requests.decide.all')) {
+            // reviewableEmployees returns organisation scope for .all holders.
             $employees = $this->officialDuty->reviewableEmployees($actor)->select('employees.id');
             $queries[] = DB::table('official_duty_requests as duty')->whereIn('duty.employee_id', $employees)
                 ->where('duty.requested_by_user_id', '!=', $actor->getKey())
@@ -262,11 +265,12 @@ class CentralApprovalService
                     ->where(fn (Builder $assignee) => $assignee->whereNull('assigned_to_user_id')->orWhere('assigned_to_user_id', $actor->getKey())))
                 ->selectRaw("'official_duty' AS category, duty.id AS request_id, duty.employee_id, NULL AS project_id, duty.requested_by_user_id, duty.status, duty.requested_at_utc AS submitted_at_utc");
         }
-        if ($this->scope->hasPermission($actor, 'overtime.requests.review.direct') || $this->scope->hasPermission($actor, 'overtime.requests.review.team')) {
-            $direct = $this->scope->employees($actor, 'overtime.requests.review.direct', ['direct_reports'])->select('employees.id');
+        if ($this->scope->hasPermission($actor, 'overtime.requests.review.direct') || $this->scope->hasPermission($actor, 'overtime.requests.review.team') || $this->scope->hasPermission($actor, 'overtime.requests.review.all')) {
+            $direct = $this->scope->employees($actor, 'overtime.requests.review.direct', ['direct_reports', 'indirect_reports'])->select('employees.id');
             $team = $this->scope->employees($actor, 'overtime.requests.review.team', ['shared_teams'])->select('employees.id');
+            $all = $this->scope->employees($actor, 'overtime.requests.review.all', ['organization'])->select('employees.id');
             $queries[] = DB::table('overtime_requests')->where('requested_by_user_id', '!=', $actor->getKey())
-                ->where(fn (Builder $query) => $query->whereIn('employee_id', $direct)->orWhereIn('employee_id', $team))
+                ->where(fn (Builder $query) => $query->whereIn('employee_id', $direct)->orWhereIn('employee_id', $team)->orWhereIn('employee_id', $all))
                 ->whereExists(fn (Builder $query) => $query->selectRaw('1')->from('approval_records')
                     ->where('request_type', 'overtime_request')->whereColumn('request_id', 'overtime_requests.id')
                     ->where(fn (Builder $assignee) => $assignee->whereNull('assigned_to_user_id')->orWhere('assigned_to_user_id', $actor->getKey())))
@@ -304,10 +308,13 @@ class CentralApprovalService
         }
         $tcrScopes = [];
         if ($this->scope->hasPermission($actor, 'tcr.review.direct')) {
-            $tcrScopes[] = $this->scope->employees($actor, 'tcr.review.direct', ['direct_reports'])->select('employees.id');
+            $tcrScopes[] = $this->scope->employees($actor, 'tcr.review.direct', ['direct_reports', 'indirect_reports'])->select('employees.id');
         }
         if ($this->scope->hasPermission($actor, 'tcr.review.team')) {
             $tcrScopes[] = $this->scope->employees($actor, 'tcr.review.team', ['shared_teams'])->select('employees.id');
+        }
+        if ($this->scope->hasPermission($actor, 'tcr.review.all')) {
+            $tcrScopes[] = $this->scope->employees($actor, 'tcr.review.all', ['organization'])->select('employees.id');
         }
         if ($tcrScopes !== []) {
             $queries[] = DB::table('daily_tcr_reports')->whereIn('status', [

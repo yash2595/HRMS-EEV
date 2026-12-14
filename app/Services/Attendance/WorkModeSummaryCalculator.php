@@ -23,6 +23,7 @@ class WorkModeSummaryCalculator
         'authorization_renewal_checkpoint',
         'authorization_renewed',
         'heartbeat_checkpoint',
+        'network_checkpoint',
         'segment_limit',
         'synchronization_checkpoint',
     ];
@@ -454,6 +455,7 @@ class WorkModeSummaryCalculator
             'authorization_renewed',
             'classification_changed',
             'heartbeat_checkpoint',
+            'network_checkpoint',
             'segment_limit',
             'synchronization_checkpoint',
         ];
