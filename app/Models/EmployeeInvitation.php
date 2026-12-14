@@ -17,6 +17,12 @@ class EmployeeInvitation extends Model
             'expires_at' => 'immutable_datetime',
             'accepted_at' => 'immutable_datetime',
             'cancelled_at' => 'immutable_datetime',
+            // Mail-delivery outcome (system-set by
+            // EmployeeInvitationDelivery, never mass-assigned):
+            // sent | failed | not_configured.
+            'delivery_attempt_count' => 'integer',
+            'delivery_attempted_at_utc' => 'immutable_datetime',
+            'delivered_at_utc' => 'immutable_datetime',
         ];
     }
 

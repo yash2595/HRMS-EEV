@@ -1,7 +1,7 @@
 /* eslint-disable react-refresh/only-export-components -- exported pure TCR helpers have focused unit coverage. */
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ApiError, api, apiBlob, type CurrentUser } from './api';
+import { ApiError, api, apiBlob, setSessionExpiryHold, type CurrentUser } from './api';
 import { captureLoginLocation, formatLocationCaptureError } from './auth';
 import {
   cleanRecordFields,
@@ -1200,7 +1200,41 @@ export type MfaStatusResponse = {
   enabled: boolean;
   confirmed_at: string | null;
   recovery_codes_remaining: number;
+  // Grace-mode requirement reported on every status read: a required
+  // Admin/HR account without MFA enrolled is `missing` until it
+  // enrols; enforcement (hard block) is reported separately.
+  required?: boolean;
+  missing?: boolean;
+  enforcement_enabled?: boolean;
+  mfa_enrol_url?: string | null;
 };
+
+/**
+ * Recovery codes from an enrolment-confirm (or regeneration)
+ * response. Confirm returns the initial set exactly once, in the
+ * same response that logs the session out — dropping it here loses
+ * the codes forever. Tolerates a `data` wrapper defensively.
+ */
+export function mfaRecoveryCodesFromResponse(value: unknown): string[] {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
+  const record = value as Record<string, unknown>;
+  const codes = Array.isArray(record.recovery_codes)
+    ? record.recovery_codes
+    : record.data && typeof record.data === 'object' && !Array.isArray(record.data)
+      ? (record.data as Record<string, unknown>).recovery_codes
+      : null;
+  return Array.isArray(codes)
+    ? codes.filter((code): code is string => typeof code === 'string' && code.trim().length > 0)
+    : [];
+}
+
+/** Grace-nag copy for a required-but-not-enrolled account, else null. */
+export function mfaMissingNag(value: MfaStatusResponse | undefined): string | null {
+  if (!value?.missing) return null;
+  return value.enforcement_enabled
+    ? 'MFA is required for your Admin/HR account and enforcement is on. Enrol an authenticator app now to keep access.'
+    : 'Your Admin/HR account must use MFA. You are signed in for now, but enrol an authenticator app before enforcement begins.';
+}
 
 export type MfaEnrollmentResponse = {
   enabled: false;
@@ -1295,6 +1329,14 @@ function MfaControls() {
     ? URL.createObjectURL(new Blob([qrCodeSvg], { type: 'image/svg+xml' }))
     : '', [qrCodeSvg]);
   useEffect(() => () => { if (qrCodeUrl) URL.revokeObjectURL(qrCodeUrl); }, [qrCodeUrl]);
+  // Enrolment confirm logs this session out server-side; without the
+  // hold, background polling would flip to the login screen and the
+  // one-time recovery codes below would vanish before being saved.
+  useEffect(() => {
+    if (recoveryCodes.length === 0) return;
+    setSessionExpiryHold(true);
+    return () => setSessionExpiryHold(false);
+  }, [recoveryCodes.length]);
 
   const begin = useMutation({
     mutationFn: () => api<MfaEnrollmentResponse>('/api/v1/me/mfa/enrollment', {
@@ -1319,13 +1361,18 @@ function MfaControls() {
       method: 'POST',
       body: mfaConfirmationRequestBody(currentPassword, proof),
     }),
-    onSuccess: () => {
-      setNotice('MFA enrollment confirmed. Your sessions were signed out; sign in again with your authenticator code.');
+    onSuccess: (response) => {
+      const codes = mfaRecoveryCodesFromResponse(response);
+      setRecoveryCodes(codes);
+      setNotice(codes.length > 0
+        ? 'MFA enrollment confirmed. Save the recovery codes below now — they are shown only once. Your sessions were signed out; after saving them, sign in again with your authenticator code.'
+        : 'MFA enrollment confirmed. Your sessions were signed out; sign in again with your authenticator code.');
       setCurrentPassword('');
       setProof('');
       setSecret('');
       setQrCodeSvg('');
-      void query.refetch();
+      // No status refetch: confirm logged this session out, so it
+      // would 401 and replace this page (and the codes) with login.
     },
     onError: (error) => setNotice(error instanceof ApiError ? error.message : 'MFA confirmation failed.'),
   });
@@ -1340,7 +1387,7 @@ function MfaControls() {
       });
     },
     onSuccess: (response) => {
-      setRecoveryCodes(Array.isArray(response.recovery_codes) ? response.recovery_codes : []);
+      setRecoveryCodes(mfaRecoveryCodesFromResponse(response));
       setCurrentPassword('');
       setProof('');
       setNotice('New recovery codes are ready. Store them somewhere private; previous codes no longer work.');
@@ -1374,6 +1421,7 @@ function MfaControls() {
   return <section className="glass-card employee-action-form">
     <h2>Multi-factor authentication</h2>
     {query.isPending ? <p role="status" className="dashboard-empty">Loading MFA status…</p> : query.isError ? <p role="alert" className="status error">MFA status unavailable.</p> : <p className="status">{mfaStatusSummary(query.data)}</p>}
+    {!query.isPending && !query.isError && mfaMissingNag(query.data) && <p role="alert" className="status error">{mfaMissingNag(query.data)}</p>}
     <label htmlFor="employee-mfa-current-password">Current password</label>
     <input id="employee-mfa-current-password" type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} />
     {!enabled && !secret && <div className="employee-actions"><button className="primary-button" disabled={!currentPassword || busy || query.isPending} onClick={() => begin.mutate()}>{begin.isPending ? 'Starting…' : 'Start enrollment'}</button></div>}
@@ -1398,8 +1446,12 @@ function MfaControls() {
       </div>
     </>}
     {recoveryCodes.length > 0 && <div role="group" aria-label="New recovery codes" className="data-card-item">
-      <p className="status">Save these recovery codes now. They are shown only after regeneration.</p>
+      <p className="status" role="alert">Save these {recoveryCodes.length} recovery codes now, somewhere private. They are shown only once — each code can sign you in one time if you lose your authenticator, and anyone with a code can use it.</p>
       <div className="role-fields-wrap">{recoveryCodes.map((code) => <span className="role-field" key={code}><code>{code}</code></span>)}</div>
+      <div className="employee-actions">
+        <button className="secondary-button" type="button" onClick={() => { void navigator.clipboard?.writeText(recoveryCodes.join('\n')).catch(() => undefined); }}>Copy all codes</button>
+        <button className="primary-button" type="button" onClick={() => setRecoveryCodes([])}>I have saved these codes</button>
+      </div>
     </div>}
     {notice && <p role={begin.isError || confirm.isError || regenerate.isError || disable.isError ? 'alert' : 'status'} className={begin.isError || confirm.isError || regenerate.isError || disable.isError ? 'status error' : 'status'}>{notice}</p>}
   </section>;

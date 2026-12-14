@@ -2522,6 +2522,7 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         $this->assertTrue($response['browser_session_active']);
         $this->assertFalse($response['authorized_for_collection']);
         $this->assertSame('NO_ACTIVE_SESSION', $response['authorization_reason_code']);
+        $this->assertNull($response['work_state_since_utc']);
         $this->assertStringContainsString('not clocked in', $response['authorization_message']);
         $this->assertStringContainsString('Clock in', $response['authorization_next_action']);
         $this->assertNull($response['offline_authorization']);
@@ -2548,6 +2549,10 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         $this->assertSame('non_system_work', $response['work_state']);
         $this->assertSame('meeting', $response['non_system_category']);
         $this->assertSame($sessionId, $response['attendance_session_id']);
+        // Mode interval began 9 minutes ago: the companion backdates
+        // its non-system paused segment to this exact start so its
+        // total matches the dashboard declared-non-system bucket.
+        $this->assertSame($now->subMinutes(9)->format('Y-m-d\TH:i:s.u\Z'), $response['work_state_since_utc']);
 
         DB::table('attendance_work_mode_intervals')->where('attendance_session_id', $sessionId)
             ->update(['ended_at_utc' => $now->format('Y-m-d H:i:s.u'), 'ended_reason' => 'switched']);
@@ -2583,6 +2588,7 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         $this->assertFalse($response['authorized_for_collection']);
         $this->assertSame('ON_BREAK', $response['authorization_reason_code']);
         $this->assertSame('break', $response['work_state']);
+        $this->assertSame($now->subMinutes(5)->format('Y-m-d\TH:i:s.u\Z'), $response['work_state_since_utc']);
 
         DB::table('attendance_break_sessions')->where('id', $breakId)->update([
             'status' => 'ended', 'ended_at_utc' => $now->format('Y-m-d H:i:s.u'),
@@ -2607,6 +2613,7 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         $this->assertFalse($response['authorized_for_collection']);
         $this->assertSame('WFH_APPROVAL_MISSING', $response['authorization_reason_code']);
         $this->assertSame('remote', $response['session_work_mode']);
+        $this->assertSame($now->subMinutes(9)->format('Y-m-d\TH:i:s.u\Z'), $response['work_state_since_utc']);
 
         // After hours the same Remote overtime clock-in from home must
         // authorize with no WFH approval and no location (overtime rule).

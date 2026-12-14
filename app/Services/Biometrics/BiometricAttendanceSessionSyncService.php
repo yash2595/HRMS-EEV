@@ -48,6 +48,16 @@ class BiometricAttendanceSessionSyncService
             $shiftId = null;
         }
 
+        // Lock order (round-2 load sweep): employee row first, exactly
+        // like portal clock-in (AttendanceService::lockedActiveEmployee).
+        // Without it, a biometric punch racing a portal clock-in for the
+        // same employee could both pass the open-session check and one
+        // would die on the attendance_days / session_number unique
+        // constraint, rolling back the whole ingestion batch. Callers
+        // run inside a transaction (BiometricIngestionService), so the
+        // lock is held until commit.
+        Employee::query()->whereKey($employee->getKey())->lockForUpdate()->first();
+
         $day = AttendanceDay::query()
             ->where('employee_id', $employee->getKey())
             ->whereDate('work_date', $workDate)

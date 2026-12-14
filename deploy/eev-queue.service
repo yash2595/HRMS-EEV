@@ -1,0 +1,41 @@
+# EEV Workforce queue worker — systemd unit (Hostinger VPS production).
+#
+# Install:
+#   sudo cp deploy/eev-queue.service /etc/systemd/system/
+#   # Edit User=, WorkingDirectory= and the php path to match the server.
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now eev-queue
+#   systemctl status eev-queue
+#
+# After every deploy / .env change:  php artisan queue:restart
+# (the worker reloads code + config; without it, it keeps running the
+# code it started with).
+#
+# Timeout invariant: --timeout=60 MUST stay below the database queue
+# retry_after (DB_QUEUE_RETRY_AFTER, default 90s in config/queue.php).
+# If timeout >= retry_after, a still-running job becomes visible to
+# another worker and can be executed twice. Mail sends are capped by
+# MAIL_TIMEOUT (default 8s), so 60s is ample for the current jobs
+# (PublishWorkflowNotification, DeliverNotificationEmail; both declare
+# tries=3 with their own backoff arrays).
+# --max-time=3600 recycles the worker hourly (systemd restarts it),
+# bounding memory leaks; it exits gracefully after the current job.
+
+[Unit]
+Description=EEV Workforce queue worker
+After=network.target mysql.service
+Wants=network.target
+
+[Service]
+User=www-data
+Group=www-data
+WorkingDirectory=/var/www/eev-workforce
+ExecStart=/usr/bin/php artisan queue:work --sleep=3 --tries=3 --timeout=60 --max-time=3600
+Restart=always
+RestartSec=5
+# Give a running job time to finish on stop/restart (timeout is 60s).
+TimeoutStopSec=70
+KillSignal=SIGTERM
+
+[Install]
+WantedBy=multi-user.target

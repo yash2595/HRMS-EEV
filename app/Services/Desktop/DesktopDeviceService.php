@@ -366,7 +366,8 @@ class DesktopDeviceService
      */
     public function heartbeat(User $actor, DesktopDevice $device, array $data, ?int $accessTokenId): array
     {
-        return DB::transaction(function () use ($actor, $device, $data, $accessTokenId): array {
+        $previousActivityState = (string) ($device->last_activity_state ?? 'unknown');
+        $result = DB::transaction(function () use ($actor, $device, $data, $accessTokenId): array {
             $user = User::query()->with('employee')->lockForUpdate()->findOrFail($actor->getKey());
             $employee = Employee::query()->where('user_id', $user->getKey())->lockForUpdate()->firstOrFail();
             $locked = DesktopDevice::query()->whereKey($device->getKey())->lockForUpdate()->firstOrFail();
@@ -431,6 +432,7 @@ class DesktopDeviceService
                             : 'NO_PORTAL_SESSION'
                     ),
                     'attendance_session_id' => null,
+                    'work_state_since_utc' => null,
                     'session_work_mode' => null,
                     'activity_mode' => null,
                     'non_system_category' => null,
@@ -573,6 +575,7 @@ class DesktopDeviceService
                             'authorized_for_collection' => false,
                             ...$this->authorizationPresentation('WFH_APPROVAL_MISSING'),
                             'attendance_session_id' => $context['session']->getKey(),
+                            'work_state_since_utc' => $context['since_utc'] ?? null,
                             'session_work_mode' => $context['session']->work_mode,
                             'activity_mode' => 'SYSTEM_WORK',
                             'non_system_category' => null,
@@ -638,6 +641,7 @@ class DesktopDeviceService
                 'authorized_for_collection' => $lease !== null,
                 ...$this->authorizationPresentation($reasonCode),
                 'attendance_session_id' => $context['session']?->getKey(),
+                'work_state_since_utc' => $context['since_utc'] ?? null,
                 'session_work_mode' => $context['session']?->work_mode,
                 'activity_mode' => $context['mode']?->mode,
                 'non_system_category' => $context['mode']?->non_system_category,
@@ -647,9 +651,44 @@ class DesktopDeviceService
                 'offline_authorization' => $lease,
             ];
         }, 3);
+
+        // Near-real-time idle alert (2026-12-14): the companion only
+        // reports system_idle after the no-input threshold is crossed,
+        // so the transition into system_idle is the crossing moment.
+        // Evaluate this employee's idle episodes right away (after the
+        // heartbeat transaction commits) instead of relying on the
+        // 5-minute scheduler, which does not run on Render free. The
+        // interval-sync path evaluates too, and evaluation is
+        // idempotent, so whichever lands second creates nothing. Only
+        // the transition evaluates — idle→idle heartbeats every ~15s
+        // must not re-run the episode scan.
+        if ($previousActivityState !== 'system_idle'
+            && ($result['activity_state'] ?? null) === 'system_idle'
+            && $device->employee_id !== null) {
+            try {
+                app(\App\Services\Employees\AttendanceAlertService::class)
+                    ->evaluateIdleForEmployee((int) $device->employee_id);
+            } catch (\Throwable $evaluationFailure) {
+                \Illuminate\Support\Facades\Log::warning('desktop.idle_alert_evaluation_failed', [
+                    'device_id' => (int) $device->getKey(),
+                    'exception_class' => $evaluationFailure::class,
+                ]);
+            }
+        }
+
+        return $result;
     }
 
-    /** @return array{session: ?AttendanceSession, day: ?AttendanceDay, mode: ?AttendanceWorkModeInterval, work_state: string, reason_code: string} */
+    /**
+     * @return array{session: ?AttendanceSession, day: ?AttendanceDay, mode: ?AttendanceWorkModeInterval, work_state: string, reason_code: string, since_utc: ?string}
+     *
+     * since_utc is when the current work state began (break start,
+     * mode-interval start, or check-in). The companion backdates its
+     * paused-segment accounting to it, so companion break/non-system/
+     * unknown totals match the dashboard exactly instead of starting
+     * at the next 5s heartbeat poll (2026-12-14 paused-idle video:
+     * paused time was invisible and figures diverged).
+     */
     private function currentWorkContext(Employee $employee, CarbonImmutable $now): array
     {
         $sessions = AttendanceSession::query()
@@ -668,7 +707,7 @@ class DesktopDeviceService
             // generic "server has not authorized" with no next step).
             // More than one is a data problem HR must resolve. The two
             // must never share one opaque 'unknown'.
-            return ['session' => null, 'day' => null, 'mode' => null, 'work_state' => 'unknown',
+            return ['session' => null, 'day' => null, 'mode' => null, 'work_state' => 'unknown', 'since_utc' => null,
                 'reason_code' => $sessions->count() === 0 ? 'NO_ACTIVE_SESSION' : 'MULTIPLE_ACTIVE_SESSIONS'];
         }
 
@@ -677,11 +716,17 @@ class DesktopDeviceService
         $session = AttendanceSession::query()->whereKey($identity->getKey())->lockForUpdate()->first();
         if ($day === null || $session === null || ! in_array($day->status, ['open', 'review_required'], true) || $session->status !== 'active'
             || $session->check_in_at_utc === null || $session->check_out_at_utc !== null) {
-            return ['session' => null, 'day' => null, 'mode' => null, 'work_state' => 'unknown', 'reason_code' => 'SESSION_NOT_OPEN'];
+            return ['session' => null, 'day' => null, 'mode' => null, 'work_state' => 'unknown', 'reason_code' => 'SESSION_NOT_OPEN', 'since_utc' => null];
         }
 
-        if (AttendanceBreakSession::query()->where('attendance_session_id', $session->getKey())->where('status', 'active')->exists()) {
-            return ['session' => $session, 'day' => $day, 'mode' => null, 'work_state' => 'break', 'reason_code' => 'ON_BREAK'];
+        $activeBreak = AttendanceBreakSession::query()
+            ->where('attendance_session_id', $session->getKey())
+            ->where('status', 'active')
+            ->orderByDesc('started_at_utc')
+            ->first();
+        if ($activeBreak !== null) {
+            return ['session' => $session, 'day' => $day, 'mode' => null, 'work_state' => 'break', 'reason_code' => 'ON_BREAK',
+                'since_utc' => $activeBreak->started_at_utc?->format('Y-m-d\TH:i:s.u\Z')];
         }
 
         $mode = AttendanceWorkModeInterval::query()
@@ -690,17 +735,21 @@ class DesktopDeviceService
             ->lockForUpdate()
             ->first();
         if ($mode === null) {
-            return ['session' => $session, 'day' => $day, 'mode' => null, 'work_state' => 'unknown', 'reason_code' => 'WORK_MODE_NOT_SET'];
+            return ['session' => $session, 'day' => $day, 'mode' => null, 'work_state' => 'unknown', 'reason_code' => 'WORK_MODE_NOT_SET',
+                'since_utc' => $session->check_in_at_utc?->format('Y-m-d\TH:i:s.u\Z')];
         }
         if ($mode->mode !== 'SYSTEM_WORK') {
-            return ['session' => $session, 'day' => $day, 'mode' => $mode, 'work_state' => 'non_system_work', 'reason_code' => 'NON_SYSTEM_WORK'];
+            return ['session' => $session, 'day' => $day, 'mode' => $mode, 'work_state' => 'non_system_work', 'reason_code' => 'NON_SYSTEM_WORK',
+                'since_utc' => $mode->started_at_utc?->format('Y-m-d\TH:i:s.u\Z')];
         }
         if ($session->work_mode === 'remote' && ! $this->wfhEligibility->isEligible($employee, $now)
             && ! $this->remoteLeaseExemptFromWfh($employee, $session, $now)) {
-            return ['session' => $session, 'day' => $day, 'mode' => $mode, 'work_state' => 'unknown', 'reason_code' => 'WFH_APPROVAL_MISSING'];
+            return ['session' => $session, 'day' => $day, 'mode' => $mode, 'work_state' => 'unknown', 'reason_code' => 'WFH_APPROVAL_MISSING',
+                'since_utc' => $mode->started_at_utc?->format('Y-m-d\TH:i:s.u\Z')];
         }
 
-        return ['session' => $session, 'day' => $day, 'mode' => $mode, 'work_state' => 'system_work', 'reason_code' => 'AUTHORIZED'];
+        return ['session' => $session, 'day' => $day, 'mode' => $mode, 'work_state' => 'system_work', 'reason_code' => 'AUTHORIZED',
+            'since_utc' => $mode->started_at_utc?->format('Y-m-d\TH:i:s.u\Z')];
     }
 
     /**

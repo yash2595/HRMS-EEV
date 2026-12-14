@@ -223,6 +223,21 @@ class AdminDashboardLiveService
             ->get(['attendance_day_id', 'started_at_utc', 'ended_at_utc'])
             ->groupBy('attendance_day_id');
 
+        // Batch schedule resolution (round-2 load sweep): the common
+        // shift is identical for everyone today, so resolveMany computes
+        // it once instead of ~7 queries per employee on this 15s poll.
+        $employeesById = [];
+        foreach ($days as $day) {
+            if ($day->employee instanceof Employee) {
+                $employeesById[(int) $day->employee->getKey()] = $day->employee;
+            }
+        }
+        try {
+            $schedulesByEmployee = $this->schedules->resolveMany(array_values($employeesById), $today);
+        } catch (RuntimeException) {
+            $schedulesByEmployee = [];
+        }
+
         $rows = [];
         foreach ($days as $day) {
             $employee = $day->employee;
@@ -233,11 +248,7 @@ class AdminDashboardLiveService
             if ($sessions->isEmpty()) {
                 continue;
             }
-            try {
-                $schedule = $this->schedules->resolve($employee, $today);
-            } catch (RuntimeException) {
-                continue;
-            }
+            $schedule = $schedulesByEmployee[(int) $employee->getKey()] ?? null;
             if ($schedule === null || (bool) ($schedule['is_weekly_off'] ?? false) || ! isset($schedule['start_at_utc'])) {
                 continue;
             }

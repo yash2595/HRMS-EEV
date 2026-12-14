@@ -298,12 +298,12 @@ export function AdminAttendancePanel() {
                         <td>{r.work_date}</td>
                         <td>{r.full_name} ({r.employee_number})</td>
                         <td>{r.department_name ?? '-'}</td>
-                        <td><span className={`role-field role-status-badge status-${r.status.toLowerCase().replaceAll(' ', '-')}`}>{r.status}</span></td>
+                        <td><span className={`role-field role-status-badge status-${String(r.status ?? 'unknown').toLowerCase().replaceAll(' ', '-')}`}>{r.status ?? '-'}</span></td>
                         <td>{r.work_mode ?? '-'}</td>
                         <td>{r.check_in_ist ?? '-'}</td>
                         <td>{r.check_out_ist ?? '-'}</td>
-                        <td>{Math.floor(r.worked_minutes / 60)}h {r.worked_minutes % 60}m</td>
-                        <td>{r.break_minutes}m</td>
+                        <td>{Number.isFinite(r.worked_minutes) ? `${Math.floor(r.worked_minutes / 60)}h ${r.worked_minutes % 60}m` : '-'}</td>
+                        <td>{Number.isFinite(r.break_minutes) ? `${r.break_minutes}m` : '-'}</td>
                         <td><button type="button" className="secondary-button" onClick={() => openProfile(r.employee_id)}>Profile</button></td>
                       </tr>
                     ))}

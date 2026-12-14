@@ -117,9 +117,11 @@ function render(status) {
   document.querySelector('#stat-active').textContent = formatDuration(stats.activeSeconds ?? 0);
   document.querySelector('#stat-active-sub').textContent = presentation.activityHint;
   document.querySelector('#stat-idle').textContent = formatDuration(stats.idleSeconds ?? 0);
-  document.querySelector('#stat-idle-sub').textContent = !status.sessionBound && status.inputState === 'idle'
-    ? 'Idle detected locally; link a portal work session to record time'
-    : status.sessionBound ? 'No input over the configured threshold' : 'Starts after session authorization';
+  // Exact idle truth: while collection is paused, no-input time over
+  // the threshold is shown as not counted with the paused reason
+  // instead of a bare Idle 0m 00s contradiction (2026-12-14 video).
+  document.querySelector('#stat-idle-sub').textContent = presentation.idleHint
+    ?? (status.sessionBound ? 'No input over the configured threshold' : 'Starts after session authorization');
   document.querySelector('#stat-unverified').textContent = formatDuration(stats.unverifiedSeconds ?? 0);
   const prod = stats.productivityPercent;
   document.querySelector('#stat-productivity').textContent = prod === null || prod === undefined ? '—' : `${prod}%`;
@@ -127,6 +129,24 @@ function render(status) {
     ? 'Observed input time ÷ active + idle time'
     : 'Available after portal sign-in and System Work';
   document.querySelector('#stat-productivity-bar').style.width = prod === null || prod === undefined ? '0%' : `${prod}%`;
+  const paused = status.paused ?? null;
+  const pausedEl = document.querySelector('#stat-paused');
+  const pausedSubEl = document.querySelector('#stat-paused-sub');
+  if (pausedEl && pausedSubEl) {
+    pausedEl.textContent = formatDuration(paused?.totalPausedSeconds ?? 0);
+    const dash = paused?.dashboardBuckets ?? {};
+    const breakdown = [
+      dash.break_seconds ? `Break ${formatDuration(dash.break_seconds)}` : null,
+      dash.declared_non_system_seconds ? `Non-System ${formatDuration(dash.declared_non_system_seconds)}` : null,
+      dash.unknown_or_unverified_seconds ? `Unknown/Unverified ${formatDuration(dash.unknown_or_unverified_seconds)}` : null,
+      paused?.notCountedSeconds ? `Not counted (no session) ${formatDuration(paused.notCountedSeconds)}` : null,
+    ].filter(Boolean).join(' · ');
+    pausedSubEl.textContent = paused?.current
+      ? `Now: ${paused.current.label} for ${formatDuration(paused.current.elapsedSeconds)} — ${paused.current.reason} Next: ${paused.current.nextAction}${breakdown ? ` Today: ${breakdown}.` : ''}`
+      : breakdown
+        ? `Tracking now. Today paused: ${breakdown}.`
+        : 'Tracking now; no paused time today.';
+  }
   document.querySelector('#stat-sync').textContent = `${stats.syncedCount ?? 0} synced · ${stats.pendingCount ?? 0} pending · ${stats.rejectedCount ?? 0} rejected`;
   document.querySelector('#stat-sync-sub').textContent = presentation.syncHint;
 

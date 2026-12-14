@@ -255,6 +255,14 @@ Route::prefix('v1')
         // --- BEGIN Dec 2026 admin notification log (spec §10, audit #30) ---
         Route::get('/admin/notifications', [NotificationController::class, 'adminIndex'])
             ->middleware('permission:system.configuration.manage')->name('api.v1.admin.notifications.index');
+        // Mail-failure visibility (2026-12-14 sweep round 2): unified
+        // failed-mail list + manual retry for notification email.
+        Route::get('/admin/mail-delivery-failures', [NotificationController::class, 'adminMailFailures'])
+            ->middleware('permission:system.configuration.manage')->name('api.v1.admin.mail-delivery-failures.index');
+        Route::post('/admin/notifications/{id}/retry-email', [NotificationController::class, 'retryEmail'])
+            ->where('id', '[0-9a-fA-F-]{36}')
+            ->middleware(['permission:system.configuration.manage', 'throttle:10,1,api.v1.admin.notifications.retry-email'])
+            ->name('api.v1.admin.notifications.retry-email');
         // --- END Dec 2026 admin notification log ---
         Route::get('/admin/notification-rules/{event}/history', [AdminConfigurationController::class, 'history'])
             ->where('event', '[a-z_]+\.[a-z_]+')->middleware('permission:system.configuration.manage')->name('api.v1.admin.notification-rules.history');

@@ -26,6 +26,7 @@ const { enableSignInStartup } = require('./windows-startup.cjs');
 const { configureUserDataPath } = require('./user-data-path.cjs');
 const { migrateSiblingProfile } = require('./profile-migration.cjs');
 const { rotateCredentialAtomic } = require('./credential-rotation.cjs');
+const { resolvePausedState, PausedAccounting } = require('./paused-accounting.cjs');
 
 const packagedMetadata = app.isPackaged
   ? JSON.parse(fs.readFileSync(path.join(app.getAppPath(), 'package.json'), 'utf8'))
@@ -88,6 +89,16 @@ let sampleIntervalSeconds = 2;
 let configuredApiBaseUrl = '';
 let lastIdleSeconds = null;
 let lastServerWorkState = 'unknown';
+// Exact lease decision from the last heartbeat. These used to be
+// discarded (only work_state was kept), so the companion could not
+// tell not-clocked-in from WFH/location/clock-skew refusals and
+// paused time had no named bucket (2026-12-14 paused-idle video).
+let lastAuthorizationReasonCode = null;
+let lastAuthorizationMessage = null;
+let lastAuthorizationNextAction = null;
+let lastAttendanceSessionId = null;
+let lastWorkStateSinceUtc = null;
+let pausedTracker = null;
 let locationSampleRequired = false;
 let locationSharingEnabled = false;
 let latestLocationSample = null;
@@ -239,6 +250,23 @@ function snapshot() {
       suspended: status.suspended,
     }),
     serverWorkState: lastServerWorkState,
+    authorizationReasonCode: lastAuthorizationReasonCode,
+    authorizationMessage: lastAuthorizationMessage,
+    authorizationNextAction: lastAuthorizationNextAction,
+    attendanceSessionId: lastAttendanceSessionId,
+    workStateSinceUtc: lastWorkStateSinceUtc,
+    // Named paused buckets for today (IST business day) with the
+    // current paused state, exact reason and next action. Dashboard
+    // bucket names match the server summary (break / non-system /
+    // unknown-or-unverified); outside a session paused time is
+    // explicitly not counted, with the reason.
+    paused: pausedTracker
+      ? pausedTracker.summary(
+        Date.parse(currentBusinessDayBounds.startUtc),
+        Date.parse(currentBusinessDayBounds.endUtc),
+        Date.now(),
+      )
+      : null,
     locationSampleRequired,
     locationSharingEnabled,
     locationCaptureStatus,
@@ -252,6 +280,7 @@ function snapshot() {
       pendingCount: 0,
       syncedCount: 0,
       rejectedCount: 0,
+      rejectedSeconds: 0,
       productivityPercent: null,
     },
     lastMessage,
@@ -260,7 +289,47 @@ function snapshot() {
   };
 }
 
+function resetAuthorizationState() {
+  lastServerWorkState = 'unknown';
+  lastAuthorizationReasonCode = null;
+  lastAuthorizationMessage = null;
+  lastAuthorizationNextAction = null;
+  lastAttendanceSessionId = null;
+  lastWorkStateSinceUtc = null;
+}
+
+function observePaused(nowMs = Date.now()) {
+  if (!pausedTracker) return;
+  const status = engine?.status() ?? { eligible: false, suspended: false, screenLocked: false };
+  const state = resolvePausedState({
+    paired: Boolean(credentials?.accessToken),
+    sessionBound: Number.isInteger(credentials?.systemAccessSessionId),
+    eligible: status.eligible === true,
+    collectionPaused,
+    networkState,
+    serverWorkState: lastServerWorkState,
+    authorizationReasonCode: lastAuthorizationReasonCode,
+    authorizationMessage: lastAuthorizationMessage,
+    authorizationNextAction: lastAuthorizationNextAction,
+    attendanceSessionId: lastAttendanceSessionId,
+    screenLocked: status.screenLocked === true,
+    suspended: status.suspended === true,
+  });
+  // Only server-derived session buckets may backdate to the state
+  // start the heartbeat reports (break/mode start); a local pause or
+  // a disconnect starts when it actually happened on this computer.
+  const sinceMs = state && ['break', 'non_system_work', 'lease_not_issued'].includes(state.bucket)
+    && typeof lastWorkStateSinceUtc === 'string'
+    ? Date.parse(lastWorkStateSinceUtc)
+    : null;
+  pausedTracker.observe(state, nowMs, { sinceMs: Number.isFinite(sinceMs) ? sinceMs : null });
+}
+
 function publish() {
+  // Every status publish first records the current paused state, so
+  // no non-collecting stretch is silently lost between sample ticks,
+  // heartbeat transitions, pause toggles, lock/suspend and reconnects.
+  observePaused();
   if (windowRef && !windowRef.isDestroyed()) windowRef.webContents.send('desktop:status', snapshot());
   updateTray();
 }
@@ -494,6 +563,7 @@ function requestQuit(reason = 'application_exit', { clearSession = false } = {})
     if (engine?.activeInterval && engine.lastSample?.wall) {
       engine.stop(engine.lastSample.wall, reason);
     }
+    pausedTracker?.closeCurrent(Date.now());
     if (engine) {
       engine.eligibility = null;
       engine.lastSample = null;
@@ -536,6 +606,7 @@ function requestQuit(reason = 'application_exit', { clearSession = false } = {})
 
 function clearLocalAuthorization(reason) {
   engine?.setEligibility({ authorized: false, connected: false, workMode: 'unknown' });
+  resetAuthorizationState();
   locationSharingEnabled = false;
   locationSampleRequired = false;
   latestLocationSample = null;
@@ -561,6 +632,7 @@ function handleAuthorizationRevoked() {
 
 function clearBoundSession() {
   engine?.setEligibility({ authorized: false, connected: false, workMode: 'unknown' });
+  resetAuthorizationState();
   locationSharingEnabled = false;
   locationSampleRequired = false;
   latestLocationSample = null;
@@ -904,6 +976,16 @@ async function heartbeatNow() {
     }
     setNetworkState(response?.connection_state === 'online' ? 'online' : 'unknown');
     lastServerWorkState = response?.work_state ?? 'unknown';
+    lastAuthorizationReasonCode = typeof response?.authorization_reason_code === 'string'
+      ? response.authorization_reason_code : null;
+    lastAuthorizationMessage = typeof response?.authorization_message === 'string'
+      ? response.authorization_message : null;
+    lastAuthorizationNextAction = typeof response?.authorization_next_action === 'string'
+      ? response.authorization_next_action : null;
+    lastAttendanceSessionId = Number.isInteger(response?.attendance_session_id)
+      ? response.attendance_session_id : null;
+    lastWorkStateSinceUtc = typeof response?.work_state_since_utc === 'string'
+      ? response.work_state_since_utc : null;
     locationSampleRequired = response?.location_sample_required === true;
     if (!locationSampleRequired) {
       locationSharingEnabled = false;
@@ -1273,6 +1355,20 @@ if (protocolRegistration.primary) {
       lastMessage = `Imported the existing pairing from the “${profileMigration.sourceProfile}” profile on this computer (copied ${profileMigration.copiedFiles.length} file(s); the original profile was left untouched). Sign in to the portal with the same employee account to connect.`;
     }
     store = new ActivityStore(path.join(userData, 'work-mode-activity.sqlite'));
+    pausedTracker = new PausedAccounting({
+      persistence: {
+        open: (segment) => store.openPausedSegment(segment),
+        touch: (id, seenAtMs) => store.touchPausedSegment(id, seenAtMs),
+        close: (id, endedAtMs) => store.closePausedSegment(id, endedAtMs),
+      },
+    });
+    try {
+      // Restore recent paused segments so today's paused totals
+      // survive a restart; summary() clips to the IST business day.
+      const restoreSince = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
+      const restoreUntil = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+      pausedTracker.restore(store.pausedSegments(restoreSince, restoreUntil));
+    } catch {}
     deviceUuidPath = path.join(userData, 'client-device-id.txt');
     deviceUuid = loadOrCreateDeviceUuid(deviceUuidPath);
     settingsPath = path.join(userData, 'desktop-settings.json');

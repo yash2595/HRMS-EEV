@@ -1,0 +1,34 @@
+# EEV Workforce — scheduler + backup cron entries (Hostinger VPS).
+#
+# The Laravel scheduler MUST run every minute; routes/console.php
+# decides what is due (attendance reconciliation, notification
+# dispatch/evaluate, automations, notices, monthly leave accrual).
+# Without this line none of those ever fire.
+#
+# Install as the PHP user's crontab (adjust the install path):
+#   crontab -e        # paste the two lines below
+# or, as root, copy to /etc/cron.d/eev-workforce and add the user
+# column:  * * * * * www-data cd /var/www/eev-workforce && ...
+#
+# Output goes to a log file, NOT /dev/null: a silently failing
+# scheduler (bad .env, DB down) must be visible. Rotate the log
+# (logrotate or the VPS panel) so it cannot fill the disk.
+# withoutOverlapping() in routes/console.php uses the cache lock, so
+# CACHE_STORE must be database (not file) if more than one host ever
+# runs the scheduler.
+
+* * * * * cd /var/www/eev-workforce && /usr/bin/php artisan schedule:run >> storage/logs/scheduler.log 2>&1
+
+# Daily database backup at 01:30 server time. Credentials come from
+# the environment of a root-only env file — never inline a password
+# in crontab. Create /etc/eev/backup.env (chmod 600) containing:
+#   DB_HOST=... DB_PORT=... DB_DATABASE=... DB_USERNAME=...
+#   MYSQL_PWD=... MYSQL_ATTR_SSL_CA=... (Aiven only)
+#   BACKUP_RETENTION_DAYS=14
+# and a backup directory outside the web root, e.g. /var/backups/eev.
+# The script gzips, checksums, and prunes dumps older than the
+# retention window. Copy backups OFFSITE (different provider/account)
+# on the same schedule — a backup on the same VPS does not survive
+# losing the VPS. See HOSTINGER-DEPLOY-NOTES.md §7.
+
+30 1 * * * set -a; . /etc/eev/backup.env; set +a; /var/www/eev-workforce/scripts/backup-database.sh /var/backups/eev >> /var/log/eev-backup.log 2>&1

@@ -103,7 +103,30 @@ class ActivityStore {
     // `intervals` is still a tampered replay (409).
     this.ensureColumn('reclassify_pending', 'INTEGER NOT NULL DEFAULT 0');
     this.database.exec(`CREATE INDEX IF NOT EXISTS activity_pending_lease ON activity_intervals(sync_state, offline_lease_id, id);`);
+    // Paused-collection segments (2026-12-14): every non-collecting
+    // stretch is recorded locally in a named bucket with its exact
+    // reason code, so companion paused totals survive a restart and
+    // reconcile with the dashboard buckets instead of vanishing.
+    // These rows are local accounting only — never synced as activity
+    // (idle/activity counts only inside a System Work session).
+    this.database.exec(`
+      CREATE TABLE IF NOT EXISTS paused_segments (
+        id INTEGER PRIMARY KEY,
+        bucket TEXT NOT NULL,
+        reason_code TEXT,
+        label TEXT NOT NULL,
+        dashboard_bucket TEXT,
+        counts_in_session INTEGER NOT NULL DEFAULT 0,
+        started_at_utc TEXT NOT NULL,
+        last_seen_at_utc TEXT NOT NULL,
+        ended_at_utc TEXT,
+        CHECK (ended_at_utc IS NULL OR ended_at_utc >= started_at_utc)
+      );
+      CREATE INDEX IF NOT EXISTS paused_segments_started
+        ON paused_segments(started_at_utc);
+    `);
     this.recoverOpenIntervals();
+    this.recoverOpenPausedSegments();
   }
 
   ensureColumn(name, type) {
@@ -438,13 +461,17 @@ class ActivityStore {
     let pendingCount = 0;
     let syncedCount = 0;
     let rejectedCount = 0;
+    let rejectedMilliseconds = 0;
     for (const row of rows) {
       const intervalStartMs = Date.parse(row.started_at_utc);
       const intervalEndMs = Date.parse(row.ended_at_utc || row.last_sampled_at_utc);
       if (!Number.isFinite(intervalStartMs) || !Number.isFinite(intervalEndMs)) continue;
       const durationMs = Math.max(0, Math.min(intervalEndMs, dayEndMs) - Math.max(intervalStartMs, dayStartMs));
       if (row.sync_rejection) {
-        // Counted only in rejectedCount below, never in today totals.
+        // Excluded from every today total (companion and dashboard
+        // alike); tracked separately so the excluded amount and its
+        // reasons stay visible instead of silently inflating Active.
+        rejectedMilliseconds += durationMs;
       } else if (row.connectivity_state !== 'connected') unverifiedMilliseconds += durationMs;
       else if (row.state === 'active') {
         const retroactiveIdleMs = mergedRetroactiveIdleRanges
@@ -476,7 +503,77 @@ class ActivityStore {
     const unverifiedSeconds = Math.floor(unverifiedMilliseconds / 1000);
     const total = activeSeconds + idleSeconds;
     const productivityPercent = total > 0 ? Math.round((activeSeconds / total) * 100) : null;
-    return { activeSeconds, idleSeconds, unverifiedSeconds, pendingCount, syncedCount, rejectedCount, productivityPercent };
+    const rejectedSeconds = Math.floor(rejectedMilliseconds / 1000);
+    return { activeSeconds, idleSeconds, unverifiedSeconds, pendingCount, syncedCount, rejectedCount, rejectedSeconds, productivityPercent };
+  }
+
+  openPausedSegment({ bucket, reasonCode, label, dashboardBucket, countsInSession, startedAtMs, lastSeenAtMs }) {
+    const result = this.database.prepare(`
+      INSERT INTO paused_segments (
+        bucket, reason_code, label, dashboard_bucket, counts_in_session,
+        started_at_utc, last_seen_at_utc
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      bucket, reasonCode ?? null, label, dashboardBucket ?? null,
+      countsInSession ? 1 : 0,
+      new Date(startedAtMs).toISOString(),
+      new Date(lastSeenAtMs ?? startedAtMs).toISOString(),
+    );
+    return Number(result.lastInsertRowid);
+  }
+
+  touchPausedSegment(id, seenAtMs) {
+    return this.database.prepare(`
+      UPDATE paused_segments SET last_seen_at_utc = ?
+      WHERE id = ? AND ended_at_utc IS NULL
+    `).run(new Date(seenAtMs).toISOString(), id).changes;
+  }
+
+  closePausedSegment(id, endedAtMs) {
+    return this.database.prepare(`
+      UPDATE paused_segments
+      SET ended_at_utc = MAX(started_at_utc, ?), last_seen_at_utc = MAX(last_seen_at_utc, ?)
+      WHERE id = ? AND ended_at_utc IS NULL
+    `).run(new Date(endedAtMs).toISOString(), new Date(endedAtMs).toISOString(), id).changes;
+  }
+
+  pausedSegments(sinceUtcIso, untilUtcIso) {
+    return this.database.prepare(`
+      SELECT id, bucket, reason_code, label, dashboard_bucket, counts_in_session,
+        started_at_utc, last_seen_at_utc, ended_at_utc
+      FROM paused_segments
+      WHERE started_at_utc < ? AND COALESCE(ended_at_utc, last_seen_at_utc) > ?
+      ORDER BY started_at_utc, id
+    `).all(untilUtcIso, sinceUtcIso);
+  }
+
+  recoverOpenPausedSegments() {
+    // An open segment at startup means the app stopped while paused.
+    // Close it at its last-seen time (the app-closed gap is not
+    // claimed as observed); if the same paused state is still current,
+    // the tracker reopens it backdated to the server state start,
+    // clamped to this segment's end, so no second is double-counted
+    // and none is lost for session buckets (break/non-system).
+    const open = this.database.prepare(`
+      SELECT id, started_at_utc, last_seen_at_utc FROM paused_segments WHERE ended_at_utc IS NULL
+    `).all();
+    const recover = this.database.prepare(`
+      UPDATE paused_segments SET ended_at_utc = ? WHERE id = ? AND ended_at_utc IS NULL
+    `);
+    this.database.exec('BEGIN IMMEDIATE');
+    try {
+      for (const row of open) {
+        const end = new Date(Math.max(
+          Date.parse(row.started_at_utc), Date.parse(row.last_seen_at_utc),
+        )).toISOString();
+        recover.run(end, row.id);
+      }
+      this.database.exec('COMMIT');
+    } catch (error) {
+      this.database.exec('ROLLBACK');
+      throw error;
+    }
+    return open.length;
   }
 
   pendingBatches(limit = 50) {

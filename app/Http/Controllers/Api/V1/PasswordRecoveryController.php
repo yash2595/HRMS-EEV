@@ -30,7 +30,11 @@ class PasswordRecoveryController extends Controller
         if ($user?->canRecoverPassword()) {
             try {
                 Password::broker()->sendResetLink(['email' => $email]);
-            } catch (TransportExceptionInterface $exception) {
+            } catch (\Throwable $exception) {
+                // Transport and non-transport mail errors alike: a 500
+                // here would both break the generic response and leave
+                // a live token for an email that never arrived.
+                $errorCode = $exception instanceof TransportExceptionInterface ? 'transport_failure' : 'delivery_error';
                 Password::broker()->deleteToken($user);
                 // Generic response stays (no account enumeration), but the
                 // failure is no longer silent: log transport + hashed
@@ -40,6 +44,17 @@ class PasswordRecoveryController extends Controller
                     'exception_class' => $exception::class,
                     'email_hash' => hash('sha256', $email),
                 ]);
+                // Durable Admin visibility (GET
+                // /api/v1/admin/mail-delivery-failures): audit row with
+                // a machine-readable reason only — never the address,
+                // token or transport message. Audit failure must not
+                // change the generic anti-enumeration response.
+                try {
+                    app(\App\Services\Employees\AuthenticationSecurityAudit::class)
+                        ->record($user, 'auth.password_recovery_delivery_failed', $errorCode);
+                } catch (\Throwable) {
+                    // Log above already captured the failure.
+                }
             }
         }
 

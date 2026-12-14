@@ -64,6 +64,7 @@ class NotificationController extends Controller
             'employee_id' => ['sometimes', 'integer', 'min:1'],
             'category' => ['sometimes', 'string', 'max:64'],
             'channel' => ['sometimes', Rule::in(['in_app', 'email'])],
+            'delivery_status' => ['sometimes', Rule::in(['pending', 'delivered', 'failed', 'suppressed'])],
             'from' => ['sometimes', 'date_format:Y-m-d'],
             'to' => ['sometimes', 'date_format:Y-m-d'],
             'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
@@ -80,6 +81,9 @@ class NotificationController extends Controller
         }
         if (isset($filters['channel'])) {
             $query->where('channel', $filters['channel']);
+        }
+        if (isset($filters['delivery_status'])) {
+            $query->where('delivery_status', $filters['delivery_status']);
         }
         // from/to are business-timezone (IST) dates; created_at is UTC.
         // Convert the IST day bounds to UTC instead of whereDate on the
@@ -103,6 +107,170 @@ class NotificationController extends Controller
         return response()->json(['data' => $page->items(), 'meta' => [
             'current_page' => $page->currentPage(), 'per_page' => $page->perPage(), 'total' => $page->total(),
         ]]);
+    }
+
+    /**
+     * Manual Admin retry for a failed/suppressed notification email
+     * (automatic retries stop after 3 attempts; suppressed rows —
+     * e.g. mail was unconfigured — are never picked up on their own).
+     * Resets the attempt budget and re-queues delivery; the job
+     * re-checks recipient/rule/relevance and suppresses again with a
+     * visible error code if it still cannot send. Only workflow
+     * notification emails are retryable here — invitation and
+     * password-recovery mail have their own reissue/re-request paths
+     * (see adminMailFailures) because they carry single-use tokens.
+     */
+    public function retryEmail(Request $request, string $id, AdminConfigurationService $configuration): JsonResponse
+    {
+        $actor = $request->user();
+        abort_unless($actor instanceof User, 403);
+        $configuration->assertAccess($actor);
+        abort_unless((bool) preg_match('/^[0-9a-fA-F-]{36}$/D', $id), 404);
+
+        $result = DB::transaction(function () use ($id): ?array {
+            $row = DB::table('notifications')->where('id', $id)->lockForUpdate()->first();
+            if ($row === null || ($row->channel ?? null) !== 'email') {
+                return null;
+            }
+            if (! in_array($row->delivery_status, ['failed', 'suppressed'], true)) {
+                return ['conflict' => (string) $row->delivery_status];
+            }
+            DB::table('notifications')->where('id', $id)->update([
+                'delivery_status' => 'pending',
+                'attempt_count' => 0,
+                'last_error_code' => null,
+                'next_attempt_at_utc' => now('UTC'),
+                'updated_at' => now('UTC'),
+            ]);
+
+            return ['queued' => true];
+        }, 3);
+
+        abort_if($result === null, 404);
+        if (isset($result['conflict'])) {
+            return response()->json([
+                'code' => 'notification_not_retryable',
+                'message' => 'Only failed or suppressed notification emails can be retried.',
+                'data' => ['id' => $id, 'delivery_status' => $result['conflict']],
+            ], 409);
+        }
+
+        \App\Jobs\DeliverNotificationEmail::dispatch($id);
+
+        return response()->json([
+            'message' => 'Notification email re-queued for delivery.',
+            'data' => ['id' => $id, 'delivery_status' => 'pending'],
+        ], 202);
+    }
+
+    /**
+     * Unified Admin mail-failure list: every mail the system failed
+     * to deliver, across notification email, employee invitations
+     * and password recovery, newest first, each with its retry path.
+     * Password-recovery failures carry no token/link and cannot be
+     * re-sent by Admin (single-use secret) — the retry path is the
+     * user requesting a fresh link; Admin visibility is the point.
+     */
+    public function adminMailFailures(Request $request, AdminConfigurationService $configuration): JsonResponse
+    {
+        $actor = $request->user();
+        abort_unless($actor instanceof User, 403);
+        $configuration->assertAccess($actor);
+        $filters = $request->validate([
+            'type' => ['sometimes', Rule::in(['notification_email', 'invitation', 'password_recovery', 'first_login_otp'])],
+            'limit' => ['sometimes', 'integer', 'min:1', 'max:100'],
+        ]);
+        $limit = (int) ($filters['limit'] ?? 50);
+        $type = $filters['type'] ?? null;
+        $items = [];
+        $counts = ['notification_email' => 0, 'invitation' => 0, 'password_recovery' => 0, 'first_login_otp' => 0];
+
+        if (($type === null || $type === 'notification_email')
+            && \App\Support\RequestMemo::hasTable('notifications')) {
+            $base = DB::table('notifications')->where('channel', 'email')
+                ->whereIn('delivery_status', ['failed', 'suppressed']);
+            $counts['notification_email'] = (clone $base)->count();
+            foreach ($base->orderByDesc('created_at')->orderByDesc('id')->limit($limit)
+                ->get(['id', 'notifiable_id', 'category', 'data', 'delivery_status', 'last_error_code', 'attempt_count', 'next_attempt_at_utc', 'created_at']) as $row) {
+                $data = json_decode((string) $row->data, true);
+                $items[] = [
+                    'type' => 'notification_email',
+                    'id' => (string) $row->id,
+                    'recipient_user_id' => $row->notifiable_id !== null ? (int) $row->notifiable_id : null,
+                    'event_key' => is_array($data) ? ($data['event_key'] ?? null) : null,
+                    'category' => $row->category,
+                    'delivery_status' => $row->delivery_status,
+                    'last_error_code' => $row->last_error_code,
+                    'attempt_count' => (int) $row->attempt_count,
+                    'next_attempt_at_utc' => $row->next_attempt_at_utc,
+                    'occurred_at_utc' => $row->created_at,
+                    'retry' => ['method' => 'POST', 'url' => '/api/v1/admin/notifications/'.$row->id.'/retry-email'],
+                ];
+            }
+        }
+
+        if (($type === null || $type === 'invitation')
+            && \App\Support\RequestMemo::hasColumn('employee_invitations', 'delivery_status')) {
+            $base = DB::table('employee_invitations')
+                ->whereIn('delivery_status', ['failed', 'not_configured']);
+            $counts['invitation'] = (clone $base)->count();
+            foreach ($base->orderByDesc('delivery_attempted_at_utc')->orderByDesc('id')->limit($limit)
+                ->get(['id', 'employee_id', 'recipient_email', 'status', 'delivery_status', 'delivery_error_code', 'delivery_attempt_count', 'delivery_attempted_at_utc', 'expires_at']) as $row) {
+                $items[] = [
+                    'type' => 'invitation',
+                    'id' => (int) $row->id,
+                    'employee_id' => (int) $row->employee_id,
+                    'recipient_email' => $row->recipient_email,
+                    'invitation_status' => $row->status,
+                    'delivery_status' => $row->delivery_status,
+                    'last_error_code' => $row->delivery_error_code,
+                    'attempt_count' => (int) $row->delivery_attempt_count,
+                    'occurred_at_utc' => $row->delivery_attempted_at_utc,
+                    'expires_at' => $row->expires_at,
+                    'retry' => $row->status === 'pending'
+                        ? ['method' => 'POST', 'url' => '/api/v1/employee-invitations/'.$row->id.'/reissue']
+                        : null,
+                ];
+            }
+        }
+
+        if (($type === null || $type === 'password_recovery' || $type === 'first_login_otp')
+            && \App\Support\RequestMemo::hasTable('audit_logs')) {
+            $actions = [
+                'auth.password_recovery_delivery_failed' => 'password_recovery',
+                'auth.first_login_otp_delivery_failed' => 'first_login_otp',
+            ];
+            foreach ($actions as $action => $itemType) {
+                if ($type !== null && $type !== $itemType) {
+                    continue;
+                }
+                $base = DB::table('audit_logs')->where('action', $action);
+                $counts[$itemType] = (clone $base)->count();
+                foreach ($base->orderByDesc('occurred_at_utc')->orderByDesc('id')->limit($limit)
+                    ->get(['id', 'actor_user_id', 'entity_type', 'entity_id', 'reason', 'occurred_at_utc']) as $row) {
+                    $items[] = [
+                        'type' => $itemType,
+                        'id' => (int) $row->id,
+                        'recipient_user_id' => $row->entity_type === 'user' && $row->entity_id !== null ? (int) $row->entity_id : null,
+                        'invitation_id' => $row->entity_type === 'employee_invitation' && $row->entity_id !== null ? (int) $row->entity_id : null,
+                        'delivery_status' => 'failed',
+                        'last_error_code' => $row->reason,
+                        'occurred_at_utc' => $row->occurred_at_utc,
+                        'retry' => $itemType === 'password_recovery'
+                            ? ['method' => 'POST', 'url' => '/forgot-password', 'note' => 'User requests a fresh recovery link; Admin cannot re-send a single-use token.']
+                            : ['method' => 'POST', 'url' => '/api/v1/invitations/otp/request', 'note' => 'Employee requests a fresh OTP, or Admin reissues the invitation for manual codes.'],
+                    ];
+                }
+            }
+        }
+
+        usort($items, static fn (array $a, array $b): int => strcmp((string) ($b['occurred_at_utc'] ?? ''), (string) ($a['occurred_at_utc'] ?? '')));
+        $items = array_slice($items, 0, $limit);
+
+        return response()->json([
+            'data' => $items,
+            'meta' => ['counts' => $counts, 'total' => array_sum($counts), 'limit' => $limit],
+        ]);
     }
 
     public function counts(Request $request): JsonResponse

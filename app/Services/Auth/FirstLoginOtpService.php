@@ -103,13 +103,21 @@ class FirstLoginOtpService
             ]);
         }, 3);
 
+        // Deliberately synchronous, NOT queued (evaluated 2026-12-14):
+        // the employee is waiting on the activation screen, the code
+        // lives only 10 minutes (queue latency/backoff could deliver
+        // it expired), queueing would persist the plain OTP in the
+        // jobs payload, and a failed send must synchronously void
+        // the undelivered row, restore the previous code, not burn
+        // quota/cooldown, and return the structured 503 below.
         try {
             Mail::to($invitation->recipient_email)->send(new FirstLoginOtpMail(
                 $user->name ?? $invitation->recipient_email,
                 $code,
                 $expiresAt,
             ));
-        } catch (TransportExceptionInterface $exception) {
+        } catch (\Throwable $exception) {
+            // Transport and non-transport mail errors alike.
             // A failed send must not burn the hourly quota or the resend
             // cooldown, and must not void the previous still-usable
             // code: remove the undelivered row, restore voided codes,
@@ -124,6 +132,23 @@ class FirstLoginOtpService
                 'mailer' => (string) config('mail.default'),
                 'exception_class' => $exception::class,
             ]);
+            // Durable Admin visibility (GET
+            // /api/v1/admin/mail-delivery-failures), reason code only —
+            // never the OTP itself.
+            try {
+                if (RequestMemo::hasTable('audit_logs')) {
+                    AuditHashChain::insertChained([
+                        'actor_user_id' => $user->getKey(),
+                        'action' => 'auth.first_login_otp_delivery_failed',
+                        'entity_type' => 'employee_invitation',
+                        'entity_id' => (int) $invitation->getKey(),
+                        'reason' => $exception instanceof TransportExceptionInterface ? 'transport_failure' : 'delivery_error',
+                        'occurred_at_utc' => CarbonImmutable::now('UTC'),
+                    ]);
+                }
+            } catch (\Throwable) {
+                // Log above already captured the failure.
+            }
             throw new HttpResponseException(response()->json([
                 'code' => 'otp_delivery_failed',
                 'message' => 'The verification code could not be emailed. Try again shortly, or ask your administrator to share the activation code and OTP manually.',

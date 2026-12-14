@@ -108,7 +108,7 @@ test('delayed idle samples store retroactive boundaries and current totals', () 
     assert.equal(idle.started_at_utc, time(10).toISOString());
     assert.deepEqual(store.todaySummary(time(0).toISOString(), time(313).toISOString()), {
       activeSeconds: 10, idleSeconds: 302, unverifiedSeconds: 0,
-      pendingCount: 1, syncedCount: 0, rejectedCount: 0, productivityPercent: 3,
+      pendingCount: 1, syncedCount: 0, rejectedCount: 0, rejectedSeconds: 0, productivityPercent: 3,
     });
 
     engine.sample('active', time(322), 322_000, time(320));
@@ -117,7 +117,7 @@ test('delayed idle samples store retroactive boundaries and current totals', () 
     assert.equal(active.started_at_utc, time(320).toISOString());
     assert.deepEqual(store.todaySummary(time(0).toISOString(), time(323).toISOString()), {
       activeSeconds: 12, idleSeconds: 310, unverifiedSeconds: 0,
-      pendingCount: 2, syncedCount: 0, rejectedCount: 0, productivityPercent: 4,
+      pendingCount: 2, syncedCount: 0, rejectedCount: 0, rejectedSeconds: 0, productivityPercent: 4,
     });
   } finally { cleanup(); }
 });
@@ -139,7 +139,7 @@ test('301 seconds of no input counts as 301 seconds idle and zero active', () =>
     assert.equal(idle.ended_at_utc, null);
     assert.deepEqual(store.todaySummary(time(0).toISOString(), time(302).toISOString()), {
       activeSeconds: 0, idleSeconds: 301, unverifiedSeconds: 0,
-      pendingCount: 0, syncedCount: 0, rejectedCount: 0, productivityPercent: 0,
+      pendingCount: 0, syncedCount: 0, rejectedCount: 0, rejectedSeconds: 0, productivityPercent: 0,
     });
   } finally { cleanup(); }
 });
@@ -160,7 +160,7 @@ test('idle after a heartbeat checkpoint still backdates to the last input', () =
     assert.equal(idle.started_at_utc, time(10).toISOString());
     assert.deepEqual(store.todaySummary(time(0).toISOString(), time(313).toISOString()), {
       activeSeconds: 10, idleSeconds: 302, unverifiedSeconds: 0,
-      pendingCount: 1, syncedCount: 0, rejectedCount: 0, productivityPercent: 3,
+      pendingCount: 1, syncedCount: 0, rejectedCount: 0, rejectedSeconds: 0, productivityPercent: 3,
     });
   } finally { cleanup(); }
 });
@@ -196,7 +196,7 @@ test('retroactive idle reclassifies checkpoint slices stored since the last inpu
     assert.deepEqual(store.todaySummary(time(0).toISOString(), time(313).toISOString()), {
       // Idle = the full retroactive episode [10,312] = 302s exactly.
       activeSeconds: 10, idleSeconds: 302, unverifiedSeconds: 0,
-      pendingCount: 3, syncedCount: 0, rejectedCount: 0, productivityPercent: 3,
+      pendingCount: 3, syncedCount: 0, rejectedCount: 0, rejectedSeconds: 0, productivityPercent: 3,
     });
   } finally { cleanup(); }
 });
@@ -267,7 +267,7 @@ test('retroactive idle splits a straddling unsynced slice at the last input', ()
     assert.notEqual(idlePart.sync_id, activePart.sync_id);
     assert.deepEqual(store.todaySummary(time(0).toISOString(), time(376).toISOString()), {
       activeSeconds: 65, idleSeconds: 290, unverifiedSeconds: 0,
-      pendingCount: 3, syncedCount: 0, rejectedCount: 0, productivityPercent: 18,
+      pendingCount: 3, syncedCount: 0, rejectedCount: 0, rejectedSeconds: 0, productivityPercent: 18,
     });
   } finally { cleanup(); }
 });
@@ -298,7 +298,7 @@ test('retroactive idle never reclassifies across a break', () => {
     assert.equal(at60.filter((row) => row.state === 'active' && row.duration_seconds === 0).length, 1);
     assert.deepEqual(store.todaySummary(time(0).toISOString(), time(321).toISOString()), {
       activeSeconds: 50, idleSeconds: 260, unverifiedSeconds: 0,
-      pendingCount: 1, syncedCount: 0, rejectedCount: 0, productivityPercent: 16,
+      pendingCount: 1, syncedCount: 0, rejectedCount: 0, rejectedSeconds: 0, productivityPercent: 16,
     });
   } finally { cleanup(); }
 });

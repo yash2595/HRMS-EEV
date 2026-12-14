@@ -65,7 +65,10 @@ class EmployeeLifecycleController extends Controller
         VersionedCache::bump('dir_ver');
         VersionedCache::bump('chart_ver');
 
-        return response()->json(['data' => $this->state($reactivated)]);
+        // Carries the manual activation code + OTP for the authorized
+        // Admin when mail is unconfigured/failed — never cacheable.
+        return response()->json(['data' => $this->state($reactivated)])
+            ->header('Cache-Control', 'no-store, private')->header('Pragma', 'no-cache');
     }
 
     private function actor(Request $request): User
@@ -90,11 +93,23 @@ class EmployeeLifecycleController extends Controller
     {
         $employee->load('user:id,account_status');
 
-        return [
+        $state = [
             'employee_id' => (int) $employee->getKey(),
             'status' => $employee->status,
             'archived_at_utc' => $employee->archived_at?->utc()->toIso8601String(),
             'account_status' => $employee->user?->account_status,
         ];
+        // Reactivation issues a fresh invitation: surface its mail
+        // delivery outcome + manual codes (present only on that path).
+        if ($employee->getAttribute('invitation_id') !== null) {
+            $state['invitation_id'] = $employee->getAttribute('invitation_id');
+            $state['invitation_delivery_status'] = $employee->getAttribute('invitation_delivery_status');
+            $state['delivery_status'] = $employee->getAttribute('invitation_delivery_status');
+            $state['activation_code'] = $employee->getAttribute('activation_code');
+            $state['otp_code'] = $employee->getAttribute('otp_code');
+            $state['otp_expires_at_utc'] = $employee->getAttribute('otp_expires_at_utc');
+        }
+
+        return $state;
     }
 }

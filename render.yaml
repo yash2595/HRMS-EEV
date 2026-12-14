@@ -10,6 +10,18 @@
 # were `file` live, which wiped login sessions on every deploy).
 # Applying this blueprint creates/changes paid `starter` services +
 # a persistent disk — review the plan/cost prompts, do not blind-apply.
+#
+# FREE-PLAN LIMITATION (the current live service): Render's free plan
+# has NO background worker, NO cron job and NO persistent disk, the
+# web service sleeps after ~15 min idle (cold start on next visit),
+# and outbound SMTP ports 465/587 are blocked. On free, therefore:
+# queued jobs accumulate in `jobs` unprocessed, the scheduler never
+# runs (no reconciliation/notification dispatch/automations/notices/
+# leave accrual), uploaded files vanish on redeploy, and mail only
+# works via MAIL_MAILER=hostinger (HTTPS API) with a token set. That
+# is acceptable for temporary testing only — production needs this
+# blueprint on a paid plan or the Hostinger VPS (deploy/ + §6/§7 of
+# HOSTINGER-DEPLOY-NOTES.md).
 # Session policy (Yash, 2026-12-14): SESSION_DRIVER/CACHE_STORE=
 # database, SESSION_LIFETIME=480, SESSION_EXPIRE_ON_CLOSE=false on all
 # three services so logins survive redeploys and browser close.
@@ -154,12 +166,14 @@ services:
 
   # Background Worker: drains the database queue. Without it, queued
   # PublishWorkflowNotification jobs (and any future queued mail) sit
-  # in the `jobs` table forever.
+  # in the `jobs` table forever. --timeout=60 must stay below the
+  # queue retry_after (90s default) or jobs can double-execute;
+  # --max-time=3600 recycles the worker hourly (Render restarts it).
   - type: worker
     name: hrms-eev-queue
     runtime: docker
     dockerfilePath: ./Dockerfile
-    dockerCommand: php artisan queue:work --sleep=3 --tries=3
+    dockerCommand: php artisan queue:work --sleep=3 --tries=3 --timeout=60 --max-time=3600
     plan: starter
     envVars:
       - key: APP_ENV

@@ -34,19 +34,24 @@ class OfficeHoursSetting
     /** @return array{start: string, end: string, timezone: string}|null Null when no setting is stored. */
     public function get(): ?array
     {
-        if (! RequestMemo::hasTable('system_settings')) {
-            return null;
-        }
+        // Per-request memo (round-2 load sweep): office hours are read on
+        // every schedule resolution, login gate and clock-in check — the
+        // admin live dashboard resolved them once per employee (200
+        // identical system_settings round trips per poll). configure()
+        // forgets the memo, so a same-request write is never served stale.
+        return RequestMemo::remember('office.hours', function (): ?array {
+            if (! RequestMemo::hasTable('system_settings')) {
+                return null;
+            }
 
-        $raw = DB::table('system_settings')->where('setting_key', self::KEY)->value('setting_value');
-        $decoded = is_string($raw) ? json_decode($raw, true) : null;
-        if (! is_array($decoded)) {
-            return null;
-        }
+            $raw = DB::table('system_settings')->where('setting_key', self::KEY)->value('setting_value');
+            $decoded = is_string($raw) ? json_decode($raw, true) : null;
+            if (! is_array($decoded)) {
+                return null;
+            }
 
-        $parsed = $this->parse($decoded);
-
-        return $parsed;
+            return $this->parse($decoded);
+        });
     }
 
     /**
@@ -135,6 +140,11 @@ class OfficeHoursSetting
             // shift row and point the common schedule at it in the same
             // transaction, so future attendance days store the true timings.
             app(\App\Services\Shifts\CommonShiftSync::class)->sync($parsed);
+            // Same-request readers must see the new window / common shift.
+            RequestMemo::forget('office.hours');
+            RequestMemo::forget('shifts.common_schedule');
+            // Materialized-shift identity is keyed by start/end, so the
+            // new window simply resolves under a fresh key.
 
             return $parsed + ['updated_at_utc' => $now->toIso8601String()];
         }, 3);

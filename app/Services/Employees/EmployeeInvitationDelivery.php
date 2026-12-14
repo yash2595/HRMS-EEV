@@ -4,8 +4,12 @@ namespace App\Services\Employees;
 
 use App\Events\EmployeeInvitationIssued;
 use App\Mail\EmployeeInvitationMail;
+use App\Models\EmployeeInvitation;
+use App\Support\RequestMemo;
 use App\Support\SmtpConfiguration;
+use Carbon\CarbonImmutable;
 use Illuminate\Http\Exceptions\HttpResponseException;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
@@ -122,6 +126,7 @@ class EmployeeInvitationDelivery
                 'employee_id' => (int) $event->invitation->employee_id,
                 'mailer' => (string) config('mail.default'),
             ]);
+            $this->recordOutcome($event->invitation, 'not_configured', 'mail_not_configured');
 
             return 'not_configured';
         }
@@ -140,9 +145,19 @@ class EmployeeInvitationDelivery
             : $event->invitation->employee()->value('employee_number');
 
         if (! is_string($employeeNumber) || $employeeNumber === '') {
+            $this->recordOutcome($event->invitation, 'failed', 'invitation_data_unavailable');
             throw new HttpException(503, 'Invitation delivery is temporarily unavailable.');
         }
 
+        // Deliberately synchronous, NOT queued (evaluated 2026-12-14):
+        // the issuer's response contract depends on the outcome of
+        // this exact send — transport failure returns a structured
+        // 503 carrying the manual activation code, success /
+        // not-configured returns delivery_status — so the issuer
+        // knows immediately whether to share the code out-of-band.
+        // Queueing would also persist the plain activation token in
+        // the jobs payload. Delivery outcome tracking above/below
+        // (recordOutcome) assumes this in-request result.
         try {
             Mail::to($event->invitation->recipient_email)->send(new EmployeeInvitationMail(
                 $employeeNumber,
@@ -152,6 +167,7 @@ class EmployeeInvitationDelivery
                 $event->invitation->expires_at,
             ));
         } catch (TransportExceptionInterface $exception) {
+            $this->recordOutcome($event->invitation, 'failed', 'transport_failure');
             Log::error('Employee invitation email delivery failed.', [
                 'invitation_id' => (int) $event->invitation->id,
                 'employee_id' => (int) $event->invitation->employee_id,
@@ -170,8 +186,74 @@ class EmployeeInvitationDelivery
                     'activation_code' => $event->token,
                 ],
             ], 503)->header('Cache-Control', 'no-store, private')->header('Pragma', 'no-cache'));
+        } catch (\Throwable $exception) {
+            // Non-transport mail errors (template, transport config,
+            // provider SDK) must be just as visible to Admin as a
+            // transport failure — record, then let the caller decide
+            // (provision/reissue catch and still return the manual
+            // activation code; the business transaction already
+            // committed and must not roll back for mail).
+            $this->recordOutcome($event->invitation, 'failed', 'delivery_error');
+            Log::error('Employee invitation email delivery failed.', [
+                'invitation_id' => (int) $event->invitation->id,
+                'employee_id' => (int) $event->invitation->employee_id,
+                'transport' => (string) config('mail.default'),
+                'exception_class' => $exception::class,
+            ]);
+
+            throw $exception;
         }
 
+        $this->recordOutcome($event->invitation, 'sent', null);
+
         return 'sent';
+    }
+
+    /**
+     * Persist the delivery outcome on the invitation row so Admin can
+     * see failed / not-configured invitations later (list + filter),
+     * not only in the immediate provision/reissue response. Best
+     * effort by design: recording must never break delivery or roll
+     * back the business transaction, and pre-migration databases
+     * without the columns simply skip it. Only a machine-readable
+     * error code is stored — never a raw transport message.
+     */
+    public function recordOutcome(EmployeeInvitation $invitation, string $status, ?string $errorCode): void
+    {
+        try {
+            if (! RequestMemo::hasColumn('employee_invitations', 'delivery_status')) {
+                return;
+            }
+            $now = CarbonImmutable::now('UTC');
+            $update = [
+                'delivery_status' => $status,
+                'delivery_error_code' => $errorCode,
+                'delivery_attempted_at_utc' => $now->format('Y-m-d H:i:s.u'),
+                'updated_at' => $now->format('Y-m-d H:i:s.u'),
+            ];
+            if ($status === 'sent') {
+                $update['delivered_at_utc'] = $now->format('Y-m-d H:i:s.u');
+            }
+            DB::table('employee_invitations')
+                ->where('id', $invitation->getKey())
+                ->update(array_merge($update, [
+                    'delivery_attempt_count' => DB::raw('delivery_attempt_count + 1'),
+                ]));
+            $invitation->forceFill([
+                'delivery_status' => $status,
+                'delivery_error_code' => $errorCode,
+                'delivery_attempted_at_utc' => $now,
+                'delivery_attempt_count' => (int) ($invitation->delivery_attempt_count ?? 0) + 1,
+            ]);
+            if ($status === 'sent') {
+                $invitation->forceFill(['delivered_at_utc' => $now]);
+            }
+        } catch (\Throwable $exception) {
+            Log::warning('employee_invitation.delivery_outcome_record_failed', [
+                'invitation_id' => (int) $invitation->getKey(),
+                'delivery_status' => $status,
+                'exception_class' => $exception::class,
+            ]);
+        }
     }
 }

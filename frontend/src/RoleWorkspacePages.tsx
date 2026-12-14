@@ -1526,6 +1526,117 @@ function AdminNotificationRules() {
   </div>;
 }
 
+export type MailFailureItem = {
+  type?: string;
+  id?: string | number;
+  recipient_email?: string | null;
+  recipient_user_id?: number | null;
+  employee_id?: number | null;
+  event_key?: string | null;
+  category?: string | null;
+  delivery_status?: string | null;
+  last_error_code?: string | null;
+  attempt_count?: number | null;
+  occurred_at_utc?: string | null;
+  retry?: { method?: string; url?: string; note?: string } | null;
+};
+
+/**
+ * The only retry actions Admin may trigger from the mail-failure
+ * list. Password-recovery / OTP failures deliberately have no Admin
+ * retry button (single-use secrets; the user re-requests) — their
+ * server note is shown instead. URLs are allowlisted by shape, never
+ * POSTed blindly from the payload.
+ */
+export function mailFailureRetryAction(item: MailFailureItem): { url: string; label: string } | null {
+  const url = item.retry?.url ?? '';
+  if (/^\/api\/v1\/admin\/notifications\/[0-9a-fA-F-]{36}\/retry-email$/.test(url)) {
+    return { url, label: 'Retry email' };
+  }
+  if (/^\/api\/v1\/employee-invitations\/\d+\/reissue$/.test(url)) {
+    return { url, label: 'Reissue invitation' };
+  }
+  return null;
+}
+
+const MAIL_FAILURE_TYPES = [
+  { value: '', label: 'All mail types' },
+  { value: 'notification_email', label: 'Notification email' },
+  { value: 'invitation', label: 'Employee invitations' },
+  { value: 'password_recovery', label: 'Password recovery' },
+  { value: 'first_login_otp', label: 'First-login OTP' },
+] as const;
+
+export function AdminMailDeliveryFailures() {
+  const client = useQueryClient();
+  const [typeFilter, setTypeFilter] = useState('');
+  const [notice, setNotice] = useState('');
+  const [activationCode, setActivationCode] = useState('');
+  const query = useQuery({
+    queryKey: ['admin-mail-delivery-failures', typeFilter],
+    queryFn: () => api<{ data?: MailFailureItem[]; meta?: { counts?: Record<string, number>; total?: number } }>(
+      `/api/v1/admin/mail-delivery-failures?limit=50${typeFilter ? `&type=${encodeURIComponent(typeFilter)}` : ''}`,
+    ),
+    retry: false,
+  });
+  const retry = useMutation({
+    mutationFn: (action: { url: string; label: string }) => api<PagePayload>(action.url, { method: 'POST', body: '{}' }),
+    onSuccess: (response, action) => {
+      const data = response?.data && typeof response.data === 'object' ? response.data as Row : null;
+      const code = typeof data?.activation_code === 'string' ? data.activation_code : '';
+      setActivationCode(code);
+      const delivery = typeof data?.delivery_status === 'string' ? data.delivery_status : null;
+      setNotice(action.label === 'Reissue invitation'
+        ? `Invitation reissued${delivery ? ` — email delivery: ${delivery}` : ''}. ${code ? 'Share the one-time activation code below if the email did not arrive.' : 'The previous activation code no longer works.'}`
+        : 'Notification email re-queued for delivery.');
+      void client.invalidateQueries({ queryKey: ['admin-mail-delivery-failures'] });
+    },
+    onError: (error) => {
+      setActivationCode('');
+      setNotice(error instanceof ApiError ? error.message : 'The retry could not be queued.');
+    },
+  });
+  const items = Array.isArray(query.data?.data) ? query.data.data : [];
+  const counts = query.data?.meta?.counts ?? {};
+  const total = typeof query.data?.meta?.total === 'number' ? query.data.meta.total : items.length;
+
+  return <section className="glass-card employee-data-card" aria-label="Mail delivery failures">
+    <h2>Mail delivery failures</h2>
+    <p className="status">Every email the system failed to deliver — notification mail, invitations, password recovery and first-login OTPs. Retry notification email or reissue an invitation here; password-recovery and OTP mail carry single-use secrets, so the employee must request a fresh one.</p>
+    <div className="role-form role-form-grid">
+      <label>Mail type<select aria-label="Mail failure type" value={typeFilter} onChange={(event) => setTypeFilter(event.target.value)}>
+        {MAIL_FAILURE_TYPES.map((option) => <option key={option.value} value={option.value}>{option.label}{option.value && typeof counts[option.value] === 'number' ? ` (${counts[option.value]})` : ''}</option>)}
+      </select></label>
+      <div className="role-action-row"><button className="secondary-button" type="button" disabled={query.isFetching} onClick={() => void query.refetch()}>{query.isFetching ? 'Refreshing…' : 'Refresh'}</button></div>
+    </div>
+    {query.isPending && <p role="status" className="status">Loading mail delivery failures…</p>}
+    {query.isError && <p role="alert" className="status error">Mail delivery failures could not be loaded. {query.error instanceof ApiError && query.error.status === 403 ? 'This workspace cannot view them.' : ''}<button type="button" onClick={() => void query.refetch()}>Retry</button></p>}
+    {!query.isPending && !query.isError && items.length === 0 && <p className="dashboard-empty">No failed mail deliveries{typeFilter ? ' of this type' : ''}. Total failures: {total}.</p>}
+    {items.length > 0 && <div className="employee-table-wrap"><table>
+      <thead><tr><th>Type</th><th>Recipient</th><th>Event</th><th>Status</th><th>Error</th><th>Attempts</th><th>When</th><th>Action</th></tr></thead>
+      <tbody>{items.map((item, index) => {
+        const action = mailFailureRetryAction(item);
+        const recipient = item.recipient_email
+          ?? (item.recipient_user_id != null ? `User #${item.recipient_user_id}` : item.employee_id != null ? `Employee #${item.employee_id}` : '—');
+        return <tr key={`${item.type ?? 'mail'}-${String(item.id ?? index)}`}>
+          <td>{formatEnumText(String(item.type ?? 'mail'))}</td>
+          <td>{recipient}</td>
+          <td>{item.event_key ?? item.category ?? '—'}</td>
+          <td>{formatEnumText(String(item.delivery_status ?? 'failed'))}</td>
+          <td>{item.last_error_code ?? '—'}</td>
+          <td>{typeof item.attempt_count === 'number' ? item.attempt_count : '—'}</td>
+          <td>{item.occurred_at_utc ? formatTimestamp(item.occurred_at_utc) : '—'}</td>
+          <td>{action
+            ? <button className="secondary-button" type="button" disabled={retry.isPending} onClick={() => { setNotice(''); setActivationCode(''); retry.mutate(action); }}>{retry.isPending ? 'Working…' : action.label}</button>
+            : <span className="status">{item.retry?.note ?? 'No Admin retry for this mail type.'}</span>}</td>
+        </tr>;
+      })}</tbody>
+    </table></div>}
+    {notice && <p role={retry.isError ? 'alert' : 'status'} className={retry.isError ? 'status error' : 'status'}>{notice}</p>}
+    {activationCode && <InvitationActivationCode code={activationCode} />}
+  </section>;
+}
+
 type SetupEmployee = { id: number; name: string };
 
 function OfficeGeofenceManager({ initialSetupEmployee, onSetupComplete }: {
@@ -2011,7 +2122,7 @@ export function RoleWorkspacePage({ role, item }: { role: Role; item: Item }) {
     {(role === 'HR' || role === 'Admin') && item.path === '/attendance-reconciliation' && <AttendanceReconciliationDashboard role={role} />}
     {(role === 'HR' || role === 'Admin') && item.path === '/location-exemptions' && <LocationExemptionsPanel />}
     {role === 'Admin' && item.path === '/automations' && <AutomationControlCentre />}
-    {role === 'Admin' && item.path === '/settings' && <><AdminSystemSettings /><AdminIdleControls /><AdminNotificationRules /></>}
+    {role === 'Admin' && item.path === '/settings' && <><AdminSystemSettings /><AdminIdleControls /><AdminNotificationRules /><AdminMailDeliveryFailures /></>}
     {role === 'Admin' && item.path === '/offices' && <OfficeGeofenceManager />}
     {(role === 'Admin' || role === 'HR') && item.path === '/shifts' && <CommonShiftPanel />}
     {role === 'Admin' && item.path === '/organization' && <OrganizationStaffCatalog />}
@@ -2032,7 +2143,7 @@ export function RoleWorkspacePage({ role, item }: { role: Role; item: Item }) {
     {role === 'Admin' && item.path === '/employees' && <EmployeeLifecycle />}
     {item.path === '/notifications' && <RoleNotificationActions notifications={queries[0]?.data} />}
     {item.path === '/approvals' ? <ApprovalQueue /> : item.path === '/tcr' ? <ApprovalQueue fixedCategory="tcr" /> : item.path === '/leave' ? <ApprovalQueue fixedCategory="leave" /> : item.path === '/wfh' ? <ApprovalQueue fixedCategory="wfh" /> : item.path === '/overtime' ? <ApprovalQueue fixedCategory="overtime" /> : item.path === '/on-duty' ? <ApprovalQueue fixedCategory="official_duty" /> : null}
-    {panels.length === 0 && item.path !== '/import' && item.path !== '/exit' && item.path !== '/sessions' && item.path !== '/policies' && item.path !== '/location-exemptions' && !((role === 'Manager' || role === 'Admin') && item.path === '/finance') && !((role === 'HR' || role === 'Admin') && item.path === '/assets') && <section className="glass-card"><h2>{item.label}</h2><p className="status">This module is not available for the current workspace.</p></section>}
+    {panels.length === 0 && item.path !== '/import' && item.path !== '/exit' && item.path !== '/sessions' && item.path !== '/policies' && item.path !== '/location-exemptions' && item.path !== '/attendance-reconciliation' && !((role === 'Manager' || role === 'Admin') && item.path === '/finance') && !((role === 'HR' || role === 'Admin') && item.path === '/assets') && <section className="glass-card"><h2>{item.label}</h2><p className="status">This module is not available for the current workspace.</p></section>}
     <div className="role-panel-grid">{visiblePanels.map((panel, index) => <DataPanel key={panel.endpoint} panel={panel} role={role} data={queries[index]?.data} pending={queries[index]?.isPending ?? false} error={queries[index]?.isError ?? false} errorStatus={queries[index]?.error instanceof ApiError ? queries[index].error.status : undefined} retry={() => void queries[index]?.refetch()} />)}</div>
   </div>;
 }
@@ -2104,9 +2215,10 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
     { queryKey: ['shared', 'teams-all'], queryFn: () => api<PagePayload>('/api/v1/organization/teams?per_page=100') },
     { queryKey: ['shared', 'employees-managers'], queryFn: () => api<PagePayload>('/api/v1/employee-directory?reporting_manager_eligible=1&per_page=100') },
   ] });
+  const [invitationDeliveryFilter, setInvitationDeliveryFilter] = useState('');
   const invitations = useQuery({
-    queryKey: ['employee-invitations', 'pending'],
-    queryFn: () => api<PagePayload>('/api/v1/employee-invitations?status=pending&per_page=50'),
+    queryKey: ['employee-invitations', 'pending', invitationDeliveryFilter],
+    queryFn: () => api<PagePayload>(`/api/v1/employee-invitations?status=pending&per_page=50${invitationDeliveryFilter ? `&delivery_status=${encodeURIComponent(invitationDeliveryFilter)}` : ''}`),
     refetchInterval: 60_000,
     refetchIntervalInBackground: false,
   });
@@ -2117,7 +2229,7 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
   const [invitationError, setInvitationError] = useState('');
   const submissionLock = useRef(false);
   const cachePendingInvitation = (entry: Row, replaceId?: number) => {
-    client.setQueryData<PagePayload>(['employee-invitations', 'pending'], (current) => {
+    client.setQueryData<PagePayload>(['employee-invitations', 'pending', invitationDeliveryFilter], (current) => {
       const existing = rows(current?.data);
       const filtered = existing.filter((item) => {
         const itemId = Number(item.id ?? 0);
@@ -2198,7 +2310,7 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
         if (nextInvitationId && activationCode) next[String(nextInvitationId)] = activationCode;
         return next;
       });
-      client.setQueryData<PagePayload>(['employee-invitations', 'pending'], (current) => ({
+      client.setQueryData<PagePayload>(['employee-invitations', 'pending', invitationDeliveryFilter], (current) => ({
         ...(current ?? {}),
         data: rows(current?.data).map((item) => Number(item.id ?? 0) === oldInvitationId
           ? { ...item, id: nextInvitationId, expires_at: issued?.expires_at ?? item.expires_at ?? null }
@@ -2219,7 +2331,7 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
           if (nextId && activationCode) next[String(nextId)] = activationCode;
           return next;
         });
-        client.setQueryData<PagePayload>(['employee-invitations', 'pending'], (current) => ({
+        client.setQueryData<PagePayload>(['employee-invitations', 'pending', invitationDeliveryFilter], (current) => ({
           ...(current ?? {}),
           data: rows(current?.data).map((item) => Number(item.id ?? 0) === oldInvitationId ? { ...item, id: nextId } : item),
         }));
@@ -2243,7 +2355,7 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
         delete next[String(invitationId)];
         return next;
       });
-      client.setQueryData<PagePayload>(['employee-invitations', 'pending'], (current) => ({
+      client.setQueryData<PagePayload>(['employee-invitations', 'pending', invitationDeliveryFilter], (current) => ({
         ...(current ?? {}),
         data: rows(current?.data).filter((item) => Number(item.id ?? 0) !== invitationId),
       }));
@@ -2296,8 +2408,14 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
           <p>Create or reissue an invite here to reveal its one-time activation code.</p>
         </div>
         {pendingInvitations.length > 0 && <span className="invitation-list-count">{pendingInvitations.length} awaiting activation</span>}
+        <label>Email delivery<select aria-label="Invitation email delivery filter" value={invitationDeliveryFilter} onChange={(event) => setInvitationDeliveryFilter(event.target.value)}>
+          <option value="">All delivery states</option>
+          <option value="sent">Sent</option>
+          <option value="failed">Failed</option>
+          <option value="not_configured">Not configured</option>
+        </select></label>
       </div>
-      {invitations.isPending ? <p role="status" className="status">Loading pending invitations…</p> : invitations.isError ? <p role="alert" className="status error">Pending invitations are unavailable for this workspace.</p> : pendingInvitations.length === 0 ? <p className="dashboard-empty">No pending employee invitations.</p> : <div className="invitation-scroll-box">{pendingInvitations.map((row, index) => {
+      {invitations.isPending ? <p role="status" className="status">Loading pending invitations…</p> : invitations.isError ? <p role="alert" className="status error">Pending invitations are unavailable for this workspace.</p> : pendingInvitations.length === 0 ? <p className="dashboard-empty">No pending employee invitations{invitationDeliveryFilter ? ' with this email delivery state' : ''}.</p> : <div className="invitation-scroll-box">{pendingInvitations.map((row, index) => {
         const invitationId = Number(row.id ?? 0);
         const identity = employeeInvitationIdentity(row);
         const activationCode = activationCodes[String(invitationId)];
@@ -2307,6 +2425,9 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
             <div><span>Employee ID</span><strong>{identity.employeeNumber ?? '—'}</strong></div>
             <div><span>Official email</span><strong>{String(row.recipient_email ?? '—')}</strong></div>
             <div><span>Expires</span><strong>{row.expires_at ? formatTimestamp(String(row.expires_at)) : '—'}</strong></div>
+            <div><span>Email delivery</span><strong>{typeof row.delivery_status === 'string' && row.delivery_status
+              ? `${formatEnumText(row.delivery_status)}${row.delivery_error_code ? ` (${String(row.delivery_error_code)})` : ''}${typeof row.delivery_attempt_count === 'number' && row.delivery_attempt_count > 0 ? ` · ${row.delivery_attempt_count} attempt${row.delivery_attempt_count === 1 ? '' : 's'}` : ''}`
+              : 'Not tracked yet'}</strong></div>
           </div>
           {activationCode && <InvitationActivationCode code={activationCode} />}
           {!activationCode && <div className="invitation-code-prompt" role="note">
@@ -3704,7 +3825,7 @@ function LiveDesktopPresencePanel() {
         const prod = row.today_productivity_percent;
         return <tr key={String(row.device_id ?? idx)}>
           <td>{String(row.employee_name ?? `Employee #${row.employee_id ?? '—'}`)}</td>
-          <td>{String(row.device_name ?? `Device ${row.device_id}`)}{row.platform ? ` (${String(row.platform)})` : ''}</td>
+          <td>{String(row.device_name ?? (row.device_id != null ? `Device ${row.device_id}` : 'Unknown device'))}{row.platform ? ` (${String(row.platform)})` : ''}</td>
           <td><span className={`role-field role-status-badge status-${String(row.connection_state ?? 'unknown').toLowerCase().replace(/[^a-z]+/g, '-')}`}>{formatEnumText(String(row.connection_state ?? 'unknown'))}</span></td>
           <td><span className={`role-field role-status-badge status-${String(row.work_state ?? 'unknown').toLowerCase().replace(/[^a-z]+/g, '-')}`}>{formatEnumText(String(row.work_state ?? 'unknown'))}</span></td>
           <td>{`${fmt(activeSec)} / ${fmt(idleSec)}`}</td>

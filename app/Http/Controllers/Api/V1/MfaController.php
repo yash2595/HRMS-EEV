@@ -32,11 +32,22 @@ class MfaController extends Controller
     public function status(Request $request): JsonResponse
     {
         $user = $request->user();
+        // Grace-nag visibility beyond the login response: a required
+        // role (Admin/HR by default) that has not enrolled must be
+        // visible on every status read, with whether hard
+        // enforcement is currently on (default OFF — Yash decision
+        // pending; this endpoint only reports it).
+        $requirement = app(\App\Services\Auth\MfaRequirementService::class);
+        $missing = $requirement->isMissingMfa($user);
 
         return $this->privateJson([
             'enabled' => $user->hasEnabledTwoFactorAuthentication(),
             'confirmed_at' => $user->two_factor_confirmed_at?->toIso8601String(),
             'recovery_codes_remaining' => count($user->recoveryCodes()),
+            'required' => $requirement->requiresMfa($user),
+            'missing' => $missing,
+            'enforcement_enabled' => $requirement->enforcementEnabled(),
+            'mfa_enrol_url' => $missing ? '/security' : null,
         ]);
     }
 
@@ -93,7 +104,20 @@ class MfaController extends Controller
         $this->sessionStore($request)->invalidate();
         $this->sessionStore($request)->regenerateToken();
 
-        return $this->privateJson(['enabled' => true, 'confirmed_at' => $user->two_factor_confirmed_at?->toIso8601String()]);
+        // One-time disclosure of the initial recovery codes: they
+        // were generated at enrolment start and previously never
+        // shown to the user, so losing the authenticator meant no
+        // recovery path short of an Admin reset. This response (and
+        // the logged-out enrolment confirm) is the only place the
+        // initial set is returned; regeneration replaces them.
+        $recoveryCodes = $user->recoveryCodes();
+
+        return $this->privateJson([
+            'enabled' => true,
+            'confirmed_at' => $user->two_factor_confirmed_at?->toIso8601String(),
+            'recovery_codes' => $recoveryCodes,
+            'recovery_codes_remaining' => count($recoveryCodes),
+        ]);
     }
 
     public function regenerateRecoveryCodes(Request $request, GenerateNewRecoveryCodes $generate): JsonResponse

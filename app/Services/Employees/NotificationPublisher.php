@@ -17,12 +17,15 @@ class NotificationPublisher
 {
     public function publish(int $recipientId, string $eventKey, string $category, string $referenceType, int $referenceId, string $title, string $body, ?string $occurrenceKey = null, ?string $requiredPermission = null, ?array $context = null): bool
     {
-        // A notification failure must never roll back the business
-        // transaction that triggered it (leave approval, TCR submit,
-        // clock-out...). Idempotency keys make a later retry safe, so
-        // swallow + log here centrally instead of at every caller.
+        // Synchronous path: a notification failure must never roll
+        // back the business transaction that triggered it (leave
+        // approval, TCR submit, clock-out...), so swallow + log here
+        // centrally instead of at every caller. Callers that run
+        // behind an async boundary (PublishWorkflowNotification job)
+        // must use publishOrFail() instead so the job retry/backoff
+        // actually engages instead of the notification being lost.
         try {
-            return $this->publishInternal($recipientId, $eventKey, $category, $referenceType, $referenceId, $title, $body, $occurrenceKey, $requiredPermission, $context);
+            return $this->publishOrFail($recipientId, $eventKey, $category, $referenceType, $referenceId, $title, $body, $occurrenceKey, $requiredPermission, $context);
         } catch (\Throwable $exception) {
             Log::warning('notification.publish_failed', [
                 'recipient_id' => $recipientId,
@@ -34,6 +37,21 @@ class NotificationPublisher
 
             return false;
         }
+    }
+
+    /**
+     * Same publish, but failures propagate. For queued callers only:
+     * the job is the async boundary, so rethrowing triggers its
+     * tries/backoff and, after exhaustion, failed_jobs visibility —
+     * and cannot roll back any business transaction (that already
+     * committed before dispatch). Idempotency keys make a retry
+     * after a partial publish safe (insertOrIgnore). A suppressed
+     * mail_not_configured email row is a normal outcome, not an
+     * exception, and is returned as success exactly as in publish().
+     */
+    public function publishOrFail(int $recipientId, string $eventKey, string $category, string $referenceType, int $referenceId, string $title, string $body, ?string $occurrenceKey = null, ?string $requiredPermission = null, ?array $context = null): bool
+    {
+        return $this->publishInternal($recipientId, $eventKey, $category, $referenceType, $referenceId, $title, $body, $occurrenceKey, $requiredPermission, $context);
     }
 
     private function publishInternal(int $recipientId, string $eventKey, string $category, string $referenceType, int $referenceId, string $title, string $body, ?string $occurrenceKey = null, ?string $requiredPermission = null, ?array $context = null): bool
@@ -77,7 +95,7 @@ class NotificationPublisher
             VersionedCache::bump('notif_ver:'.$recipientId);
         }
 
-        if (! in_array('email', $channels, true) || ! $this->mailConfigured()) {
+        if (! in_array('email', $channels, true)) {
             return $inAppInserted === 1;
         }
         $emailPreference = $preferences->get('email');
@@ -85,15 +103,27 @@ class NotificationPublisher
             return $inAppInserted === 1;
         }
         $nextAttempt = $this->emailDeliveryTime($emailPreference, (int) ($rule->delay_minutes ?? 0));
+        // Mail unconfigured must not silently drop the email: persist
+        // a suppressed row Admin can see in the notification log /
+        // mail-failures list and retry once mail is configured
+        // (e.g. Hostinger token added). No next attempt is scheduled,
+        // so the dispatcher never picks it up on its own.
+        $mailConfigured = $this->mailConfigured();
 
-        $emailInserted = DB::table('notifications')->insertOrIgnore([
+        $emailRow = [
             'id' => (string) Str::uuid(), 'type' => 'workflow', 'notifiable_type' => $recipient->getMorphClass(),
             'notifiable_id' => $recipientId, 'data' => $data,
             'idempotency_key' => hash('sha256', implode('|', [$occurrenceKey ?? $eventKey, $category, $referenceType, $referenceId, $recipientId, 'email'])),
             'category' => $category, 'reference_type' => $referenceType, 'reference_id' => $referenceId,
-            'channel' => 'email', 'delivery_status' => 'pending', 'next_attempt_at_utc' => $nextAttempt,
+            'channel' => 'email',
+            'delivery_status' => $mailConfigured ? 'pending' : 'suppressed',
+            'next_attempt_at_utc' => $mailConfigured ? $nextAttempt : null,
             'created_at' => now('UTC'), 'updated_at' => now('UTC'),
-        ]);
+        ];
+        if (RequestMemo::hasColumn('notifications', 'last_error_code')) {
+            $emailRow['last_error_code'] = $mailConfigured ? null : 'mail_not_configured';
+        }
+        $emailInserted = DB::table('notifications')->insertOrIgnore($emailRow);
 
         return $inAppInserted === 1 || $emailInserted === 1;
     }

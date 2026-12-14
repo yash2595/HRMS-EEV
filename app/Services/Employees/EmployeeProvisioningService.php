@@ -215,6 +215,10 @@ class EmployeeProvisioningService
                 ]);
                 $deliveryStatus = 'failed';
             }
+        } else {
+            // Persist not_configured on the invitation row so Admin
+            // sees it in the pending-invitations list later.
+            $this->invitationDelivery->recordOutcome($result['invitation'], 'not_configured', 'mail_not_configured');
         }
         $result['activation_code'] = (string) $invitationToken;
         $result['delivery_status'] = $deliveryStatus;

@@ -106,10 +106,12 @@ class PolicySettings
             // Mandatory MFA for privileged roles (security fix, Dec 2026 —
             // Worker C H5). Roles are a comma-separated list or JSON array;
             // only the five real role names are accepted. Enforcement is a
-            // separate switch: grace mode (default) audits + flags missing
-            // MFA; hard enforcement blocks login for non-enrolled users and
-            // must only be switched on after every Admin/HR user has
-            // enrolled (there is no logged-out enrolment flow).
+            // separate switch: grace mode (default, enforcement OFF until
+            // Yash decides) audits + flags missing MFA; hard enforcement
+            // blocks login for non-enrolled users with a logged-out
+            // enrolment token (MfaEnrolmentController) so nobody is
+            // locked out — still, switch it on only after every Admin/HR
+            // user has enrolled.
             'auth.mfa_required_roles' => [
                 'type' => 'roles', 'config' => 'auth-security.mfa.required_roles', 'default' => ['Admin', 'HR'],
                 'label' => 'Mandatory MFA: roles that must enrol MFA (comma-separated, e.g. Admin,HR).',

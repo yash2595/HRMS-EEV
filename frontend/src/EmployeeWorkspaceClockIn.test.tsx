@@ -388,6 +388,63 @@ describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
     expect(screen.queryByText(/EEV Desktop connected/i)).toBeNull();
   });
 
+  it('shows the live idle banner with exact duration from the presence payload', async () => {
+    // 2026-12-14 live issue: Electron idle, dashboard showed no idle
+    // state. Presence now carries work_state system_idle plus the
+    // exact current-episode seconds/since; the Activity Breakdown
+    // banner must render it without a manual refresh.
+    const idleSince = new Date(Date.now() - 301_000).toISOString();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const okJson = (payload: unknown) => new Response(JSON.stringify(payload), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      });
+      if (url.includes('/api/v1/desktop/status')) {
+        return okJson({ data: { connected: true, state: 'connected', device_id: 24, max_age_seconds: 90, last_heartbeat_at_utc: new Date().toISOString() } });
+      }
+      if (url.includes('/api/v1/desktop/presence')) {
+        return okJson({ data: [{
+          device_id: 24, device_name: 'EEV Workforce Desktop', connection_state: 'online',
+          work_state: 'system_idle', today_active_seconds: 2764, today_idle_seconds: 301,
+          today_productivity_percent: 90, last_heartbeat_at_utc: new Date().toISOString(),
+          current_idle_seconds: 301, current_idle_since_utc: idleSince,
+        }] });
+      }
+      if (url.includes('/work-mode-summary')) {
+        const workDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+        return okJson({ data: {
+          work_date: workDate,
+          activity: { system_active_seconds: 2764, system_idle_seconds: 301 },
+          live_activity: {
+            observed_system_active_seconds: 2764,
+            observed_system_idle_seconds: 301,
+            observed_offline_seconds: 0,
+            observed_unclassified_seconds: 0,
+            break_seconds: 0,
+            declared_non_system_seconds: 0,
+          },
+        } });
+      }
+      if (url.includes('/api/v1/attendance/me/days')) return okJson({ data: { data: [] } });
+      return okJson({ data: [] });
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <EmployeeWorkspaceDashboard name="Bhardwaj" userId={7} officeId={1} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+
+    const banner = (await screen.findByText(/Currently idle/i)).closest('p');
+    expect(banner).toBeTruthy();
+    expect(banner?.getAttribute('role')).toBe('alert');
+    // 301s at payload time; the local 1s tick may have advanced it.
+    expect(banner?.textContent).toMatch(/00:05:0[12] \(30[12]s\)/);
+    expect(banner?.textContent).toMatch(/Idle today so far: 00:05:0[12]/);
+  });
+
   it('never prints presence Online/System active while readiness is disconnected', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();

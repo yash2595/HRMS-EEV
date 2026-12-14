@@ -25,10 +25,19 @@ use Illuminate\Support\Facades\Schema;
  * 1. Late login — an employee's first clock-in of the day is after shift
  *    start + the shift's arrival grace. Employee + team lead(s) + primary
  *    manager. One alert per employee per day (occurrence key on the day).
- * 2. Idle alert — a desktop system_idle interval lasting at least the
+ * 2. Idle alert — a desktop idle EPISODE lasting at least the
  *    admin-configured idle threshold (IdleControlSetting, default 300s).
- *    Employee + team lead(s). One alert per idle episode (occurrence key
- *    on the interval id), never one per heartbeat.
+ *    The companion splits tracking into short slices (heartbeat checkpoint
+ *    every ~15s, segment cap 240s), so no single system_idle interval can
+ *    ever reach 300s: contiguous idle slices are aggregated into one
+ *    episode before the threshold is applied (retroactive rule: 301s of
+ *    no input = the full 301s idle). Employee + team lead(s). One alert
+ *    per episode (occurrence key on session + episode start, plus an
+ *    overlap guard against already-sent alerts), never one per slice.
+ *    Evaluated near-real-time on the desktop interval-sync and heartbeat
+ *    paths (evaluateIdleForEmployee), not only by the scheduler — the
+ *    Render free plan runs no scheduler, so scheduler-only evaluation
+ *    meant live idle alerts effectively never fired (2026-12-14).
  * 3. Logout reminder — an employee still clocked in from `lead` minutes
  *    before shift end until the missed-logout grace (PolicySettings)
  *    after shift end. Employee only. One per employee per day.
@@ -53,8 +62,11 @@ use Illuminate\Support\Facades\Schema;
  * AdminConfigurationService::EVENTS so they appear in the admin UI
  * without a new screen.
  *
- * Runs on demand via `notifications:evaluate` and automatically every
- * five minutes from the scheduler (routes/console.php).
+ * Runs on demand via `notifications:evaluate`, automatically every
+ * five minutes from the scheduler (routes/console.php — production
+ * deploy must run `php artisan schedule:run` every minute for that),
+ * and, for idle only, near-real-time from the desktop sync/heartbeat
+ * paths via evaluateIdleForEmployee().
  */
 class AttendanceAlertService
 {
@@ -154,46 +166,220 @@ class AttendanceAlertService
 
     // -- Idle alerts --------------------------------------------------------
 
-    private function idleAlerts(CarbonImmutable $now): int
+    /**
+     * Near-real-time idle evaluation for ONE employee, called from the
+     * desktop interval-sync path (after the batch commits) and from the
+     * heartbeat path on the transition into system_idle. This is what
+     * makes the alert fire within seconds of the threshold crossing
+     * instead of waiting for a scheduler that may not exist in the
+     * deployment. Idempotent: re-evaluating the same episode (duplicate
+     * sync, heartbeat + sync both firing, scheduler backstop) creates
+     * no duplicate notification.
+     *
+     * @return int Notifications actually created.
+     */
+    public function evaluateIdleForEmployee(int $employeeId, ?CarbonImmutable $now = null): int
+    {
+        if (! $this->ruleEnabled(self::EVENT_IDLE)) {
+            return 0;
+        }
+
+        return $this->idleAlerts(($now ?? CarbonImmutable::now('UTC'))->utc(), $employeeId);
+    }
+
+    /**
+     * Maximum gap between two idle slices that still counts as the same
+     * episode. The companion checkpoints every heartbeat (~15s) and the
+     * next slice starts where the previous ended (sample gap a few
+     * seconds at most), so 30s bridges checkpoint/sample jitter without
+     * merging two genuinely separate idle stretches.
+     */
+    private const IDLE_EPISODE_GAP_TOLERANCE_SECONDS = 30;
+
+    private function idleAlerts(CarbonImmutable $now, ?int $onlyEmployeeId = null): int
     {
         $threshold = $this->idle->effectiveThresholdSeconds();
         $sent = 0;
-        $intervals = DesktopActivityInterval::query()
+        $query = DesktopActivityInterval::query()
             ->where('activity_state', 'system_idle')
             ->where('ended_at_utc', '>=', $now->subHours(48)->format('Y-m-d H:i:s.u'))
-            ->where('ended_at_utc', '<=', $now->format('Y-m-d H:i:s.u'))
-            ->orderBy('ended_at_utc')->limit(500)
-            ->get(['id', 'employee_id', 'attendance_day_id', 'started_at_utc', 'ended_at_utc']);
+            ->where('ended_at_utc', '<=', $now->format('Y-m-d H:i:s.u'));
+        if ($onlyEmployeeId !== null) {
+            $query->where('employee_id', $onlyEmployeeId);
+        }
+        // Newest first with a generous cap, then re-sorted ascending for
+        // grouping: the old ascending limit(500) silently dropped every
+        // recent slice once 500 older ones existed (one idle employee
+        // produces ~240 slices/hour at the 15s checkpoint cadence).
+        $intervals = $query
+            ->orderByDesc('started_at_utc')->orderByDesc('id')->limit(20000)
+            ->get(['id', 'employee_id', 'attendance_day_id', 'attendance_session_id', 'started_at_utc', 'ended_at_utc'])
+            ->sortBy(fn (DesktopActivityInterval $row): array => [
+                (int) $row->employee_id,
+                (int) $row->attendance_session_id,
+                CarbonImmutable::parse($row->started_at_utc, 'UTC')->getTimestamp(),
+                (int) $row->getKey(),
+            ])
+            ->values();
+
+        // Aggregate contiguous idle slices into episodes. A single slice
+        // is capped at 240s by the companion segment limit and usually
+        // ~15s (heartbeat checkpoint), so thresholding single intervals
+        // could never fire — that was the live bug (2026-12-14 video:
+        // Electron idle, no notification, dashboard idle 22s).
+        $episodes = [];
         foreach ($intervals as $interval) {
-            // Carbon 3 diffIn* is signed ($other - $this): started→ended is positive.
-            $seconds = (int) CarbonImmutable::parse($interval->started_at_utc, 'UTC')
-                ->diffInSeconds(CarbonImmutable::parse($interval->ended_at_utc, 'UTC'));
-            if ($seconds < $threshold) {
+            $started = CarbonImmutable::parse($interval->started_at_utc, 'UTC');
+            $ended = CarbonImmutable::parse($interval->ended_at_utc, 'UTC');
+            if ($ended->lessThanOrEqualTo($started)) {
                 continue;
             }
-            $employee = $this->employeeRow((int) $interval->employee_id);
+            $lastIndex = array_key_last($episodes);
+            $last = $lastIndex === null ? null : $episodes[$lastIndex];
+            if ($last !== null
+                && $last['employee_id'] === (int) $interval->employee_id
+                && $last['attendance_session_id'] === (int) $interval->attendance_session_id
+                && $started->lessThanOrEqualTo($last['ended']->addSeconds(self::IDLE_EPISODE_GAP_TOLERANCE_SECONDS))) {
+                // Count only the part past the episode's current end so
+                // an overlapping slice can never double-count seconds.
+                $countedFrom = $started->greaterThan($last['ended']) ? $started : $last['ended'];
+                if ($ended->greaterThan($countedFrom)) {
+                    $episodes[$lastIndex]['seconds'] += (int) $countedFrom->diffInSeconds($ended);
+                }
+                if ($ended->greaterThan($last['ended'])) {
+                    $episodes[$lastIndex]['ended'] = $ended;
+                }
+                $episodes[$lastIndex]['interval_ids'][] = (int) $interval->getKey();
+                continue;
+            }
+            $episodes[] = [
+                'employee_id' => (int) $interval->employee_id,
+                'attendance_day_id' => $interval->attendance_day_id === null ? null : (int) $interval->attendance_day_id,
+                'attendance_session_id' => (int) $interval->attendance_session_id,
+                'first_interval_id' => (int) $interval->getKey(),
+                'interval_ids' => [(int) $interval->getKey()],
+                'started' => $started,
+                'ended' => $ended,
+                // Carbon 3 diffIn* is signed ($other - $this): started→ended is positive.
+                'seconds' => (int) $started->diffInSeconds($ended),
+            ];
+        }
+
+        $alreadyAlerted = $this->alreadyAlertedIdleEpisodes($now);
+        foreach ($episodes as $episode) {
+            if ($episode['seconds'] < $threshold) {
+                continue;
+            }
+            $employee = $this->employeeRow($episode['employee_id']);
             if ($employee === null) {
                 continue;
             }
-            $day = AttendanceDay::query()->find($interval->attendance_day_id);
+            $day = $episode['attendance_day_id'] === null
+                ? null
+                : AttendanceDay::query()->find($episode['attendance_day_id']);
             $timezone = $day?->work_timezone ?? (string) config('app.business_timezone', 'Asia/Kolkata');
-            $started = CarbonImmutable::parse($interval->started_at_utc, 'UTC')->setTimezone($timezone)->format('H:i');
-            $ended = CarbonImmutable::parse($interval->ended_at_utc, 'UTC')->setTimezone($timezone)->format('H:i');
-            foreach ($this->recipientsFor((int) $interval->employee_id, true, false) as $recipientId) {
+            $startedLabel = $episode['started']->setTimezone($timezone)->format('H:i');
+            $endedLabel = $episode['ended']->setTimezone($timezone)->format('H:i');
+            foreach ($this->recipientsFor($episode['employee_id'], true, false) as $recipientId) {
+                if ($this->idleEpisodeAlreadyAlerted($alreadyAlerted, $recipientId, $episode)) {
+                    continue;
+                }
                 $sent += (int) $this->publisher->publish(
-                    $recipientId, self::EVENT_IDLE, 'attendance', 'desktop_activity_interval', (int) $interval->getKey(),
+                    $recipientId, self::EVENT_IDLE, 'attendance', 'desktop_activity_interval', $episode['first_interval_id'],
                     'Idle alert — '.$employee['name'],
-                    $employee['name'].' was idle for '.$this->formatDuration($seconds)
-                    .' ('.$started.'–'.$ended.') during the work session; threshold is '
+                    $employee['name'].' was idle for '.$this->formatDuration($episode['seconds'])
+                    .' ('.$startedLabel.'–'.$endedLabel.') during the work session; threshold is '
                     .$this->formatDuration($threshold).'.',
-                    'idle-alert:'.$interval->getKey(),
+                    'idle-alert:episode:'.$episode['attendance_session_id'].':'.$episode['started']->getTimestamp(),
                     null,
-                    ['employee_id' => (int) $interval->employee_id, 'employee_name' => $employee['name']],
+                    [
+                        'employee_id' => $episode['employee_id'],
+                        'employee_name' => $employee['name'],
+                        'attendance_session_id' => $episode['attendance_session_id'],
+                        'idle_seconds' => $episode['seconds'],
+                        'idle_threshold_seconds' => $threshold,
+                        'idle_episode_started_at_utc' => $episode['started']->format('Y-m-d\\TH:i:s.u\\Z'),
+                        'idle_episode_ended_at_utc' => $episode['ended']->format('Y-m-d\\TH:i:s.u\\Z'),
+                    ],
                 );
             }
         }
 
         return $sent;
+    }
+
+    /**
+     * Idle alerts already sent recently, for the overlap guard. The
+     * occurrence key alone is not enough: if earlier slices of an
+     * episode sync late (retroactive reclassification), the episode
+     * start moves earlier and the key changes, which would re-alert
+     * the same episode. Any already-sent alert whose recorded episode
+     * range overlaps this episode (or, for pre-aggregation rows, whose
+     * reference interval is one of this episode's slices) suppresses
+     * a second alert to that recipient.
+     *
+     * @return list<array{recipient_id: int, employee_id: int|null, reference_id: int|null, started: CarbonImmutable|null, ended: CarbonImmutable|null}>
+     */
+    private function alreadyAlertedIdleEpisodes(CarbonImmutable $now): array
+    {
+        if (! RequestMemo::hasTable('notifications')) {
+            return [];
+        }
+        $rows = DB::table('notifications')
+            ->where('data->event_key', self::EVENT_IDLE)
+            ->where('created_at', '>=', $now->subHours(72)->format('Y-m-d H:i:s'))
+            ->orderByDesc('id')->limit(2000)
+            ->get(['notifiable_id', 'reference_id', 'data']);
+        $alerted = [];
+        foreach ($rows as $row) {
+            $data = json_decode((string) $row->data, true);
+            $data = is_array($data) ? $data : [];
+            $parse = static function (mixed $value): ?CarbonImmutable {
+                if (! is_string($value) || $value === '') {
+                    return null;
+                }
+                try {
+                    return CarbonImmutable::parse($value, 'UTC')->utc();
+                } catch (\Throwable) {
+                    return null;
+                }
+            };
+            $alerted[] = [
+                'recipient_id' => (int) $row->notifiable_id,
+                'employee_id' => isset($data['employee_id']) ? (int) $data['employee_id'] : null,
+                'reference_id' => $row->reference_id === null ? null : (int) $row->reference_id,
+                'started' => $parse($data['idle_episode_started_at_utc'] ?? null),
+                'ended' => $parse($data['idle_episode_ended_at_utc'] ?? null),
+            ];
+        }
+
+        return $alerted;
+    }
+
+    /**
+     * @param  list<array{recipient_id: int, employee_id: int|null, reference_id: int|null, started: CarbonImmutable|null, ended: CarbonImmutable|null}>  $alreadyAlerted
+     * @param  array{employee_id: int, interval_ids: list<int>, started: CarbonImmutable, ended: CarbonImmutable}  $episode
+     */
+    private function idleEpisodeAlreadyAlerted(array $alreadyAlerted, int $recipientId, array $episode): bool
+    {
+        foreach ($alreadyAlerted as $alert) {
+            if ($alert['recipient_id'] !== $recipientId) {
+                continue;
+            }
+            if ($alert['employee_id'] !== null && $alert['employee_id'] !== $episode['employee_id']) {
+                continue;
+            }
+            if ($alert['reference_id'] !== null && in_array($alert['reference_id'], $episode['interval_ids'], true)) {
+                return true;
+            }
+            if ($alert['started'] !== null && $alert['ended'] !== null
+                && $alert['started']->lessThanOrEqualTo($episode['ended'])
+                && $alert['ended']->greaterThanOrEqualTo($episode['started'])) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     // -- Logout reminders ---------------------------------------------------

@@ -58,6 +58,73 @@ class WorkScheduleResolver
     }
 
     /**
+     * Batch resolution for dashboard-style loops (round-2 load sweep).
+     *
+     * The admin live dashboard resolved the schedule once per employee;
+     * each resolve() re-fetched the employee, the office hours, the
+     * common schedule (+days/shifts) — ~7 queries × headcount on a 15s
+     * poll (1,423 queries at 200 employees). For today/future dates the
+     * common shift is identical for everyone except the per-employee
+     * employment-window checks, so compute the shared parts once and
+     * apply those checks in memory: zero queries per employee. Past
+     * dates keep exact per-employee legacy resolution.
+     *
+     * Employees must already be loaded with their current status /
+     * employment dates (the dashboard eager-loads them); unlike
+     * resolve() this does not fresh() each row.
+     *
+     * @param  iterable<Employee>  $employees
+     * @return array<int, array<string, mixed>|null> keyed by employee id
+     */
+    public function resolveMany(iterable $employees, string $workDate): array
+    {
+        Validator::make(['work_date' => $workDate], [
+            'work_date' => ['required', 'date_format:Y-m-d'],
+        ])->validate();
+
+        $officeHours = app(OfficeHoursSetting::class)->effective();
+        $today = CarbonImmutable::now($officeHours['timezone'])->toDateString();
+
+        $results = [];
+        if ($workDate < $today) {
+            foreach ($employees as $employee) {
+                $results[(int) $employee->getKey()] = $this->resolve($employee, $workDate);
+            }
+
+            return $results;
+        }
+
+        // Shared template: resolve once against a synthetic always-eligible
+        // employee, then stamp each real employee id / window check.
+        $templateEmployee = new Employee;
+        $templateEmployee->forceFill([
+            'id' => 0,
+            'status' => 'active',
+            'archived_at' => null,
+            'employment_started_at' => null,
+            'employment_ended_at' => null,
+        ]);
+        $template = $this->resolveCommonShift($templateEmployee, $workDate, $officeHours);
+
+        foreach ($employees as $employee) {
+            $id = (int) $employee->getKey();
+            if ($template === null
+                || $employee->status !== 'active'
+                || $employee->archived_at !== null
+                || ($employee->employment_started_at !== null && $workDate < $employee->employment_started_at->toDateString())
+                || ($employee->employment_ended_at !== null && $workDate > $employee->employment_ended_at->toDateString())) {
+                $results[$id] = null;
+                continue;
+            }
+            $resolved = $template;
+            $resolved['employee_id'] = $id;
+            $results[$id] = $resolved;
+        }
+
+        return $results;
+    }
+
+    /**
      * The one common shift (= office hours) for today/future dates. Never
      * returns null for an active employee inside their employment window,
      * so login/clock-in never hit NO_SHIFT_ASSIGNED for want of an
@@ -161,13 +228,18 @@ class WorkScheduleResolver
             && RequestMemo::hasColumn('shifts', 'status')
             && RequestMemo::hasColumn('shifts', 'start_time')
             && RequestMemo::hasColumn('shifts', 'end_time')) {
-            $materialized = Shift::query()
-                ->where('status', 'published')
-                ->whereIn('start_time', [$officeHours['start'], $officeHours['start'].':00'])
-                ->whereIn('end_time', [$officeHours['end'], $officeHours['end'].':00'])
-                ->orderByRaw("CASE WHEN code LIKE 'COMMON-%' THEN 0 ELSE 1 END")
-                ->orderBy('id')
-                ->first();
+            // Per-request memo: the materialized common shift is the same
+            // row for every employee resolved in this request.
+            $materialized = RequestMemo::remember(
+                'shifts.common_shift_identity.'.$officeHours['start'].'-'.$officeHours['end'],
+                static fn (): ?Shift => Shift::query()
+                    ->where('status', 'published')
+                    ->whereIn('start_time', [$officeHours['start'], $officeHours['start'].':00'])
+                    ->whereIn('end_time', [$officeHours['end'], $officeHours['end'].':00'])
+                    ->orderByRaw("CASE WHEN code LIKE 'COMMON-%' THEN 0 ELSE 1 END")
+                    ->orderBy('id')
+                    ->first(),
+            );
             if ($materialized !== null) {
                 return $this->serializeShift($materialized);
             }
@@ -318,13 +390,16 @@ class WorkScheduleResolver
             return null;
         }
 
-        return WeeklyWorkSchedule::query()
+        // Per-request memo (round-2 load sweep): one common schedule per
+        // request, not one 4-query eager load per employee resolved.
+        // Office-hours configure forgets this key after CommonShiftSync.
+        return RequestMemo::remember('shifts.common_schedule', static fn (): ?WeeklyWorkSchedule => WeeklyWorkSchedule::query()
             ->with(['days.shift', 'days.additionalShifts'])
             ->where('is_default', true)
             ->where('status', 'published')
             ->orderBy('created_at')
             ->orderBy('id')
-            ->first();
+            ->first());
     }
 
     /** @return array<string, int|string> */

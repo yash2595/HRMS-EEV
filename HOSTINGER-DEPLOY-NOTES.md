@@ -197,42 +197,31 @@ production you must:
 
 ## 6. Queue worker + scheduler (both mandatory)
 
-Without the worker, queued notification/invitation mail sits in the `jobs`
-table forever. Without the scheduler, attendance reconciliation,
-notification dispatch, automations and notices never fire.
+Without the worker, queued notification jobs sit in the `jobs` table
+forever. Without the scheduler, attendance reconciliation, notification
+dispatch/evaluate, automations, notices and monthly leave accrual never
+fire. (On the current Render **free** service neither runs at all — see
+the free-plan limitation at the top of `render.yaml`.)
 
-Queue worker — systemd unit example (`/etc/systemd/system/eev-queue.service`):
+Ready-to-install config lives in `deploy/` (see `deploy/README.md`):
 
-```ini
-[Unit]
-Description=EEV Workforce queue worker
-After=network.target mysql.service
+- **Queue worker:** `deploy/eev-queue.service` (systemd) **or**
+  `deploy/eev-queue.supervisor.conf` (Supervisor) — one, not both.
+  Both run `queue:work --sleep=3 --tries=3 --timeout=60 --max-time=3600`.
+  `--timeout=60` must stay **below** the queue `retry_after` (90s,
+  `DB_QUEUE_RETRY_AFTER`); timeout ≥ retry_after lets a still-running
+  job be picked up and executed twice.
+- **Scheduler + daily backup cron:** `deploy/eev-scheduler.cron`
+  (every-minute `schedule:run` logging to `storage/logs/scheduler.log`
+  — never `/dev/null`, a silently failing scheduler must be visible —
+  plus the 01:30 backup line reading credentials from a root-only
+  `/etc/eev/backup.env`).
 
-[Service]
-User=www-data
-WorkingDirectory=/var/www/eev-workforce
-ExecStart=/usr/bin/php artisan queue:work --sleep=3 --tries=3 --timeout=120
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
-```
-
-(Supervisor equivalent: same command, `autostart=true`, `autorestart=true`,
-`stopwaitsecs=130`.) Enable + start it, and run
-`php artisan queue:restart` after every deploy/config change so the worker
-reloads code. Monitor `failed_jobs` — a growing count is an incident, not
-noise.
-
-Scheduler — exact crontab line (as the PHP user, every minute):
-
-```cron
-* * * * * cd /var/www/eev-workforce && php artisan schedule:run >> /dev/null 2>&1
-```
-
-Adjust the path to the real install directory. Verify the cron daemon is
-running and check `storage/logs/laravel.log` after the first minutes.
+Adjust user/paths to the real install. Enable + start the worker, verify
+the cron daemon is running and the scheduler log advances, and run
+`php artisan queue:restart` after every deploy/config change so the
+worker reloads code. Monitor `failed_jobs` — a growing count is an
+incident, not noise (`php artisan hrms:production-check` reports it).
 
 ## 7. Backups, restore, rollback
 
@@ -242,8 +231,23 @@ running and check `storage/logs/laravel.log` after the first minutes.
   If the DB is on Aiven, confirm automated backups + PITR retention in the
   Aiven console — **owner: Yash** (console access); the senior confirms the
   setting is on and records the retention window here before go-live.
-  Manual dump anytime: `scripts/backup-database.sh` (env-only credentials,
-  `mysqldump --single-transaction --routines --triggers --hex-blob`).
+  Aiven PITR note: point-in-time restore on Aiven forks/restores to a
+  **new service** (it does not rewind the live service in place), and the
+  retention window depends on the Aiven plan — read the actual window in
+  the console, do not assume a number. After a PITR fork, the app must be
+  repointed (new host/port/credentials/CA) and verified before cutover.
+  PITR does not replace the scripted dumps below: they are the portable,
+  provider-independent copy.
+  Scripted dump: `scripts/backup-database.sh` (env-only credentials,
+  `mysqldump --single-transaction --routines --triggers --events
+  --hex-blob --no-tablespaces`, atomic temp-file publish, gzip +
+  SHA-256 sidecar, `BACKUP_RETENTION_DAYS` prune, default 14). Scheduled
+  daily by the backup line in `deploy/eev-scheduler.cron`.
+- **Restore:** `scripts/restore-database.sh <backup.sql.gz> <target-db>`
+  — guarded (typed `RESTORE_CONFIRM`, refuses the production
+  `DB_DATABASE` without `RESTORE_ALLOW_PRODUCTION=1`, verifies the
+  SHA-256 sidecar, never creates/drops databases; pre-create the
+  isolated target yourself).
 - **`storage/app`:** back up on the same schedule (employee/policy
   documents live there — a DB-only backup cannot restore documents).
 - **Retention:** keep at least 7 daily + 4 weekly copies, with at least one
@@ -313,7 +317,7 @@ unenrolled Admin/HR out with `403 mfa_required`.
 Code/config done in repo (verify, don't redo):
 
 - [ ] Session defaults 480 / `expire_on_close=false`, database session+cache
-      in `Dockerfile` + `render.yaml`; entrypoint warns on `file` sessions.
+      in `Dockerfile` + `render.yaml`; entrypoint warns on `file` sessions/cache, session-policy drift and missing mail credentials.
 - [ ] `render.yaml` targets `hrms-eev.onrender.com`, mail default
       `hostinger` with token `sync: false`, no hard-coded DB host/name.
 - [ ] Desktop release workflow targets `hrms-eev` + `yash2595/HRMS-EEV`

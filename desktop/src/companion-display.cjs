@@ -1,3 +1,12 @@
+function formatPausedDuration(totalSeconds) {
+  const safe = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  const sec = safe % 60;
+  if (h > 0) return `${h}h ${String(m).padStart(2, '0')}m ${String(sec).padStart(2, '0')}s`;
+  return `${m}m ${String(sec).padStart(2, '0')}s`;
+}
+
 function connectionPresentation(status = {}) {
   const paired = status.paired === true;
   const sessionBound = status.sessionBound === true;
@@ -18,9 +27,33 @@ function connectionPresentation(status = {}) {
   const locationBlocked = leaseRefused && status.locationSampleRequired === true;
   const notClockedIn = paired && sessionBound && !tracking && !pausedByEmployee
     && !onBreak && !nonSystem && !leaseRefused;
+  // Paused-collection truth (2026-12-14 video): last input 317s ago
+  // with Idle 0m 00s read as a contradiction. Idle counts ONLY inside
+  // a System Work session, so while paused the exact no-input duration
+  // is shown as not counted, with the paused bucket/reason — never as
+  // a bare zero. status.paused.current comes from the main process
+  // paused accounting (named bucket + exact reason + next action).
+  const pausedCurrent = !tracking && status.paused?.current ? status.paused.current : null;
+  const idleSecondsNow = typeof status.currentIdleSeconds === 'number'
+    && Number.isFinite(status.currentIdleSeconds) ? Math.floor(status.currentIdleSeconds) : null;
+  const idleThreshold = Number.isInteger(status.idleThresholdSeconds) && status.idleThresholdSeconds > 0
+    ? status.idleThresholdSeconds : 300;
+  const idleOverThreshold = idleSecondsNow !== null && idleSecondsNow > idleThreshold;
+  const pausedLabel = pausedCurrent?.label
+    ?? (pausedByEmployee ? 'Paused by you'
+      : onBreak ? 'On break'
+        : nonSystem ? 'Non-System Work'
+          : leaseRefused ? 'System Work · no collection lease'
+            : waitingForSignIn ? 'Waiting for portal session'
+              : notClockedIn ? 'Not clocked in' : 'Collection paused');
+  const idleNotCounted = !tracking && idleOverThreshold
+    ? `Idle ${formatPausedDuration(idleSecondsNow)} — not counted, collection paused: ${pausedLabel}.`
+    : null;
 
   const heading = tracking
     ? (status.state === 'idle' ? 'Idle · No recent input' : 'Active · Keyboard/mouse input observed')
+    : idleNotCounted && paired
+      ? `${idleNotCounted.replace(/\.$/, '')}`
     : disconnected && !pausedByEmployee && !onBreak && !nonSystem ? 'EEV connection lost · retrying'
       : handoffRetrying ? 'Portal link retrying'
         : waitingForSignIn ? (detectedIdle ? 'Idle detected · portal session not linked' : 'Paired · waiting for portal session')
@@ -49,6 +82,11 @@ function connectionPresentation(status = {}) {
             : (typeof status.unpairedReason === 'string' && status.unpairedReason
               ? status.unpairedReason
               : 'This computer is not paired. Click “Open portal to pair”, sign in to the HRMS portal, and pair this desktop; tracking starts only after pairing, portal sign-in and System Work clock-in.');
+  const detailWithIdle = idleNotCounted && paired && !status.suspended && !status.screenLocked
+    ? `${idleNotCounted} ${pausedCurrent?.countsInSession
+      ? 'This open-session time is in its named dashboard bucket (Break / Non-System Work / Unknown-Unverified), not in Idle.'
+      : 'Idle is counted only inside a System Work session, so this time is not in Idle on the companion or the dashboard.'} ${detail}`
+    : detail;
   const pill = status.suspended ? 'System suspended'
     : status.screenLocked ? 'Screen locked'
       : tracking ? (status.state === 'idle' ? 'Idle (No input)' : 'Active (Input observed)')
@@ -68,10 +106,20 @@ function connectionPresentation(status = {}) {
           : !sessionBound ? (disconnected ? 'Waiting for HRMS connection' : handoffRetrying ? 'Waiting for secure portal link' : 'Starts after portal session connects')
             : status.eligible ? 'Input observed today' : 'Starts after portal clock-in (System Work)';
   const syncHint = !sessionBound ? (disconnected ? 'No server connection; tracking has not started.' : handoffRetrying ? 'Portal link retrying; tracking has not started.' : 'Waiting for the employee portal session; tracking has not started.')
-    : Number(status.stats?.rejectedCount ?? 0) > 0 ? `${status.stats.rejectedCount} rejected by server; excluded from today totals, retained locally for review`
+    : Number(status.stats?.rejectedCount ?? 0) > 0 ? `${status.stats.rejectedCount} rejected by server (${formatPausedDuration(status.stats?.rejectedSeconds ?? 0)} excluded from companion and dashboard totals; reasons in the interval list below, retained locally for review)`
       : status.networkState === 'online' ? 'Connected to server' : 'Offline / queued safely';
 
-  return { heading, detail, pill, activityHint, syncHint };
+  const idleHint = tracking
+    ? (status.state === 'idle'
+      ? 'Counted as idle inside System Work, from the last input'
+      : 'No input over the threshold counts as idle from the last input')
+    : idleNotCounted
+      ? `${idleNotCounted} ${pausedCurrent?.nextAction ?? ''}`.trim()
+      : pausedCurrent
+        ? `Idle counts only inside System Work; currently paused: ${pausedLabel}`
+        : sessionBound ? 'No input over the configured threshold' : 'Starts after session authorization';
+
+  return { heading, detail: detailWithIdle, pill, activityHint, syncHint, idleHint };
 }
 
 function idleTelemetryPresentation(seconds, thresholdSeconds) {
@@ -86,5 +134,5 @@ function idleTelemetryPresentation(seconds, thresholdSeconds) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { connectionPresentation, idleTelemetryPresentation };
+  module.exports = { connectionPresentation, idleTelemetryPresentation, formatPausedDuration };
 }

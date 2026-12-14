@@ -144,10 +144,17 @@ class MfaEnrolmentController extends Controller
             ->closeAllForUser($user, 'Closed after MFA enrolment confirmed.');
         $request->session()->forget(self::SESSION_KEY);
 
+        // One-time disclosure of the initial recovery codes (same
+        // rule as the authenticated confirm): without this the user
+        // never sees them and has no authenticator-loss recovery.
+        $recoveryCodes = $user->recoveryCodes();
+
         return $this->privateJson([
             'enrolled' => true,
             'confirmed_at' => $user->two_factor_confirmed_at?->toIso8601String(),
-            'message' => 'MFA enrolled. Sign in again — you will be asked for an authenticator code.',
+            'recovery_codes' => $recoveryCodes,
+            'recovery_codes_remaining' => count($recoveryCodes),
+            'message' => 'MFA enrolled. Save the recovery codes, then sign in again — you will be asked for an authenticator code.',
         ]);
     }
 

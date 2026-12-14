@@ -9,6 +9,7 @@ test('paired device without a browser session explains that portal connection is
     pill: 'Reconnecting',
     activityHint: 'Waiting for HRMS connection',
     syncHint: 'No server connection; tracking has not started.',
+    idleHint: 'Starts after session authorization',
   });
 });
 

@@ -4,11 +4,11 @@ import { Link, NavLink, Route, Routes, useLocation, useNavigate } from 'react-ro
 import {
   activateInvitation, ApiError, api, currentUser, issueDesktopHandoff, logout, onboardingStatus, pauseCurrentTaskTimerOnTabExit,
   ownDesktopDevices, prepareSignInCsrf, requestFirstLoginOtp, requestPasswordReset, resetPassword, safeDesktopDownloadUrl, safeDesktopLaunchUrl, safeDesktopShutdownUrl, signIn,
-  checkLoginRequirements, switchWorkspace, verifyMfa, type AuthenticationResponse, type CurrentUser, type DesktopHandoff,
+  checkLoginRequirements, SESSION_EXPIRY_RELEASE_EVENT, sessionExpiryHeld, switchWorkspace, verifyMfa, type AuthenticationResponse, type CurrentUser, type DesktopHandoff,
 } from './api';
 import { captureLoginLocation, LocationCaptureError, LOGIN_LOCATION_CAPTURE_TIMEOUT_MS, signInWithLocationFallback, formatLocationCaptureError } from './auth';
 import { EevLogo } from './BrandLogo';
-import { PortalIcon, type PortalIconName } from './charts';
+import { PortalIcon } from './charts';
 import { initialsFromName } from './format';
 const OnboardingWorkflow = lazy(() => import('./OnboardingWorkflow').then((module) => ({ default: module.OnboardingWorkflow })));
 const EmployeeWorkspaceDashboard = lazy(() => import('./EmployeeWorkspace').then((module) => ({ default: module.EmployeeWorkspaceDashboard })));
@@ -28,6 +28,7 @@ import { isDesktopAbandoned, useDesktopConnect, type DesktopConnectStatus } from
 import { backgrounds, effectiveTheme, glass, isFlatDarkTheme, loadColorMode, loadTheme, saveColorMode, saveTheme, themeCssVariables, type ColorMode, type ThemeChoice } from './theme';
 import { ColorModeToggle } from './ColorModeToggle';
 import { canSwitchWorkspace, roleFromWorkspace, type Role } from './workspace';
+import { navigation, type NavItem } from './navigation';
 import { clearRememberedDesktopDeviceId, LAST_DESKTOP_DEVICE_ID_KEY, preferredLiveDesktopDeviceId } from './desktopHandoffRecovery';
 import {
   clearDesktopBrowserFlags, clearDesktopFlagsOnUserChange, clearWasSignedIn,
@@ -40,8 +41,6 @@ import {
 } from './desktopReadiness';
 import { ErrorBoundary } from './ErrorBoundary';
 import type { SessionExpiredDetail } from './api';
-
-type NavItem = { label: string; path: string; icon: PortalIconName; endpoint?: string; group?: string };
 
 // Yash explicitly decided on 2026-12-14 to publish the (unsigned) installer
 // v8 for all employees: it is hosted on his Google Drive, anyone-with-link,
@@ -105,135 +104,6 @@ export function MfaEnrolNag({ enrolUrl }: { enrolUrl?: string }) {
     <Link className="desktop-launch" to={href}>Enrol MFA now</Link>
   </section>;
 }
-
-const navigation: Record<Role, NavItem[]> = {
-  Employee: [
-    { label: 'Dashboard', path: '/', icon: 'home', group: 'Dashboard' },
-    { label: 'Attendance', path: '/attendance', icon: 'cal', group: 'Dashboard' },
-    { label: 'Projects', path: '/projects', icon: 'layers', group: 'Dashboard' },
-    { label: 'Tasks', path: '/tasks', icon: 'task', group: 'Dashboard' },
-    { label: 'Meetings', path: '/meetings', icon: 'vid', group: 'Work & Time' },
-    { label: 'Leave', path: '/leave', icon: 'plane', group: 'Work & Time' },
-    { label: 'WFH', path: '/wfh', icon: 'home', group: 'Work & Time' },
-    { label: 'Overtime', path: '/overtime', icon: 'clock', group: 'Work & Time' },
-    { label: 'Idle Exceptions', path: '/idle-exceptions', icon: 'clock', group: 'Work & Time' },
-    { label: 'On Duty', path: '/on-duty', icon: 'brief', group: 'Work & Time' },
-    { label: 'Work Summary', path: '/work-summary', icon: 'bars', group: 'Reporting' },
-    { label: 'TCR', path: '/tcr', icon: 'doc', group: 'Reporting' },
-    { label: 'Calendar', path: '/leave-calendar', icon: 'calok', group: 'Reporting' },
-    { label: 'Monthly Analytics', path: '/monthly-analytics', icon: 'bars', group: 'Reporting' },
-    { label: 'Notifications', path: '/notifications', icon: 'bell', endpoint: '/api/v1/notifications', group: 'Workspace' },
-    { label: 'Policies & Notices', path: '/policies', icon: 'book', group: 'Workspace' },
-    { label: 'Assets', path: '/assets', icon: 'box', group: 'Workspace' },
-    { label: 'Salary', path: '/salary', icon: 'coins', group: 'Workspace' },
-    { label: 'Profile', path: '/profile', icon: 'usr', group: 'Account' },
-    { label: 'Security', path: '/security', icon: 'lock', group: 'Account' },
-    { label: 'Sessions & devices', path: '/sessions', icon: 'shield', group: 'Account' },
-    { label: 'AI Assistant', path: '/assistant', icon: 'sparkle', group: 'Account' },
-  ],
-  'Team Leader': [
-    { label: 'Dashboard', path: '/', icon: 'home', group: 'Dashboard' },
-    { label: 'My Team', path: '/team', icon: 'users', group: 'Dashboard' },
-    { label: 'Assignments', path: '/assignments', icon: 'layers', group: 'Dashboard' },
-    { label: 'Attendance', path: '/attendance', icon: 'cal', group: 'Operations' },
-    { label: 'Tasks', path: '/tasks', icon: 'task', group: 'Operations' },
-    { label: 'Work Summaries', path: '/work-summary', icon: 'bars', group: 'Operations' },
-    { label: 'TCR Review', path: '/tcr', icon: 'doc', group: 'Operations' },
-    { label: 'Approvals', path: '/approvals', icon: 'ok', endpoint: '/api/v1/approvals', group: 'Reviews' },
-    { label: 'Idle Exceptions', path: '/idle-exceptions', icon: 'clock', group: 'Reviews' },
-    { label: 'Meetings', path: '/meetings', icon: 'vid', group: 'Reviews' },
-    { label: 'Performance', path: '/performance', icon: 'trend', group: 'Reviews' },
-    { label: 'Monthly Analytics', path: '/monthly-analytics', icon: 'bars', group: 'Reviews' },
-    { label: 'Team Comparison', path: '/team-comparison', icon: 'bars', group: 'Reviews' },
-    { label: 'Notifications', path: '/notifications', icon: 'bell', endpoint: '/api/v1/notifications', group: 'Workspace' },
-    { label: 'Sessions & devices', path: '/sessions', icon: 'shield', group: 'Workspace' },
-    { label: 'AI Assistant', path: '/assistant', icon: 'sparkle', group: 'Workspace' },
-  ],
-  Manager: [
-    { label: 'Dashboard', path: '/', icon: 'home', group: 'Dashboard' },
-    { label: 'My Team', path: '/team', icon: 'users', group: 'Dashboard' },
-    { label: 'Projects', path: '/projects', icon: 'layers', group: 'Dashboard' },
-    { label: 'Tasks', path: '/tasks', icon: 'task', group: 'Operations' },
-    { label: 'Attendance', path: '/attendance', icon: 'cal', group: 'Operations' },
-    { label: 'Work Summaries', path: '/work-summary', icon: 'bars', group: 'Operations' },
-    { label: 'TCR Review', path: '/tcr', icon: 'doc', group: 'Operations' },
-    { label: 'Finance', path: '/finance', icon: 'coins', group: 'Management' },
-    { label: 'Approvals', path: '/approvals', icon: 'ok', endpoint: '/api/v1/approvals', group: 'Management' },
-    { label: 'Leave', path: '/leave', icon: 'umbrella', group: 'Management' },
-    { label: 'WFH', path: '/wfh', icon: 'home', group: 'Requests' },
-    { label: 'Overtime', path: '/overtime', icon: 'clock', group: 'Requests' },
-    { label: 'On Duty', path: '/on-duty', icon: 'brief', group: 'Requests' },
-    { label: 'Meetings', path: '/meetings', icon: 'vid', group: 'Insights' },
-    { label: 'Performance', path: '/performance', icon: 'trophy', group: 'Insights' },
-    { label: 'Monthly Analytics', path: '/monthly-analytics', icon: 'bars', group: 'Insights' },
-    { label: 'Team Comparison', path: '/team-comparison', icon: 'bars', group: 'Insights' },
-    { label: 'Notifications', path: '/notifications', icon: 'bell', endpoint: '/api/v1/notifications', group: 'Workspace' },
-    { label: 'Sessions & devices', path: '/sessions', icon: 'shield', group: 'Workspace' },
-    { label: 'AI Assistant', path: '/assistant', icon: 'sparkle', group: 'Workspace' },
-  ],
-  HR: [
-    { label: 'Dashboard', path: '/', icon: 'home', group: 'Overview' },
-    { label: 'Employees', path: '/employees', icon: 'users', group: 'People' },
-    { label: 'Onboarding', path: '/onboarding', icon: 'uadd', group: 'People' },
-    { label: 'Directory', path: '/directory', icon: 'book', group: 'People' },
-    { label: 'Attendance & TCR', path: '/attendance', icon: 'cal', group: 'Operations' },
-    { label: 'Attendance Reconciliation', path: '/attendance-reconciliation', icon: 'calok', group: 'Operations' },
-    { label: 'Leave Management', path: '/leave', icon: 'calok', group: 'Operations' },
-    { label: 'Performance', path: '/performance', icon: 'bars', group: 'Operations' },
-    { label: 'Salary & Incentives', path: '/salary', icon: 'coins', group: 'Operations' },
-    { label: 'Assets', path: '/assets', icon: 'box', group: 'Operations' },
-    { label: 'Employee Exit', path: '/exit', icon: 'exit', group: 'Lifecycle' },
-    { label: 'Bulk Import', path: '/import', icon: 'cloud', group: 'Lifecycle' },
-    { label: 'Policies', path: '/policies', icon: 'doc', group: 'Governance' },
-    { label: 'Notices', path: '/notices', icon: 'mega', group: 'Governance' },
-    { label: 'Reports', path: '/reports', icon: 'trend', group: 'Governance' },
-    { label: 'Monthly Analytics', path: '/monthly-analytics', icon: 'bars', group: 'Governance' },
-    { label: 'Team Comparison', path: '/team-comparison', icon: 'bars', group: 'Governance' },
-    { label: 'Location exemptions', path: '/location-exemptions', icon: 'lock', group: 'Governance' },
-    { label: 'Holiday Calendar', path: '/holiday-calendar', icon: 'doc', group: 'Governance' },
-    { label: 'Shifts', path: '/shifts', icon: 'clock', group: 'Governance' },
-    { label: 'Notifications', path: '/notifications', icon: 'bell', endpoint: '/api/v1/notifications', group: 'Workspace' },
-    { label: 'Profile', path: '/profile', icon: 'usr', group: 'Workspace' },
-    { label: 'Security', path: '/security', icon: 'lock', group: 'Workspace' },
-    { label: 'Sessions & devices', path: '/sessions', icon: 'shield', group: 'Workspace' },
-    { label: 'AI Assistant', path: '/assistant', icon: 'sparkle', group: 'Workspace' },
-  ],
-  Admin: [
-    { label: 'Dashboard', path: '/', icon: 'home', group: 'Overview' },
-    { label: 'Employees', path: '/employees', icon: 'users', group: 'Directory' },
-    { label: 'Onboarding review', path: '/onboarding', icon: 'uadd', group: 'Directory' },
-    { label: 'Organization', path: '/organization', icon: 'layers', group: 'Directory' },
-    { label: 'Projects', path: '/projects', icon: 'layers', group: 'Operations' },
-    { label: 'Tasks', path: '/tasks', icon: 'task', group: 'Operations' },
-    { label: 'Attendance', path: '/attendance', icon: 'cal', endpoint: '/api/v1/attendance/admin/records', group: 'Operations' },
-    { label: 'Idle Exceptions', path: '/idle-exceptions', icon: 'clock', group: 'Operations' },
-    { label: 'Finance', path: '/finance', icon: 'coins', group: 'Operations' },
-    { label: 'Approvals', path: '/approvals', icon: 'ok', endpoint: '/api/v1/approvals', group: 'Operations' },
-    { label: 'Leave Management', path: '/leave', icon: 'calok', group: 'Operations' },
-    { label: 'Performance', path: '/performance', icon: 'trend', group: 'Operations' },
-    { label: 'Assets', path: '/assets', icon: 'box', group: 'Operations' },
-    { label: 'Offices', path: '/offices', icon: 'building', group: 'Infrastructure' },
-    { label: 'Devices', path: '/devices', icon: 'mon', group: 'Infrastructure' },
-    { label: 'Shifts', path: '/shifts', icon: 'clock', group: 'Infrastructure' },
-    { label: 'Attendance Reconciliation', path: '/attendance-reconciliation', icon: 'calok', group: 'Infrastructure' },
-    { label: 'Permissions', path: '/permissions', icon: 'shield', group: 'Governance' },
-    { label: 'Policies & Video', path: '/policies', icon: 'vid', group: 'Governance' },
-    { label: 'Policy Management', path: '/policy-settings', icon: 'doc', group: 'Governance' },
-    { label: 'Holiday Calendar', path: '/holiday-calendar', icon: 'doc', group: 'Governance' },
-    { label: 'Reports', path: '/reports', icon: 'bars', group: 'Insights' },
-    { label: 'Monthly Analytics', path: '/monthly-analytics', icon: 'bars', group: 'Insights' },
-    { label: 'Team Comparison', path: '/team-comparison', icon: 'bars', group: 'Insights' },
-    { label: 'Automation', path: '/automations', icon: 'bolt', group: 'System' },
-    { label: 'Settings', path: '/settings', icon: 'gear', group: 'System' },
-    { label: 'Location exemptions', path: '/location-exemptions', icon: 'lock', group: 'System' },
-    { label: 'Bulk Import', path: '/import', icon: 'cloud', group: 'System' },
-    { label: 'Profile', path: '/profile', icon: 'usr', group: 'System' },
-    { label: 'Security', path: '/security', icon: 'lock', group: 'System' },
-    { label: 'Notifications', path: '/notifications', icon: 'bell', endpoint: '/api/v1/notifications', group: 'System' },
-    { label: 'Sessions & devices', path: '/sessions', icon: 'shield', group: 'System' },
-    { label: 'AI Assistant', path: '/assistant', icon: 'sparkle', group: 'System' },
-  ],
-};
 
 function themeStyles(theme: ThemeChoice): CSSProperties {
   return themeCssVariables(theme) as CSSProperties;
@@ -584,6 +454,9 @@ export function App() {
   const [desktopOnboardingDismissed, setDesktopOnboardingDismissed] = useState(false);
   const [desktopHandoffError, setDesktopHandoffError] = useState('');
   const [mfaNagUrl, setMfaNagUrl] = useState<string | null>(null);
+  // Session-expired detail deferred while one-time MFA recovery codes
+  // are on screen (see setSessionExpiryHold in api.ts).
+  const pendingSessionExpiryRef = useRef<SessionExpiredDetail | null>(null);
   const [autoReconnectTick, setAutoReconnectTick] = useState(0);
   // Auto-reconnect latch: one attempt per user:workspace:action:state:
   // device transition, reset on login/logout/workspace switch.
@@ -625,6 +498,20 @@ export function App() {
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: false,
   });
+  // MFA grace nag from the status read (not only the login response):
+  // a required Admin/HR account that has not enrolled must see the
+  // enrol prompt on session restore too. The server reports
+  // required/missing/enforcement on GET /api/v1/me/mfa.
+  const mfaStatusQuery = useQuery({
+    queryKey: ['mfa-status', user?.id, workspace?.id],
+    queryFn: () => api<{ enabled?: boolean; required?: boolean; missing?: boolean; enforcement_enabled?: boolean; mfa_enrol_url?: string | null }>('/api/v1/me/mfa'),
+    enabled: Boolean(user && !user.initial_setup_required && onboardingAllowed && (role === 'Admin' || role === 'HR')),
+    staleTime: 300_000,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+  const statusMfaNagUrl = mfaStatusQuery.data?.missing ? (mfaStatusQuery.data.mfa_enrol_url ?? '/security') : null;
+  const effectiveMfaNagUrl = location.pathname === '/security' ? null : (mfaNagUrl ?? statusMfaNagUrl);
   useEffect(() => {
     if (!user || user.initial_setup_required || !role) return;
     if (role === 'Employee') {
@@ -783,17 +670,32 @@ export function App() {
     if (nextUserId) previousUserIdRef.current = nextUserId;
   }, [user?.id]);
   useEffect(() => {
-    const expired = (event: Event) => {
-      const hadVerifiedSession = Boolean(queryClient.getQueryData(['me']));
-      if (!hadVerifiedSession) return;
-      const detail = (event as CustomEvent<SessionExpiredDetail>).detail;
+    const applyExpired = (detail: SessionExpiredDetail) => {
       queryClient.clear(); setDesktopHandoff(null);
       clearDesktopBrowserFlags();
       autoReconnectLatchRef.current.clear();
       setAuthNotice((current) => current || sessionExpiredMessage(detail));
     };
+    const expired = (event: Event) => {
+      const hadVerifiedSession = Boolean(queryClient.getQueryData(['me']));
+      if (!hadVerifiedSession) return;
+      const detail = (event as CustomEvent<SessionExpiredDetail>).detail;
+      // One-time recovery codes are on screen: keep the page (and the
+      // codes) up until the user dismisses them, then apply this.
+      if (sessionExpiryHeld()) { pendingSessionExpiryRef.current = detail; return; }
+      applyExpired(detail);
+    };
+    const released = () => {
+      const detail = pendingSessionExpiryRef.current;
+      pendingSessionExpiryRef.current = null;
+      if (detail) applyExpired(detail);
+    };
     window.addEventListener('eev:session-expired', expired);
-    return () => window.removeEventListener('eev:session-expired', expired);
+    window.addEventListener(SESSION_EXPIRY_RELEASE_EVENT, released);
+    return () => {
+      window.removeEventListener('eev:session-expired', expired);
+      window.removeEventListener(SESSION_EXPIRY_RELEASE_EVENT, released);
+    };
   }, [queryClient]);
 
   const changeWorkspace = useMutation({ mutationFn: switchWorkspace, onSuccess: async (active) => {
@@ -1337,7 +1239,7 @@ export function App() {
       </header>
       {(switchError || logoutError) && <p className="inline-error" role="alert">{switchError || logoutError}</p>}
       <main className="content-panel">
-        {mfaNagUrl && <MfaEnrolNag enrolUrl={mfaNagUrl} />}
+        {effectiveMfaNagUrl && <MfaEnrolNag enrolUrl={effectiveMfaNagUrl} />}
         <DesktopHandoffNotice handoff={desktopHandoff ?? restoredDesktopHandoff} availableDevices={activeDesktopDevices.map((device) => ({ id: device.id, name: `${device.device_name} (Device ${device.id})` }))} canPair={workspace!.permissions.includes('desktop.devices.manage-own')} desktopHeartbeatFresh={desktopHeartbeatFresh} readinessState={desktopReadiness.reason === 'another_device' ? 'another_device_connected' : connectedToDifferentDevice ? 'device_mismatch' : desktopReadiness.reason === 'heartbeat_stale' ? 'stale' : readinessData?.state ?? (desktopReadinessQuery.isPending ? 'checking' : undefined)} handoffError={desktopHandoffError} retryAt={desktopHandoffRetryAt} connectStatus={desktopConnect.status} connectError={desktopConnect.error} connectLaunchUrl={desktopConnect.launchUrl} allowConnectWithoutDevice={desktopAbandoned || desktopReadiness.reason === 'another_device'} preferredDeviceId={preferredDesktopDeviceId} onConnect={handleDesktopConnect} onCancelConnect={desktopConnect.cancel} />
         <ErrorBoundary key={location.pathname} label="This page">
         <Suspense fallback={<p role="status" className="dashboard-empty">Loading workspace page…</p>}>

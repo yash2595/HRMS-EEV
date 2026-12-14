@@ -200,7 +200,11 @@ export function EmployeeWorkspaceDashboard({
   const notificationsQuery = useQuery({
     queryKey: ['employee-dashboard-notifications'],
     queryFn: () => api<NotificationsPayload>('/api/v1/notifications?per_page=8'),
-    staleTime: 60_000,
+    // Poll so a near-real-time idle alert appears on the dashboard
+    // without a manual refresh (2026-12-14: idle alert never showed).
+    staleTime: 10_000,
+    refetchInterval: 15_000,
+    refetchIntervalInBackground: false,
   });
 
   const leaveBalancesQuery = useQuery({
@@ -298,8 +302,10 @@ export function EmployeeWorkspaceDashboard({
 
   const presenceQuery = useQuery({
     queryKey: ['employee-dashboard-desktop-presence', userId, workspaceId],
-    queryFn: () => api<{ data?: { device_id?: number | null; device_name?: string; connection_state?: string; work_state?: string; today_active_seconds?: number; today_idle_seconds?: number; today_productivity_percent?: number | null; last_heartbeat_at_utc?: string | null }[] }>('/api/v1/desktop/presence?per_page=5'),
-    refetchInterval: 15_000,
+    queryFn: () => api<{ data?: { device_id?: number | null; device_name?: string; connection_state?: string; work_state?: string; today_active_seconds?: number; today_idle_seconds?: number; today_productivity_percent?: number | null; last_heartbeat_at_utc?: string | null; current_idle_seconds?: number | null; current_idle_since_utc?: string | null }[] }>('/api/v1/desktop/presence?per_page=5'),
+    // 10s, aligned with the daily-activity poll, so the live idle
+    // banner appears within seconds of the threshold crossing.
+    refetchInterval: 10_000,
     refetchIntervalInBackground: false,
     retry: false,
   });
@@ -343,6 +349,8 @@ export function EmployeeWorkspaceDashboard({
     ['employee-dashboard-days'],
     ['workspace-dashboard'],
     ['desktop-readiness-status'],
+    ['employee-dashboard-desktop-presence'],
+    ['employee-dashboard-notifications'],
   ]);
 
   // Monthly analytics for the weekly productivity score (audit #13b). The
@@ -949,6 +957,24 @@ export function EmployeeWorkspaceDashboard({
   // shown; never a raw first-row fallback (Online/System active while
   // the status says disconnected was the Dec 2026 contradiction).
   const presenceDevice = presenceRowForReadiness(presenceQuery.data?.data, desktopReadiness);
+  // Live idle state (2026-12-14): presence reports work_state
+  // system_idle with the exact current-episode duration/since from the
+  // server's aggregated idle slices. Tick it locally every second from
+  // idle-since so the banner duration is exact between 10s polls;
+  // never show less than the server's own episode seconds.
+  const currentIdleSeconds = (() => {
+    if (presenceDevice?.work_state !== 'system_idle') return null;
+    const serverSeconds = typeof presenceDevice.current_idle_seconds === 'number'
+      && Number.isFinite(presenceDevice.current_idle_seconds)
+      ? Math.max(0, Math.floor(presenceDevice.current_idle_seconds))
+      : 0;
+    const sinceMs = utcMilliseconds(presenceDevice.current_idle_since_utc);
+    const tickingSeconds = Number.isFinite(sinceMs)
+      ? Math.max(0, Math.floor((nowMs - sinceMs) / 1000))
+      : 0;
+    const seconds = Math.max(serverSeconds, tickingSeconds);
+    return seconds > 0 ? seconds : null;
+  })();
 
   // Productive Hours (audit #12): Login − Idle − Break. Prefer the server's
   // named fields when present; otherwise compute from the same buckets, so
@@ -1485,8 +1511,21 @@ export function EmployeeWorkspaceDashboard({
             )}
           </div>
           <small style={{ display: 'block', marginBottom: 8, opacity: 0.75 }}>
-            {liveStatus === 'live' ? '● Live updates — numbers refresh as activity arrives' : 'Auto-refresh every 30s · live stream reconnecting'}
+            {liveStatus === 'live' ? '● Live updates — numbers refresh as activity arrives' : 'Auto-refresh every 10s · live stream reconnecting'}
           </small>
+          {currentIdleSeconds !== null && (
+            <p
+              role="alert"
+              style={{
+                margin: '0 0 10px', padding: '8px 10px', borderRadius: 10,
+                background: 'rgba(217, 138, 31, 0.14)', border: '1px solid #d98a1f',
+                color: '#a66a13', fontSize: 13, lineHeight: 1.5,
+              }}
+            >
+              <b>Currently idle</b> — no keyboard/mouse input for {fmtSecOrMin(currentIdleSeconds)} ({currentIdleSeconds}s).
+              {' '}Idle today so far: {fmtSecOrMin(Math.max(idleSec, currentIdleSeconds))}.
+            </p>
+          )}
           <DonutChart
             compact
             totalLabel={fmtSecOrMin(totalBreakDownSec)}

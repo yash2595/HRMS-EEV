@@ -75,6 +75,34 @@ let sessionExpiryCheck: Promise<void> | null = null;
 
 export type SessionExpiredDetail = { code?: string; message?: string };
 
+/**
+ * One-time-secret display hold: MFA enrolment confirm logs the
+ * session out server-side and returns the initial recovery codes in
+ * that same response. Background polling (desktop status every
+ * 2.5-15s) would 401, confirm the dead session and flip the portal
+ * to the login screen within seconds — before the user can save the
+ * codes, which are never shown again. While a component displays
+ * one-time secrets it sets this hold; App defers the session-expired
+ * notice until the hold is released (dismiss button / unmount).
+ */
+const SESSION_EXPIRY_HOLD_KEY = 'eev:hold-session-expiry-notice';
+export const SESSION_EXPIRY_RELEASE_EVENT = 'eev:session-expiry-hold-released';
+
+export function setSessionExpiryHold(held: boolean): void {
+  try {
+    if (held) window.sessionStorage.setItem(SESSION_EXPIRY_HOLD_KEY, '1');
+    else {
+      window.sessionStorage.removeItem(SESSION_EXPIRY_HOLD_KEY);
+      window.dispatchEvent(new Event(SESSION_EXPIRY_RELEASE_EVENT));
+    }
+  } catch { /* Storage unavailable: the notice simply is not deferred. */ }
+}
+
+export function sessionExpiryHeld(): boolean {
+  try { return window.sessionStorage.getItem(SESSION_EXPIRY_HOLD_KEY) === '1'; }
+  catch { return false; }
+}
+
 function clearInFlightGetRequests(): void {
   inFlightGetRequests.clear();
 }

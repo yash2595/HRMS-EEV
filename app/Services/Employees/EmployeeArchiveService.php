@@ -96,9 +96,13 @@ class EmployeeArchiveService
 
     public function reactivateForAdmin(User $actor, int $employeeId, array $proof): Employee
     {
-        app(EmployeeInvitationDelivery::class)->assertAvailable();
-
-        return $this->structureLock->run(function () use ($actor, $employeeId, $proof): Employee {
+        // Mail unconfigured/failed must not block or roll back
+        // reactivation (same rule as provisioning): the account goes
+        // pending, the invitation is issued, the delivery outcome is
+        // persisted on the invitation row for Admin visibility, and
+        // the authorized Admin gets the manual activation code + OTP.
+        $issued = null;
+        $employee = $this->structureLock->run(function () use ($actor, $employeeId, $proof, &$issued): Employee {
             $actor = User::query()->whereKey($actor->getKey())->lockForUpdate()->firstOrFail();
             $reason = $this->authorizeAdmin($actor, $proof);
             $identity = Employee::query()->whereKey($employeeId)->firstOrFail();
@@ -132,13 +136,42 @@ class EmployeeArchiveService
             $user->save();
             $issued = app(EmployeeInvitationService::class)->issue($actor, $employeeId,
                 $now->addMinutes((int) config('auth.employee_invitation_expire_minutes', 1440)));
-            event(new EmployeeInvitationIssued($issued['invitation'], $issued['token']));
             $this->recordLifecycle($actor, 'employee.reactivation_invited', $employeeId, $reason,
                 ['status' => $employee->status, 'account_status' => 'disabled'],
                 ['status' => 'active', 'account_status' => 'pending', 'invitation_id' => $issued['invitation']->id]);
 
             return $employee->refresh();
         });
+
+        // Delivery attempt AFTER the business transaction committed:
+        // a transport failure can neither roll it back nor turn a
+        // committed reactivation into a misleading 503 (retrying that
+        // 503 used to 409 because the account was already pending).
+        $delivery = app(EmployeeInvitationDelivery::class);
+        $deliveryStatus = 'not_configured';
+        if ($delivery->isConfigured()) {
+            try {
+                event(new EmployeeInvitationIssued($issued['invitation'], $issued['token']));
+                $deliveryStatus = 'sent';
+            } catch (\Throwable $exception) {
+                \Illuminate\Support\Facades\Log::warning('employee_reactivation.invitation_delivery_failed', [
+                    'invitation_id' => (int) $issued['invitation']->getKey(),
+                    'exception_class' => $exception::class,
+                ]);
+                $deliveryStatus = 'failed';
+            }
+        } else {
+            $delivery->recordOutcome($issued['invitation'], 'not_configured', 'mail_not_configured');
+        }
+        $otp = app(\App\Services\Auth\FirstLoginOtpService::class)
+            ->issueForManualSharing($issued['invitation'], (int) $actor->getKey());
+        $employee->setAttribute('invitation_id', (int) $issued['invitation']->getKey());
+        $employee->setAttribute('invitation_delivery_status', $deliveryStatus);
+        $employee->setAttribute('activation_code', $issued['token']);
+        $employee->setAttribute('otp_code', $otp['code'] ?? null);
+        $employee->setAttribute('otp_expires_at_utc', $otp['expires_at_utc'] ?? null);
+
+        return $employee;
     }
 
     public function archive(

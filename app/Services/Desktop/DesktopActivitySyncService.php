@@ -29,7 +29,10 @@ class DesktopActivitySyncService
     public function sync(User $actor, DesktopDevice $device, array $data, int $accessTokenId): array
     {
         try {
-            return $this->syncInternal($actor, $device, $data, $accessTokenId);
+            $result = $this->syncInternal($actor, $device, $data, $accessTokenId);
+            $this->evaluateIdleAlertAfterSync($device, $data);
+
+            return $result;
         } catch (ValidationException|HttpResponseException $exception) {
             // Server visibility: record every interval in the rejected
             // batch (a singleton batch is just a batch of one) so
@@ -38,6 +41,43 @@ class DesktopActivitySyncService
             // corrections go through attendance correction.
             $this->recordRejections($device, $data, $exception);
             throw $exception;
+        }
+    }
+
+    /**
+     * Near-real-time idle alert (2026-12-14): after a batch carrying
+     * idle slices (fresh or retroactive reclassifications) commits,
+     * evaluate this employee's idle episodes immediately so the alert
+     * fires within seconds of crossing the threshold instead of
+     * waiting for the 5-minute scheduler (which does not run at all
+     * on the Render free plan). Runs after the sync transaction, is
+     * idempotent (duplicate syncs create no duplicate alert), and must
+     * never fail the sync response itself.
+     *
+     * @param array<string, mixed> $data
+     */
+    private function evaluateIdleAlertAfterSync(DesktopDevice $device, array $data): void
+    {
+        $carriesIdle = false;
+        foreach (['intervals', 'reclassifications'] as $key) {
+            foreach (is_array($data[$key] ?? null) ? $data[$key] : [] as $raw) {
+                if (is_array($raw) && ($raw['activity_state'] ?? null) === 'system_idle') {
+                    $carriesIdle = true;
+                    break 2;
+                }
+            }
+        }
+        if (! $carriesIdle || $device->employee_id === null) {
+            return;
+        }
+        try {
+            app(\App\Services\Employees\AttendanceAlertService::class)
+                ->evaluateIdleForEmployee((int) $device->employee_id);
+        } catch (\Throwable $evaluationFailure) {
+            Log::warning('desktop.idle_alert_evaluation_failed', [
+                'device_id' => (int) $device->getKey(),
+                'exception_class' => $evaluationFailure::class,
+            ]);
         }
     }
 

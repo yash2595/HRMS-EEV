@@ -147,6 +147,88 @@ class AttendanceAlertServiceTest extends TestCase
         self::assertSame(2, DB::table('notifications')->where('data->event_key', AttendanceAlertService::EVENT_IDLE)->count());
     }
 
+    public function test_split_idle_slices_summing_past_threshold_fire_exactly_one_alert_per_recipient(): void
+    {
+        // Live bug shape (2026-12-14): the companion checkpoints every
+        // heartbeat (~15s) and caps segments at 240s, so a real idle
+        // episode arrives as many short slices, none >= 300s alone.
+        // 240s + 61s contiguous = 301s (retroactive full-duration rule)
+        // must alert employee + TL exactly once via the near-real-time
+        // per-employee evaluation the sync/heartbeat paths call.
+        $emp = $this->makeEmployeeUser('Employee', ['attendance.history.view-own'], 'alert-emp-idle-split@example.test', 'EEV-ALT-20');
+        $tl = $this->makeEmployeeUser('Team Leader', ['attendance.history.view.team'], 'alert-tl-idle-split@example.test', 'EEV-ALT-21');
+        $this->seedTeam((int) $emp['employee_id'], (int) $tl['employee_id'], (int) $tl['user']->getKey());
+        $dayId = $this->seedDay((int) $emp['employee_id'], '2026-12-11');
+        $sessionId = $this->seedSession($dayId, (int) $emp['employee_id'], '2026-12-11 08:00:00', null);
+        $modeId = $this->seedMode($dayId, $sessionId, (int) $emp['employee_id'], '2026-12-11 08:00:00', '2026-12-11 12:00:00');
+        $this->seedActivityInterval((int) $emp['employee_id'], $sessionId, $dayId, $modeId, 'system_idle', '2026-12-11 09:00:00', '2026-12-11 09:04:00');
+        $this->seedActivityInterval((int) $emp['employee_id'], $sessionId, $dayId, $modeId, 'system_idle', '2026-12-11 09:04:00', '2026-12-11 09:05:01');
+        $this->freeze('2026-12-11 09:05:30');
+
+        $created = app(AttendanceAlertService::class)->evaluateIdleForEmployee((int) $emp['employee_id']);
+
+        self::assertSame(2, $created);
+        $rows = DB::table('notifications')->where('data->event_key', AttendanceAlertService::EVENT_IDLE)->get();
+        self::assertCount(2, $rows);
+        self::assertSame(
+            [(int) $emp['user']->getKey(), (int) $tl['user']->getKey()],
+            $rows->pluck('notifiable_id')->map(fn ($id): int => (int) $id)->sort()->values()->all(),
+        );
+        foreach ($rows as $row) {
+            $data = json_decode($row->data, true);
+            self::assertSame(301, (int) $data['idle_seconds']);
+            self::assertStringContainsString('5m 01s', $data['body']);
+        }
+
+        // Duplicate sync / heartbeat + scheduler all re-evaluate the
+        // same episode: still exactly one alert per recipient.
+        self::assertSame(0, app(AttendanceAlertService::class)->evaluateIdleForEmployee((int) $emp['employee_id']));
+        self::assertSame(0, app(AttendanceAlertService::class)->evaluate()[AttendanceAlertService::EVENT_IDLE]);
+
+        // The episode keeps growing (another contiguous slice syncs):
+        // no second alert for the same episode.
+        $this->seedActivityInterval((int) $emp['employee_id'], $sessionId, $dayId, $modeId, 'system_idle', '2026-12-11 09:05:01', '2026-12-11 09:06:01');
+        $this->freeze('2026-12-11 09:06:30');
+        self::assertSame(0, app(AttendanceAlertService::class)->evaluateIdleForEmployee((int) $emp['employee_id']));
+        self::assertSame(2, DB::table('notifications')->where('data->event_key', AttendanceAlertService::EVENT_IDLE)->count());
+    }
+
+    public function test_split_idle_slices_below_threshold_do_not_alert_until_crossing(): void
+    {
+        $emp = $this->makeEmployeeUser('Employee', ['attendance.history.view-own'], 'alert-emp-idle-below@example.test', 'EEV-ALT-22');
+        $dayId = $this->seedDay((int) $emp['employee_id'], '2026-12-11');
+        $sessionId = $this->seedSession($dayId, (int) $emp['employee_id'], '2026-12-11 08:00:00', null);
+        $modeId = $this->seedMode($dayId, $sessionId, (int) $emp['employee_id'], '2026-12-11 08:00:00', '2026-12-11 12:00:00');
+        // 240s + 59s contiguous = 299s: below the 300s threshold.
+        $this->seedActivityInterval((int) $emp['employee_id'], $sessionId, $dayId, $modeId, 'system_idle', '2026-12-11 09:00:00', '2026-12-11 09:04:00');
+        $this->seedActivityInterval((int) $emp['employee_id'], $sessionId, $dayId, $modeId, 'system_idle', '2026-12-11 09:04:00', '2026-12-11 09:04:59');
+        $this->freeze('2026-12-11 09:05:30');
+
+        self::assertSame(0, app(AttendanceAlertService::class)->evaluateIdleForEmployee((int) $emp['employee_id']));
+        self::assertSame(0, DB::table('notifications')->where('data->event_key', AttendanceAlertService::EVENT_IDLE)->count());
+
+        // One more contiguous 2s slice crosses to 301s: now it fires.
+        $this->seedActivityInterval((int) $emp['employee_id'], $sessionId, $dayId, $modeId, 'system_idle', '2026-12-11 09:04:59', '2026-12-11 09:05:01');
+        self::assertSame(1, app(AttendanceAlertService::class)->evaluateIdleForEmployee((int) $emp['employee_id']));
+        self::assertSame(1, DB::table('notifications')->where('data->event_key', AttendanceAlertService::EVENT_IDLE)->count());
+    }
+
+    public function test_idle_slices_separated_by_a_real_gap_are_not_merged_into_one_episode(): void
+    {
+        $emp = $this->makeEmployeeUser('Employee', ['attendance.history.view-own'], 'alert-emp-idle-gap@example.test', 'EEV-ALT-23');
+        $dayId = $this->seedDay((int) $emp['employee_id'], '2026-12-11');
+        $sessionId = $this->seedSession($dayId, (int) $emp['employee_id'], '2026-12-11 08:00:00', null);
+        $modeId = $this->seedMode($dayId, $sessionId, (int) $emp['employee_id'], '2026-12-11 08:00:00', '2026-12-11 12:00:00');
+        // Two 200s idle stretches 10 minutes apart: 400s in total, but
+        // neither episode reaches the threshold on its own.
+        $this->seedActivityInterval((int) $emp['employee_id'], $sessionId, $dayId, $modeId, 'system_idle', '2026-12-11 09:00:00', '2026-12-11 09:03:20');
+        $this->seedActivityInterval((int) $emp['employee_id'], $sessionId, $dayId, $modeId, 'system_idle', '2026-12-11 09:13:20', '2026-12-11 09:16:40');
+        $this->freeze('2026-12-11 09:17:00');
+
+        self::assertSame(0, app(AttendanceAlertService::class)->evaluateIdleForEmployee((int) $emp['employee_id']));
+        self::assertSame(0, DB::table('notifications')->where('data->event_key', AttendanceAlertService::EVENT_IDLE)->count());
+    }
+
     // ------------------------------------------------------------------
     // Logout reminders
     // ------------------------------------------------------------------

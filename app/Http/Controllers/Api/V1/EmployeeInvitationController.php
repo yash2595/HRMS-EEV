@@ -31,6 +31,9 @@ class EmployeeInvitationController extends Controller
 
         $data = $request->validate([
             'status' => ['sometimes', Rule::in(['pending', 'accepted', 'cancelled', 'expired'])],
+            // Mail-failure visibility: Admin/HR can list exactly the
+            // invitations whose email failed or was never sent.
+            'delivery_status' => ['sometimes', Rule::in(['sent', 'failed', 'not_configured'])],
             'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
         ]);
 
@@ -52,27 +55,42 @@ class EmployeeInvitationController extends Controller
 
         $status = $data['status'] ?? 'pending';
         $perPage = (int) ($data['per_page'] ?? 50);
+        // Pre-migration databases have no delivery columns yet; the
+        // list must keep working there (fields simply absent).
+        $hasDeliveryTracking = \App\Support\RequestMemo::hasColumn('employee_invitations', 'delivery_status');
 
-        $page = FastPagination::paginate(
-            EmployeeInvitation::query()
-                ->join('employees', 'employees.id', '=', 'employee_invitations.employee_id')
-                ->join('users', 'users.id', '=', 'employees.user_id')
-                ->whereIn('employee_invitations.employee_id', $employeeQuery->select('employees.id'))
-                ->where('employee_invitations.user_id', '!=', $actor->getKey())
-                ->where('employee_invitations.status', $status)
-                ->orderByDesc('employee_invitations.id'),
-            $perPage,
-            [
-                'employee_invitations.id',
-                'employee_invitations.employee_id',
-                'employee_invitations.recipient_email',
-                'employee_invitations.status',
-                'employee_invitations.expires_at',
-                'employee_invitations.created_at',
-                'employees.employee_number',
-                'users.name as employee_name',
-            ],
-        );
+        $query = EmployeeInvitation::query()
+            ->join('employees', 'employees.id', '=', 'employee_invitations.employee_id')
+            ->join('users', 'users.id', '=', 'employees.user_id')
+            ->whereIn('employee_invitations.employee_id', $employeeQuery->select('employees.id'))
+            ->where('employee_invitations.user_id', '!=', $actor->getKey())
+            ->where('employee_invitations.status', $status)
+            ->orderByDesc('employee_invitations.id');
+        if ($hasDeliveryTracking && isset($data['delivery_status'])) {
+            $query->where('employee_invitations.delivery_status', $data['delivery_status']);
+        }
+
+        $columns = [
+            'employee_invitations.id',
+            'employee_invitations.employee_id',
+            'employee_invitations.recipient_email',
+            'employee_invitations.status',
+            'employee_invitations.expires_at',
+            'employee_invitations.created_at',
+            'employees.employee_number',
+            'users.name as employee_name',
+        ];
+        if ($hasDeliveryTracking) {
+            array_push($columns,
+                'employee_invitations.delivery_status',
+                'employee_invitations.delivery_error_code',
+                'employee_invitations.delivery_attempt_count',
+                'employee_invitations.delivery_attempted_at_utc',
+                'employee_invitations.delivered_at_utc',
+            );
+        }
+
+        $page = FastPagination::paginate($query, $perPage, $columns);
 
         return response()->json([
             'data' => $page->items(),
@@ -182,6 +200,11 @@ class EmployeeInvitationController extends Controller
                 ]);
                 $deliveryStatus = 'failed';
             }
+        } else {
+            // Persist not_configured on the invitation row too, so the
+            // pending-invitations list shows it later — not only this
+            // immediate response.
+            $delivery->recordOutcome($issued['invitation'], 'not_configured', 'mail_not_configured');
         }
         $otp = app(\App\Services\Auth\FirstLoginOtpService::class)
             ->issueForManualSharing($issued['invitation'], (int) $issuer->getKey());

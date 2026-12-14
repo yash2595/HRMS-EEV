@@ -110,7 +110,7 @@ export function AttendanceReconciliationDashboard({ role }: { role?: string } = 
       <div className="employee-table-wrap"><table><thead><tr><th>Biometric</th><th>System login</th><th>TCR</th><th>Result</th></tr></thead><tbody>{rules.map((rule, index) => <tr key={`${rule.biometric_status}-${rule.system_login_status}-${rule.tcr_status}`}><td>{rule.biometric_status}</td><td>{rule.system_login_status}</td><td>{rule.tcr_status}</td><td><select aria-label={`Rule ${index + 1} result`} value={rule.result_status} onChange={(event) => setEditedRules((current) => (current ?? rules).map((item, itemIndex) => itemIndex === index ? { ...item, result_status: event.target.value } : item))}>{outcomes.map((value) => <option key={value} value={value}>{value.replaceAll('_', ' ')}</option>)}</select></td></tr>)}</tbody></table></div>
       <div className="role-form"><label>TCR late grace after shift ends (minutes)<input type="number" min={0} max={1440} value={lateGraceMinutes} onChange={(event) => setLateGrace(event.target.value === '' ? 0 : Number(event.target.value))} /></label>
       <button type="button" className="primary-button" disabled={rules.length !== 8 || lateGraceMinutes < 0 || lateGraceMinutes > 1440 || publishRules.isPending} onClick={() => publishRules.mutate()}>Publish new rule version</button></div>
-      <p className="status">Published versions: {(ruleHistory.data?.data ?? []).map((item) => `v${item.version} ${item.status}`).join(' · ') || 'None'}</p>
+      <p className="status">Published versions: {(ruleHistory.data?.data ?? []).map((item) => `v${item.version ?? '?'} ${item.status ?? 'unknown'}`).join(' · ') || 'None'}</p>
     </section>
     {notice && <p role="status" className="status">{notice}</p>}
   </div>;

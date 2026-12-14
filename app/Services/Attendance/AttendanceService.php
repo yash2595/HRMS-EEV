@@ -194,7 +194,7 @@ class AttendanceService
         // Fail before opening the attendance transaction so denied attempts remain audited.
         $desktopHandoffs->assertWorkStartAllowed($actor, $request, 'attendance_check_in:'.$activityMode);
 
-        return DB::transaction(function () use ($actor, $request, $data, $workMode, $officeId, $activityMode, $desktopHandoffs): AttendanceSession {
+        return $this->transactionOrConflict(function () use ($actor, $request, $data, $workMode, $officeId, $activityMode, $desktopHandoffs): AttendanceSession {
             $employee = $this->lockedActiveEmployee($actor);
             $desktopStatus = $desktopHandoffs->assertWorkStartAllowed($actor, $request, 'attendance_check_in:'.$activityMode);
             $now = CarbonImmutable::now('UTC');
@@ -353,7 +353,7 @@ class AttendanceService
     {
         $this->assertOwnSessionPermission($actor);
 
-        return DB::transaction(function () use ($actor, $request, $sessionId, $data): AttendanceSession {
+        return $this->transactionOrConflict(function () use ($actor, $request, $sessionId, $data): AttendanceSession {
             $employee = $this->lockedActiveEmployee($actor);
             $sessionIdentity = AttendanceSession::query()
                 ->whereKey($sessionId)
@@ -566,6 +566,31 @@ class AttendanceService
 
             return $break;
         }, 3);
+    }
+
+    /**
+     * Defense in depth for clock-in/out races (round-2 load sweep): the
+     * employee-row lock serializes same-employee requests on MySQL, but
+     * a writer that does not take that lock (or a future code path) can
+     * still surface a unique-constraint violation — attendance day,
+     * session number, TCR version. That is a client-visible conflict
+     * (409, retry/refresh), never a 500.
+     */
+    private function transactionOrConflict(callable $callback, int $attempts = 3): mixed
+    {
+        try {
+            return DB::transaction($callback, $attempts);
+        } catch (\Illuminate\Database\QueryException $exception) {
+            $sqlState = (string) ($exception->errorInfo[0] ?? '');
+            $driverCode = (int) ($exception->errorInfo[1] ?? 0);
+            // MySQL 1062 duplicate entry; SQLite 19 constraint (extended
+            // 2067 unique); SQLSTATE 23000 integrity constraint.
+            if ($driverCode === 1062 || $driverCode === 2067
+                || ($sqlState === '23000' && str_contains(strtolower($exception->getMessage()), 'unique'))) {
+                throw new ConflictHttpException('A conflicting attendance record was created concurrently. Refresh and retry.');
+            }
+            throw $exception;
+        }
     }
 
     private function assertOwnSessionPermission(User $actor): void
