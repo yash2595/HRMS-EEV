@@ -173,9 +173,13 @@ class LoginLocationDecisionService
         $error = app(LoginLocationPolicy::class)->error($location, $now);
         if ($error === 'inaccurate') {
             $result['reason_code'] = 'LOCATION_LOW_ACCURACY';
-            $result['message'] = 'Location accuracy is too low. Retry location and try again.';
             $result['accuracy_meters'] = is_array($location) && is_numeric($location['accuracy_meters'] ?? null)
                 ? (float) $location['accuracy_meters'] : null;
+            $result['message'] = sprintf(
+                'Location accuracy is too low: your browser reported ±%d m and the maximum accepted is %d m. Turn on Windows Location services, allow location for this site, keep Wi-Fi on, and retry.',
+                (int) round($result['accuracy_meters'] ?? 0),
+                (int) round(app(PolicySettings::class)->loginLocationMaxAccuracyMeters()),
+            );
             return $result;
         }
         if ($error !== null || ! is_array($location)) {
@@ -204,22 +208,33 @@ class LoginLocationDecisionService
                 (float) $location['latitude'], (float) $location['longitude'],
                 (float) $office->latitude, (float) $office->longitude,
             );
-            $distanceForBoundary = (bool) config('auth.location.allow_accuracy_overlap', false)
-                ? max(0, $result['distance_meters'] - (float) $location['accuracy_meters'])
+            $result['radius_meters'] = (int) $office->geofence_radius_meters;
+            // Uncertainty-aware boundary (default ON): inside when
+            // distance - accuracy <= radius; definitely outside only when
+            // distance - accuracy > radius. Desktop Wi-Fi/IP fixes are
+            // estimates, not GPS points (2026-12-15 in-office lockout).
+            $overlap = (bool) config('auth.location.allow_accuracy_overlap', true);
+            $distanceForBoundary = $overlap
+                ? max(0.0, $result['distance_meters'] - (float) $location['accuracy_meters'])
                 : $result['distance_meters'];
+            $result['boundary_distance_meters'] = $distanceForBoundary;
             if ($distanceForBoundary > (int) $office->geofence_radius_meters) {
                 $result['reason_code'] = 'LOCATION_OUTSIDE_BOUNDARY';
-                $result['message'] = 'You are outside the office area. Move inside the office area and retry.';
+                $result['message'] = sprintf(
+                    'You appear to be outside the office area: measured %d m from %s (browser accuracy ±%d m), allowed radius %d m. If you are inside the office, allow precise location for this site, keep Wi-Fi on, and retry; otherwise move inside the office area or use approved WFH.',
+                    (int) round($result['distance_meters']), $office->name ?: 'office',
+                    (int) round((float) $location['accuracy_meters']), (int) $office->geofence_radius_meters,
+                );
                 return $result;
             }
 
             app(OfficeGeofenceService::class)->verify(
-                $employee, $location, $now, $officeId,
-                (bool) config('auth.location.allow_accuracy_overlap', false),
+                $employee, $location, $now, $officeId, $overlap,
             );
-        } catch (ValidationException) {
+        } catch (ValidationException $exception) {
             $result['reason_code'] = 'LOCATION_DENIED_OR_MISSING';
-            $result['message'] = 'This office location could not be verified. Contact HR if the problem continues.';
+            $result['message'] = $exception->validator->errors()->first('location')
+                ?: 'This office location could not be verified. Contact HR if the problem continues.';
             return $result;
         }
 
@@ -242,6 +257,8 @@ class LoginLocationDecisionService
         $result['window_state'] = $state;
         $result['message'] = $message;
         $result['distance_meters'] = null;
+        $result['boundary_distance_meters'] = null;
+        $result['radius_meters'] = null;
         $result['accuracy_meters'] = null;
         $result['office_id'] = null;
 
@@ -277,6 +294,8 @@ class LoginLocationDecisionService
             'message' => '',
             'server_now_utc' => $serverNow->utc()->toIso8601String(),
             'distance_meters' => null,
+            'boundary_distance_meters' => null,
+            'radius_meters' => null,
             'accuracy_meters' => null,
             'office_id' => null,
             'employee_id' => null,

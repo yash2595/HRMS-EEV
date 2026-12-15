@@ -36,6 +36,8 @@ class AuthenticationSecurityAudit
             'allowed' => (bool) ($decision['allowed'] ?? false),
             'location_required' => (bool) ($decision['location_required'] ?? false),
             'distance_meters' => isset($decision['distance_meters']) ? round((float) $decision['distance_meters'], 1) : null,
+            'boundary_distance_meters' => isset($decision['boundary_distance_meters']) ? round((float) $decision['boundary_distance_meters'], 1) : null,
+            'radius_meters' => isset($decision['radius_meters']) ? (int) $decision['radius_meters'] : null,
             'accuracy_meters' => isset($decision['accuracy_meters']) ? round((float) $decision['accuracy_meters'], 1) : null,
             'device' => mb_substr((string) $request->userAgent(), 0, 255),
         ];

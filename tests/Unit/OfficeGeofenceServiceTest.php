@@ -81,7 +81,7 @@ class OfficeGeofenceServiceTest extends TestCase
         ];
 
         try {
-            $service->verifyAgainstOffice($office, array_replace($validLocation, ['accuracy_meters' => 501]));
+            $service->verifyAgainstOffice($office, array_replace($validLocation, ['accuracy_meters' => 1001]));
             $this->fail('Location accuracy above the configured maximum must be rejected.');
         } catch (ValidationException $exception) {
             $this->assertArrayHasKey('location', $exception->errors());
@@ -92,6 +92,41 @@ class OfficeGeofenceServiceTest extends TestCase
             $this->fail('A location outside the configured office radius must be rejected.');
         } catch (ValidationException $exception) {
             $this->assertArrayHasKey('location', $exception->errors());
+        }
+    }
+
+    public function test_uncertainty_aware_boundary_accepts_inaccurate_but_overlapping_fix(): void
+    {
+        // Desktop Wi-Fi/IP fix estimated ~545 m from the office pin with
+        // ±400 m accuracy while physically inside: distance - accuracy
+        // (145 m) <= radius (250 m), so it must pass by default.
+        config(['auth.location.max_accuracy_meters' => 1000]);
+        $office = $this->office();
+        $location = $this->location(['latitude' => 28.619579, 'accuracy_meters' => 400]);
+
+        $result = app(OfficeGeofenceService::class)->verifyAgainstOffice($office, $location);
+
+        $this->assertGreaterThan(250, $result['distance_meters']);
+        $this->assertLessThanOrEqual(250, $result['boundary_distance_meters']);
+        $this->assertSame(400.0, $result['accuracy_meters']);
+    }
+
+    public function test_definitely_outside_fix_is_rejected_with_exact_numbers(): void
+    {
+        // Same ~545 m estimate with ±100 m accuracy: 545 - 100 = 445 m
+        // > 250 m radius, definitely outside.
+        config(['auth.location.max_accuracy_meters' => 1000]);
+        $office = $this->office();
+        $location = $this->location(['latitude' => 28.619579, 'accuracy_meters' => 100]);
+
+        try {
+            app(OfficeGeofenceService::class)->verifyAgainstOffice($office, $location);
+            $this->fail('A definitely-outside location must be rejected.');
+        } catch (ValidationException $exception) {
+            $message = $exception->errors()['location'][0];
+            $this->assertStringContainsString('outside the office area', $message);
+            $this->assertStringContainsString('browser accuracy ±100 m', $message);
+            $this->assertStringContainsString('allowed radius 250 m', $message);
         }
     }
 

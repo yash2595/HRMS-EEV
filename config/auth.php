@@ -12,13 +12,17 @@ return [
     ],
 
     'location' => [
-        'max_accuracy_meters' => (float) env('LOGIN_LOCATION_MAX_ACCURACY_METERS', 500),
+        // Desktop browsers have no GPS; Wi-Fi/IP accuracy is routinely
+        // 100 m-several km. 1000 m cap + uncertainty-aware boundary math
+        // (distance - accuracy <= radius) keeps in-office sign-in working
+        // without opening the geofence to definitely-outside locations.
+        'max_accuracy_meters' => (float) env('LOGIN_LOCATION_MAX_ACCURACY_METERS', 1000),
         'max_age_seconds' => (int) env('LOGIN_LOCATION_MAX_AGE_SECONDS', 120),
         'future_skew_seconds' => (int) env('LOGIN_LOCATION_FUTURE_SKEW_SECONDS', 10),
         'max_office_radius_meters' => (int) env('OFFICE_GEOFENCE_MAX_RADIUS_METERS', 5000),
         'timezone' => env('LOGIN_LOCATION_TIMEZONE', 'Asia/Kolkata'),
         'non_office_bound_roles' => array_values(array_filter(array_map('trim', explode(',', (string) env('LOGIN_GEOFENCE_NON_OFFICE_ROLES', ''))))),
-        'allow_accuracy_overlap' => (bool) env('LOGIN_LOCATION_ALLOW_ACCURACY_OVERLAP', false),
+        'allow_accuracy_overlap' => filter_var(env('LOGIN_LOCATION_ALLOW_ACCURACY_OVERLAP', true), FILTER_VALIDATE_BOOLEAN),
         'hr_exemption_min_reason_length' => (int) env('LOGIN_GEOFENCE_EXEMPTION_MIN_REASON_LENGTH', 10),
         'login_geofence_exemptions_enabled' => (bool) env('LOGIN_GEOFENCE_EXEMPTIONS_ENABLED', true),
         'login_exemption_sources' => array_values(array_filter(array_map('trim', explode(',', (string) env('LOGIN_GEOFENCE_EXEMPTION_SOURCES', 'wfh,official_duty,hr'))))),

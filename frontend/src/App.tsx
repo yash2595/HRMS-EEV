@@ -6,7 +6,7 @@ import {
   ownDesktopDevices, prepareSignInCsrf, requestFirstLoginOtp, requestPasswordReset, resetPassword, safeDesktopDownloadUrl, safeDesktopLaunchUrl, safeDesktopShutdownUrl, signIn,
   checkLoginRequirements, SESSION_EXPIRY_RELEASE_EVENT, sessionExpiryHeld, switchWorkspace, verifyMfa, type AuthenticationResponse, type CurrentUser, type DesktopHandoff,
 } from './api';
-import { captureLoginLocation, LocationCaptureError, LOGIN_LOCATION_CAPTURE_TIMEOUT_MS, signInWithLocationFallback, formatLocationCaptureError } from './auth';
+import { captureLoginLocation, LocationCaptureError, signInWithLocationFallback, formatLocationCaptureError } from './auth';
 import { EevLogo } from './BrandLogo';
 import { PortalIcon } from './charts';
 import { initialsFromName } from './format';
@@ -150,10 +150,15 @@ function AuthPanel({ title, description, children }: { title: string; descriptio
 }
 
 function describeAuthFailure(error: unknown): string {
+  // Location capture failures must show their exact reason, never a
+  // generic connection error (2026-12-15: in-office login showed
+  // "Connection failed" while the server was up and waiting for location).
+  if (error instanceof LocationCaptureError) return formatLocationCaptureError(error);
   if (!(error instanceof ApiError)) return 'Connection failed. Check the server and try again.';
-  if (error.code === 'location_required') return 'Location is required for this sign-in. Allow precise location and retry. Approved WFH eligibility is checked by the server.';
-  if (error.code === 'location_low_accuracy') return 'Location accuracy is too low. Retry location with Windows Location services and Wi-Fi enabled.';
-  if (error.code === 'location_outside_boundary') return 'You appear to be outside the office area. Move inside it and retry.';
+  if (error.code === 'location_required') return 'Location is required for this sign-in. Allow location for this site and retry. Approved WFH eligibility is checked by the server.';
+  // Server messages carry the exact measured distance/accuracy/radius.
+  if (error.code === 'location_low_accuracy') return error.message || 'Location accuracy is too low. Retry location with Windows Location services and Wi-Fi enabled.';
+  if (error.code === 'location_outside_boundary') return error.message || 'You appear to be outside the office area. Move inside it and retry.';
   if (error.code === 'shift_not_configured') return 'Your office is not configured. Contact HR before signing in.';
   if (error.code === 'location_invalid') return 'The server could not verify this location. Enable precise location, try within your office, or contact an administrator. WFH eligibility is checked only by the server.';
   if (error.code === 'mfa_challenge_expired' || error.code === 'mfa_challenge_invalid') return 'This MFA challenge expired. Sign in again to receive a new challenge.';
@@ -204,7 +209,7 @@ function Login({ onSuccess, expiredMessage, shutdownUrl }: { onSuccess: (respons
           () => {
             setLocationRetryAvailable(true);
             setLocationPending(true);
-            setLocationNote(`This account requires office location verification. Requesting a fresh, high-accuracy location; this can take up to ${Math.ceil(LOGIN_LOCATION_CAPTURE_TIMEOUT_MS / 1000)} seconds. Keep this tab open.`);
+            setLocationNote(`This account requires office location verification. Requesting your location; a good fix is sent immediately, otherwise the best fix is sent after about 15 seconds and the server checks it against the office boundary. Keep this tab open and allow location if asked.`);
           },
           checkLoginRequirements,
         );

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, type AuthenticationResponse, type LoginLocation } from './api';
-import { captureLoginLocation, LocationCaptureError, signInWithLocationFallback } from './auth';
+import { captureLoginLocation, formatLocationCaptureError, LocationCaptureError, signInWithLocationFallback } from './auth';
 
 function position(accuracy = 12): GeolocationPosition {
   return {
@@ -43,12 +43,33 @@ describe('browser login location capture', () => {
     await expect(capture).resolves.toMatchObject({ accuracy_meters: 42 });
   });
 
-  it('fails closed with the measured accuracy when no precise fix arrives', async () => {
+  it('sends the best coarse fix after the bounded wait instead of discarding it', async () => {
     vi.useFakeTimers();
     const capture = captureLoginLocation(source((success) => success(position(650))));
-    const result = expect(capture).rejects.toMatchObject({ reason: 'inaccurate', accuracyMeters: 650, constructor: LocationCaptureError });
-    await vi.advanceTimersByTimeAsync(45_000);
+    const result = expect(capture).resolves.toMatchObject({ accuracy_meters: 650 });
+    await vi.advanceTimersByTimeAsync(15_000);
     await result;
+  });
+
+  it('keeps improving during the bounded wait and sends the best fix seen', async () => {
+    vi.useFakeTimers();
+    let update: PositionCallback | undefined;
+    const capture = captureLoginLocation(source((success) => {
+      update = success;
+      success(position(900));
+    }));
+    const result = expect(capture).resolves.toMatchObject({ accuracy_meters: 620 });
+    update?.(position(620));
+    await vi.advanceTimersByTimeAsync(15_000);
+    await result;
+  });
+
+  it('shows the exact denied reason, never a generic connection error', async () => {
+    const failure = await captureLoginLocation(source((_success, error) => error?.({
+      code: 1, PERMISSION_DENIED: 1, POSITION_UNAVAILABLE: 2, TIMEOUT: 3, message: 'denied',
+    } as GeolocationPositionError))).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(LocationCaptureError);
+    expect(formatLocationCaptureError(failure)).toBe('Location permission was denied. Allow browser location access to verify the office geofence.');
   });
 
   it('reports browser permission denial immediately', async () => {

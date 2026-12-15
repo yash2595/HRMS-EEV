@@ -75,7 +75,7 @@ class PolicySettings
                 'label' => 'Login location freshness: how old (seconds) a captured location may be at login.',
             ],
             'login.location_max_accuracy_meters' => [
-                'type' => 'float', 'config' => 'auth.location.max_accuracy_meters', 'default' => 500,
+                'type' => 'float', 'config' => 'auth.location.max_accuracy_meters', 'default' => 1000,
                 'min' => 50, 'max' => 5000,
                 'label' => 'Login location accuracy: worst accepted GPS accuracy (meters).',
             ],

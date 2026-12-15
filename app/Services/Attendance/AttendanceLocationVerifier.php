@@ -145,7 +145,7 @@ class AttendanceLocationVerifier
             if ($location !== null) {
                 $error = $this->locationPolicy->error($location, $nowUtc);
                 if ($error !== null) {
-                    throw ValidationException::withMessages(['location' => 'The submitted location is invalid or stale.']);
+                    throw ValidationException::withMessages(['location' => $this->locationErrorMessage($error, $location)]);
                 }
                 $this->officeGeofences->assertNotReplayed($employee, $location);
             }
@@ -168,7 +168,7 @@ class AttendanceLocationVerifier
 
         $error = $this->locationPolicy->error($location, $nowUtc);
         if ($error !== null) {
-            throw ValidationException::withMessages(['location' => 'The submitted location is invalid or stale.']);
+            throw ValidationException::withMessages(['location' => $this->locationErrorMessage($error, $location)]);
         }
         $this->officeGeofences->assertNotReplayed($employee, $location);
 
@@ -226,6 +226,7 @@ class AttendanceLocationVerifier
         $status = 'unavailable';
         $matchedLocationId = null;
         $uncertainMatch = false;
+        $nearest = null;
 
         $maximumAccuracy = app(PolicySettings::class)->loginLocationMaxAccuracyMeters();
         foreach ($locations as $approvedLocation) {
@@ -238,7 +239,11 @@ class AttendanceLocationVerifier
             $radius = (float) $approvedLocation->geofence_radius_meters;
             $accuracy = (float) $location['accuracy_meters'];
 
-            if ($accuracy <= $maximumAccuracy && $distance <= $radius) {
+            // Same uncertainty-aware boundary as login/office clock-in:
+            // inside when distance - accuracy <= radius (accuracy capped).
+            $overlap = (bool) config('auth.location.allow_accuracy_overlap', true);
+            $boundaryDistance = $overlap ? max(0.0, $distance - $accuracy) : $distance;
+            if ($accuracy <= $maximumAccuracy && $boundaryDistance <= $radius) {
                 $status = 'verified';
                 $matchedLocationId = (int) $approvedLocation->id;
                 break;
@@ -247,12 +252,16 @@ class AttendanceLocationVerifier
             if ($distance <= $radius || $distance - $accuracy <= $radius) {
                 $uncertainMatch = true;
             }
+            if ($nearest === null || $distance < $nearest['distance']) {
+                $nearest = ['distance' => $distance, 'radius' => $radius];
+            }
         }
 
         if ($status !== 'verified') {
+            $accuracy = (float) $location['accuracy_meters'];
             throw ValidationException::withMessages(['location' => $uncertainMatch
-                ? 'The reported accuracy cannot verify this work area.'
-                : 'No approved work area contains the submitted location.']);
+                ? sprintf('Location accuracy is too low to verify this work area: browser reported ±%d m, maximum accepted is %d m. Turn on Windows Location services, allow location for this site, keep Wi-Fi on, and retry.', (int) round($accuracy), (int) round($maximumAccuracy))
+                : sprintf('You appear to be outside the approved work area: measured %d m away (browser accuracy ±%d m), allowed radius %d m. Move inside the approved area and retry.', (int) round($nearest['distance'] ?? 0), (int) round($accuracy), (int) round($nearest['radius'] ?? 0))]);
         }
 
         return [
@@ -263,6 +272,19 @@ class AttendanceLocationVerifier
             'verification_status' => $status,
             'approved_work_location_id' => $matchedLocationId,
         ];
+    }
+
+    private function locationErrorMessage(string $error, mixed $location): string
+    {
+        if ($error === 'inaccurate') {
+            return sprintf(
+                'Location accuracy is too low: your browser reported ±%d m and the maximum accepted is %d m. Turn on Windows Location services, allow location for this site, keep Wi-Fi on, and retry.',
+                is_array($location) && is_numeric($location['accuracy_meters'] ?? null) ? (int) round((float) $location['accuracy_meters']) : 0,
+                (int) round(app(PolicySettings::class)->loginLocationMaxAccuracyMeters()),
+            );
+        }
+
+        return 'The submitted location is invalid or stale. Allow location for this site and retry.';
     }
 
     /** @param array<string, mixed> $location */

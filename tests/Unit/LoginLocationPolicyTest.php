@@ -33,7 +33,7 @@ class LoginLocationPolicyTest extends TestCase
             array_replace($valid, ['longitude' => -180.001]),
             array_replace($valid, ['latitude' => '19.076']),
             array_replace($valid, ['accuracy_meters' => 0]),
-            array_replace($valid, ['accuracy_meters' => 501]),
+            array_replace($valid, ['accuracy_meters' => 1001]),
             array_replace($valid, ['accuracy_meters' => INF]),
             array_diff_key($valid, ['captured_at' => true]),
             $valid + ['exempt' => true],
