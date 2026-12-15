@@ -309,6 +309,10 @@ export async function checkLoginRequirements(requirementsToken: string): Promise
   const response = await api<{ data: LoginRequirements }>('/auth/login-requirements', {
     method: 'POST', body: JSON.stringify({ requirements_token: requirementsToken }),
   });
+  if (!response || typeof response !== 'object' || !response.data
+    || typeof response.data.location_required !== 'boolean') {
+    throw new ApiError(503, 'The sign-in location check could not be completed. Reload the page and try again.', 'location_check_unavailable');
+  }
   return response.data;
 }
 
