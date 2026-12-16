@@ -6,6 +6,7 @@ WORKDIR /build/frontend
 # this public installer URL into the SPA at build time, so declare it in the
 # frontend stage before running the production build.
 ARG VITE_EEV_DESKTOP_DOWNLOAD_URL
+ENV VITE_EEV_DESKTOP_DOWNLOAD_URL=$VITE_EEV_DESKTOP_DOWNLOAD_URL
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
 COPY frontend/ ./
