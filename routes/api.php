@@ -490,11 +490,11 @@ Route::prefix('v1')
         Route::get('/finance/reports', [ProjectFinanceController::class, 'organizationReport'])
             ->middleware('permission:finance.organization.view')->name('api.v1.finance.reports.index');
         Route::patch('/finance/policy/monthly-cost-basis-hours', [ProjectFinanceController::class, 'configureCostBasis'])
-            ->middleware('permission:finance.policy.manage')->name('api.v1.finance.policy.cost-basis.update');
+            ->middleware(['permission:finance.policy.manage', 'throttle:10,1,api.v1.finance.policy.cost-basis.update'])->name('api.v1.finance.policy.cost-basis.update');
         Route::get('/finance/expense-categories', [ProjectFinanceController::class, 'expenseCategories'])
             ->middleware('permission:finance.project.view')->name('api.v1.finance.expense-categories.index');
         Route::patch('/finance/expense-categories/{category}/allocation-method', [ProjectFinanceController::class, 'updateExpenseAllocationMethod'])
-            ->whereNumber('category')->middleware('permission:finance.policy.manage')->name('api.v1.finance.expense-categories.allocation-method.update');
+            ->whereNumber('category')->middleware(['permission:finance.policy.manage', 'throttle:10,1,api.v1.finance.expense-categories.allocation-method.update'])->name('api.v1.finance.expense-categories.allocation-method.update');
         Route::post('/finance/expenses', [ProjectFinanceController::class, 'submitExpense'])
             ->middleware(['permission:finance.expenses.submit', 'throttle:20,1,api.v1.finance.expenses.store'])->name('api.v1.finance.expenses.store');
         Route::post('/finance/expenses/{expense}/documents', [ProjectFinanceController::class, 'uploadExpenseDocument'])
@@ -502,7 +502,7 @@ Route::prefix('v1')
         Route::get('/finance/expenses/{expense}/documents/{document}', [ProjectFinanceController::class, 'downloadExpenseDocument'])
             ->whereNumber('expense')->whereNumber('document')->middleware('permission:finance.project.view')->name('api.v1.finance.expenses.documents.show');
         Route::post('/finance/expenses/{expense}/allocations', [ProjectFinanceController::class, 'allocateExpense'])
-            ->whereNumber('expense')->middleware('permission:finance.expense-allocations.manage')->name('api.v1.finance.expenses.allocations.store');
+            ->whereNumber('expense')->middleware(['permission:finance.expense-allocations.manage', 'throttle:20,1,api.v1.finance.expenses.allocations.store'])->name('api.v1.finance.expenses.allocations.store');
 
         Route::get('/finance/vendors', [ProjectFinanceController::class, 'vendors'])
             ->middleware('permission:finance.project.view')->name('api.v1.finance.vendors.index');
@@ -520,7 +520,7 @@ Route::prefix('v1')
         Route::get('/projects/{project}/finance/export', [ProjectFinanceController::class, 'export'])
             ->whereNumber('project')->middleware('permission:finance.project.view')->name('api.v1.projects.finance.export');
         Route::patch('/projects/{project}/finance/budget', [ProjectFinanceController::class, 'updateBudget'])
-            ->whereNumber('project')->middleware('permission:finance.revenue.manage')->name('api.v1.projects.finance.budget.update');
+            ->whereNumber('project')->middleware(['permission:finance.revenue.manage', 'throttle:10,1,api.v1.projects.finance.budget.update'])->name('api.v1.projects.finance.budget.update');
         Route::post('/projects/{project}/finance/revenue-records', [ProjectFinanceController::class, 'submitRevenue'])
             ->whereNumber('project')->middleware(['permission:finance.revenue.manage', 'throttle:20,1,api.v1.projects.finance.revenue.store'])->name('api.v1.projects.finance.revenue.store');
         Route::post('/projects/{project}/finance/revenue-records/{record}/reversal', [ProjectFinanceController::class, 'reverseRevenue'])

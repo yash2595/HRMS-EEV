@@ -329,6 +329,17 @@ class EmployeeWfhRequestService
                     'effective_to' => $assignment->effective_to?->toDateString(),
                     'is_common' => false,
                 ])->all();
+            // C10: no published common schedule (archived/unpublished
+            // default, fresh install) must not make every WFH request
+            // 422 while clock-in resolves the common shift from office
+            // hours. Validate against a synthetic common schedule
+            // (Mon-Sat working, Sunday off) as the last candidate.
+            $candidates[] = [
+                'schedule' => $this->syntheticCommonSchedule(),
+                'effective_from' => null,
+                'effective_to' => null,
+                'is_common' => true,
+            ];
         }
         $explicitCoversPeriod = false;
         foreach ($candidates as $candidate) {
@@ -425,6 +436,48 @@ class EmployeeWfhRequestService
         }
 
         throw ValidationException::withMessages(['period' => 'The requested period must fit the common shift (office hours) and its timezone.']);
+    }
+
+    /** In-memory common schedule derived from Admin office hours. */
+    private function syntheticCommonSchedule(): \App\Models\WeeklyWorkSchedule
+    {
+        $officeHours = app(OfficeHoursSetting::class)->effective();
+        $shift = new \App\Models\Shift;
+        $shift->forceFill([
+            'code' => 'COMMON-WEEK',
+            'version' => 1,
+            'name' => 'Common shift (office hours)',
+            'start_time' => $officeHours['start'].':00',
+            'end_time' => $officeHours['end'].':00',
+            'break_duration_minutes' => 45,
+            'arrival_grace_minutes' => 10,
+            'departure_grace_minutes' => 0,
+            'status' => 'published',
+        ]);
+        $days = new Collection;
+        for ($dayOfWeek = 0; $dayOfWeek <= 6; $dayOfWeek++) {
+            $day = new \App\Models\WeeklyWorkScheduleDay;
+            $day->forceFill([
+                'day_of_week' => $dayOfWeek,
+                'is_weekly_off' => $dayOfWeek === 0,
+                'shift_id' => null,
+            ]);
+            $day->setRelation('shift', $dayOfWeek === 0 ? null : $shift);
+            $days->push($day);
+        }
+        $schedule = new \App\Models\WeeklyWorkSchedule;
+        $schedule->forceFill([
+            'code' => 'COMMON-WEEK',
+            'version' => 1,
+            'name' => 'Common shift (office hours)',
+            'timezone' => $officeHours['timezone'],
+            'status' => 'published',
+            'department_id' => null,
+            'team_id' => null,
+        ]);
+        $schedule->setRelation('days', $days);
+
+        return $schedule;
     }
 
     private function findWorkDate(string $from, string $to, Collection $days, bool $forward): ?string

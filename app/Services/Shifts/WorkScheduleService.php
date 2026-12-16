@@ -450,7 +450,7 @@ class WorkScheduleService
             if ($employee->status !== 'active' || $employee->archived_at !== null || $employee->employment_ended_at !== null) {
                 throw ValidationException::withMessages(['employee' => 'Shift assignments require an active, unarchived employee.']);
             }
-            if ($schedule->status !== 'published' || ($schedule->department_id !== null && $schedule->department_id !== $employee->designation->department_id)) {
+            if ($schedule->status !== 'published' || ($schedule->department_id !== null && $schedule->department_id !== $employee->designation?->department_id)) {
                 throw ValidationException::withMessages(['schedule' => 'The published schedule is not available to this employee.']);
             }
             if ($schedule->department_id !== null && ! DB::table('departments')->where('id', $schedule->department_id)->where('status', 'active')->whereNull('deleted_at')->exists()) {
@@ -572,7 +572,7 @@ class WorkScheduleService
                 if ($employee->status !== 'active' || $employee->archived_at !== null || $employee->employment_ended_at !== null) {
                     throw ValidationException::withMessages(['employee' => 'Shift assignments require an active, unarchived employee.']);
                 }
-                if ($newSchedule->status !== 'published' || ($newSchedule->department_id !== null && $newSchedule->department_id !== $employee->designation->department_id)) {
+                if ($newSchedule->status !== 'published' || ($newSchedule->department_id !== null && $newSchedule->department_id !== $employee->designation?->department_id)) {
                     throw ValidationException::withMessages(['schedule' => 'The published schedule is not available to this employee.']);
                 }
                 if ($newSchedule->department_id !== null && ! DB::table('departments')->where('id', $newSchedule->department_id)->where('status', 'active')->whereNull('deleted_at')->exists()) {
@@ -870,7 +870,7 @@ class WorkScheduleService
             throw new AuthorizationException('Schedule configuration is outside the account scope.');
         }
 
-        if ($this->hasActivePermission($actor, 'schedules.manage.department') && (int) $actorEmployee->designation->department_id === $departmentId) {
+        if ($this->hasActivePermission($actor, 'schedules.manage.department') && $actorEmployee->designation?->department_id !== null && (int) $actorEmployee->designation->department_id === $departmentId) {
             return;
         }
         if ($this->hasActivePermission($actor, 'schedules.manage.team') && $teamId !== null && $this->isActiveTeamMember((int) $actorEmployee->id, $teamId)) {
@@ -898,7 +898,8 @@ class WorkScheduleService
         }
 
         if ($this->hasActivePermission($actor, 'schedules.manage.department')
-            && $actorEmployee->designation->department_id === $employee->designation->department_id) {
+            && $actorEmployee->designation?->department_id !== null
+            && $actorEmployee->designation->department_id === $employee->designation?->department_id) {
             return;
         }
         if ($this->hasActivePermission($actor, 'schedules.manage.team') && ($requiredTeamId === null

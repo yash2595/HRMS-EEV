@@ -3,6 +3,7 @@
 namespace App\Services\Employees;
 
 use App\Models\User;
+use App\Support\RequestMemo;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -75,11 +76,18 @@ class LeaveBalanceService
             $code = strtoupper($data['code']);
             $version = ((int) DB::table('leave_policies')->where('code', $code)->max('version')) + 1;
             $now = CarbonImmutable::now('UTC');
-            $policyId = DB::table('leave_policies')->insertGetId([
+            $policyRow = [
                 'code' => $code, 'version' => $version, 'name' => $data['name'],
                 'effective_from' => $data['effective_from'], 'effective_to' => $data['effective_to'] ?? null,
                 'status' => 'draft', 'created_at' => $now, 'updated_at' => $now,
-            ]);
+            ];
+            // A-3 (2026-12-16 hardening): record the creator on the row so
+            // activation can enforce draft/activate separation (the audit
+            // log alone was not consulted). Guarded for partial schemas.
+            if (RequestMemo::hasColumn('leave_policies', 'created_by_user_id')) {
+                $policyRow['created_by_user_id'] = $actor->getKey();
+            }
+            $policyId = DB::table('leave_policies')->insertGetId($policyRow);
 
             DB::table('system_settings')->insert([
                 'setting_key' => 'leave.policy.'.$policyId.'.application_rules',
@@ -121,6 +129,19 @@ class LeaveBalanceService
             if ($policy->status !== 'draft') {
                 throw new ConflictHttpException('Only a draft leave policy can be activated.');
             }
+            // A-3: no single-actor create->activate (same separation as
+            // salary draft/activate). Legacy drafts predating the creator
+            // column fall back to the draft_created audit actor; a draft
+            // with no recorded creator at all (seeded) may be activated.
+            $creatorId = isset($policy->created_by_user_id) ? (int) $policy->created_by_user_id : null;
+            if ($creatorId === null && RequestMemo::hasTable('audit_logs')) {
+                $creatorId = DB::table('audit_logs')->where('entity_type', 'leave_policy')
+                    ->where('entity_id', $policyId)->where('action', 'leave.policy.draft_created')
+                    ->orderBy('id')->value('actor_user_id');
+                $creatorId = $creatorId === null ? null : (int) $creatorId;
+            }
+            abort_if($creatorId !== null && $creatorId === (int) $actor->getKey(), 403,
+                'The leave policy creator cannot activate their own policy. Another HR/Admin must approve it.');
             $rules = DB::table('leave_policy_leave_types')->where('leave_policy_id', $policyId)->get();
             if ($rules->isEmpty()) {
                 throw ValidationException::withMessages(['leave_types' => 'A leave policy must contain at least one leave type.']);
@@ -196,31 +217,85 @@ class LeaveBalanceService
         return ['data' => $balances, 'meta' => ['total' => count($balances)]];
     }
 
+    /**
+     * Monthly accrual (C7, 2026-12-16 hardening):
+     * - Future months are rejected (CLI typo guard).
+     * - A policy overlapping part of the month accrues pro-rata for the
+     *   overlap instead of nothing.
+     * - Joining/leaving mid-month accrues pro-rata by employed days in
+     *   the month (a last-day joiner no longer gets a full month), and
+     *   employees who exited after the period still get their final
+     *   month when a late run accrues it.
+     * - Minimum-service tenure uses calendar months
+     *   (addMonthsNoOverflow): 2026-01-31 + 1 month = 2026-02-28 is
+     *   eligible in February; 2024-02-29 + 12 = 2025-02-28 likewise.
+     *   Float diffInMonths (0.903 / 11.968) wrongly deferred both.
+     * - Carry-forward is evaluated in EVERY month of the year until it
+     *   lands, but a January run that happens before December's accrual
+     *   defers it (the February run then carries from the complete
+     *   previous year) instead of consuming the idempotency key on an
+     *   incomplete balance. Employees becoming eligible after January
+     *   therefore still receive carry-forward that year.
+     */
     public function accrueMonth(string $month): int
     {
         $periodStart = CarbonImmutable::createFromFormat('!Y-m', $month, 'UTC');
         if ($periodStart === false || $periodStart->format('Y-m') !== $month) {
             throw ValidationException::withMessages(['month' => 'Use a valid YYYY-MM month.']);
         }
+        if ($periodStart->greaterThan(CarbonImmutable::now('UTC')->startOfMonth())) {
+            throw ValidationException::withMessages(['month' => 'Leave cannot be accrued for a future month.']);
+        }
         $periodEnd = $periodStart->endOfMonth();
         $rules = DB::table('leave_policy_leave_types as rules')
             ->join('leave_policies as policies', 'policies.id', '=', 'rules.leave_policy_id')
-            ->where('policies.status', 'active')->where('policies.effective_from', '<=', $periodStart->toDateString())
-            ->where(fn ($query) => $query->whereNull('policies.effective_to')->orWhere('policies.effective_to', '>=', $periodEnd->toDateString()))
+            ->where('policies.status', 'active')->where('policies.effective_from', '<=', $periodEnd->toDateString())
+            ->where(fn ($query) => $query->whereNull('policies.effective_to')->orWhere('policies.effective_to', '>=', $periodStart->toDateString()))
             ->orderBy('rules.leave_policy_id')->orderBy('rules.leave_type_id')
             ->get(['rules.*', 'policies.code', 'policies.version', 'policies.effective_from', 'policies.effective_to']);
 
         $created = 0;
         foreach ($rules as $rule) {
-            $employees = DB::table('employees')->where('status', 'active')->whereNull('archived_at')
-                ->whereNull('employment_ended_at')->where('employment_started_at', '<=', $periodEnd->toDateString())
-                ->orderBy('id')->select(['id', 'employment_started_at'])->cursor();
+            $employeesQuery = DB::table('employees')
+                ->where('employment_started_at', '<=', $periodEnd->toDateString());
+            if (RequestMemo::hasColumn('employees', 'employment_ended_at')) {
+                $employeesQuery->where(fn ($query) => $query->whereNull('employment_ended_at')
+                    ->orWhere('employment_ended_at', '>=', $periodStart->toDateString()));
+            }
+            if (RequestMemo::hasColumn('employees', 'archived_at')) {
+                $employeesQuery->where(fn ($query) => $query->whereNull('archived_at')
+                    ->orWhere('archived_at', '>=', $periodStart->format('Y-m-d H:i:s')));
+            }
+            $employees = $employeesQuery->orderBy('id')
+                ->select(['id', 'employment_started_at', 'employment_ended_at'])->cursor();
             foreach ($employees as $employee) {
-                $start = CarbonImmutable::parse($employee->employment_started_at, 'UTC');
-                if ($start->diffInMonths($periodEnd, absolute: true) < (int) $rule->minimum_service_months) {
+                $employmentStart = CarbonImmutable::parse($employee->employment_started_at, 'UTC')->startOfDay();
+                $eligibleFrom = $employmentStart->addMonthsNoOverflow((int) $rule->minimum_service_months);
+                if ($eligibleFrom->greaterThan($periodEnd)) {
                     continue;
                 }
-                $created += DB::transaction(function () use ($rule, $employee, $month, $periodStart, $periodEnd): int {
+                $windowStart = $periodStart
+                    ->max(CarbonImmutable::parse($rule->effective_from, 'UTC')->startOfDay())
+                    ->max($employmentStart)
+                    ->max($eligibleFrom);
+                $windowEnd = $periodEnd;
+                if ($rule->effective_to !== null) {
+                    $windowEnd = $windowEnd->min(CarbonImmutable::parse($rule->effective_to, 'UTC')->startOfDay());
+                }
+                if (($employee->employment_ended_at ?? null) !== null) {
+                    $windowEnd = $windowEnd->min(CarbonImmutable::parse($employee->employment_ended_at, 'UTC')->startOfDay());
+                }
+                $eligibleDays = $windowEnd->greaterThanOrEqualTo($windowStart)
+                    ? (int) $windowStart->diffInDays($windowEnd) + 1
+                    : 0;
+                if ($eligibleDays <= 0) {
+                    continue;
+                }
+                $proRataAmount = round(
+                    (float) $rule->monthly_accrual_days * $eligibleDays / $periodStart->daysInMonth,
+                    3,
+                );
+                $created += DB::transaction(function () use ($rule, $employee, $month, $periodStart, $periodEnd, $proRataAmount): int {
                     DB::table('leave_balances')->insertOrIgnore([
                         'employee_id' => $employee->id, 'leave_type_id' => $rule->leave_type_id,
                         'leave_policy_id' => $rule->leave_policy_id, 'period_year' => (int) substr($month, 0, 4),
@@ -236,37 +311,40 @@ class LeaveBalanceService
                         throw new ConflictHttpException('A balance cannot mix leave policy versions in one year.');
                     }
 
-                    if ($periodStart->month === 1) {
-                        $carryKey = hash('sha256', implode('|', ['leave-carry-forward', $rule->leave_policy_id,
-                            $rule->leave_type_id, $employee->id, $periodStart->year]));
-                        if (! DB::table('leave_balance_transactions')->where('idempotency_key', $carryKey)->exists()) {
-                            $previous = DB::table('leave_balances')->where('employee_id', $employee->id)
-                                ->where('leave_type_id', $rule->leave_type_id)->where('period_year', $periodStart->year - 1)
-                                ->lockForUpdate()->first();
-                            $previousAvailable = $previous === null ? 0.0 : max(0.0,
-                                (float) $previous->opening_days + (float) $previous->accrued_days + (float) $previous->adjusted_days
-                                    - (float) $previous->used_days - (float) $previous->pending_days);
-                            $carry = min($previousAvailable, (float) $rule->maximum_carry_forward_days);
-                            $expiry = max(0.0, $previousAvailable - $carry);
-                            if ($carry > 0) {
-                                $opening = (float) $balance->opening_days + $carry;
-                                $available = $opening + (float) $balance->accrued_days + (float) $balance->adjusted_days
-                                    - (float) $balance->used_days - (float) $balance->pending_days;
-                                DB::table('leave_balances')->where('id', $balance->id)->update([
-                                    'opening_days' => number_format($opening, 3, '.', ''), 'updated_at' => now('UTC'),
-                                ]);
-                                DB::table('leave_balance_transactions')->insert([
-                                    'leave_balance_id' => $balance->id, 'employee_id' => $employee->id,
-                                    'transaction_type' => 'adjustment', 'days_delta' => number_format($carry, 3, '.', ''),
-                                    'balance_after_days' => number_format(max(0, $available), 3, '.', ''),
-                                    'idempotency_key' => $carryKey,
-                                    'reason' => 'Policy carry-forward from '.($periodStart->year - 1),
-                                    'effective_date' => $periodStart->toDateString(), 'created_at_utc' => now('UTC'),
-                                ]);
-                            }
-                            if ($previous !== null && $expiry > 0) {
-                                $expiryKey = hash('sha256', implode('|', ['leave-expiry', $rule->leave_policy_id,
-                                    $rule->leave_type_id, $employee->id, $periodStart->year]));
+                    $carryKey = hash('sha256', implode('|', ['leave-carry-forward', $rule->leave_policy_id,
+                        $rule->leave_type_id, $employee->id, $periodStart->year]));
+                    if (! DB::table('leave_balance_transactions')->where('idempotency_key', $carryKey)->exists()
+                        && $this->carryForwardReady($rule, $employee, $periodStart)) {
+                        $previous = DB::table('leave_balances')->where('employee_id', $employee->id)
+                            ->where('leave_type_id', $rule->leave_type_id)->where('period_year', $periodStart->year - 1)
+                            ->lockForUpdate()->first();
+                        $previousAvailable = $previous === null ? 0.0 : max(0.0,
+                            (float) $previous->opening_days + (float) $previous->accrued_days + (float) $previous->adjusted_days
+                                - (float) $previous->used_days - (float) $previous->pending_days);
+                        $carry = min($previousAvailable, (float) $rule->maximum_carry_forward_days);
+                        $expiry = max(0.0, $previousAvailable - $carry);
+                        $yearStart = $periodStart->startOfYear();
+                        if ($carry > 0) {
+                            $opening = (float) $balance->opening_days + $carry;
+                            $available = $opening + (float) $balance->accrued_days + (float) $balance->adjusted_days
+                                - (float) $balance->used_days - (float) $balance->pending_days;
+                            DB::table('leave_balances')->where('id', $balance->id)->update([
+                                'opening_days' => number_format($opening, 3, '.', ''), 'updated_at' => now('UTC'),
+                            ]);
+                            $balance->opening_days = number_format($opening, 3, '.', '');
+                            DB::table('leave_balance_transactions')->insert([
+                                'leave_balance_id' => $balance->id, 'employee_id' => $employee->id,
+                                'transaction_type' => 'adjustment', 'days_delta' => number_format($carry, 3, '.', ''),
+                                'balance_after_days' => number_format(max(0, $available), 3, '.', ''),
+                                'idempotency_key' => $carryKey,
+                                'reason' => 'Policy carry-forward from '.($periodStart->year - 1),
+                                'effective_date' => $yearStart->toDateString(), 'created_at_utc' => now('UTC'),
+                            ]);
+                        }
+                        if ($previous !== null && $expiry > 0) {
+                            $expiryKey = hash('sha256', implode('|', ['leave-expiry', $rule->leave_policy_id,
+                                $rule->leave_type_id, $employee->id, $periodStart->year]));
+                            if (! DB::table('leave_balance_transactions')->where('idempotency_key', $expiryKey)->exists()) {
                                 $newAdjusted = (float) $previous->adjusted_days - $expiry;
                                 DB::table('leave_balances')->where('id', $previous->id)->update([
                                     'adjusted_days' => number_format($newAdjusted, 3, '.', ''), 'updated_at' => now('UTC'),
@@ -276,7 +354,7 @@ class LeaveBalanceService
                                     'transaction_type' => 'expiry', 'days_delta' => number_format(-$expiry, 3, '.', ''),
                                     'balance_after_days' => number_format($carry, 3, '.', ''), 'idempotency_key' => $expiryKey,
                                     'reason' => 'Policy carry-forward limit applied for '.$periodStart->year,
-                                    'effective_date' => $periodStart->subDay()->toDateString(), 'created_at_utc' => now('UTC'),
+                                    'effective_date' => $yearStart->subDay()->toDateString(), 'created_at_utc' => now('UTC'),
                                 ]);
                             }
                         }
@@ -287,7 +365,7 @@ class LeaveBalanceService
                         return 0;
                     }
                     $remaining = max(0, (float) $rule->annual_entitlement_days - (float) $balance->accrued_days);
-                    $amount = min((float) $rule->monthly_accrual_days, $remaining);
+                    $amount = min($proRataAmount, $remaining);
                     if ($amount <= 0) {
                         return 0;
                     }
@@ -313,6 +391,34 @@ class LeaveBalanceService
         return $created;
     }
 
+    /**
+     * Carry-forward may run in any month of the year, except that a
+     * January run before December's accrual must wait: December's
+     * accrual transaction (any policy version) proves the previous
+     * year is complete. From February on, carry proceeds regardless
+     * (December should have run; never lose carry forever). Employees
+     * who joined in the current year have no December to wait for.
+     */
+    private function carryForwardReady(object $rule, object $employee, CarbonImmutable $periodStart): bool
+    {
+        if ($periodStart->month > 1) {
+            return true;
+        }
+        $decemberStart = $periodStart->subYear()->setMonth(12)->startOfMonth();
+        if (CarbonImmutable::parse($employee->employment_started_at, 'UTC')->greaterThan($decemberStart->endOfMonth())) {
+            return true;
+        }
+
+        return DB::table('leave_balance_transactions as transactions')
+            ->join('leave_balances as balances', 'balances.id', '=', 'transactions.leave_balance_id')
+            ->where('transactions.employee_id', $employee->id)
+            ->where('balances.leave_type_id', $rule->leave_type_id)
+            ->where('transactions.transaction_type', 'accrual')
+            ->whereBetween('transactions.effective_date', [
+                $decemberStart->toDateString(), $decemberStart->endOfMonth()->toDateString(),
+            ])->exists();
+    }
+
     /** @return array{data: list<array<string, mixed>>, meta: array<string, int>} */
     public function adjustOpeningBalance(
         User $actor,
@@ -324,6 +430,10 @@ class LeaveBalanceService
         string $idempotencyKey,
     ): array {
         $this->requirePermission($actor, 'leave.balances.adjust');
+        // A-1: no self-benefit — an HR/Admin cannot raise their own
+        // opening balance; another authorized actor must do it.
+        abort_if($employeeId === $this->scope->activeEmployeeId($actor), 403,
+            'You cannot adjust your own leave opening balance.');
         abort_unless($this->scope->containsEmployee($actor, 'leave.balances.view.all', $employeeId, ['organization']), 403);
         $amount = (float) $days;
         if ($amount <= 0) {

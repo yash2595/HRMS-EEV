@@ -19,8 +19,9 @@ class DesktopInstallerDownloadTest extends TestCase
         }
         config(['desktop.installer_download_url' => 'https://example.com/EEV-Workforce-Setup.exe']);
 
-        $this->get('/downloads/EEV-Workforce-Setup.exe')
+        $response = $this->get('/downloads/EEV-Workforce-Setup.exe')
             ->assertRedirect('https://example.com/EEV-Workforce-Setup.exe');
+        $this->assertStringContainsString('no-store', (string) $response->headers->get('Cache-Control'));
     }
 
     public function test_plain_404_when_no_installer_published(): void
@@ -32,6 +33,7 @@ class DesktopInstallerDownloadTest extends TestCase
 
         $response = $this->get('/downloads/EEV-Workforce-Setup.exe');
         $response->assertStatus(404);
+        $this->assertStringContainsString('no-store', (string) $response->headers->get('Cache-Control'));
         $this->assertStringContainsString('text/plain', (string) $response->headers->get('Content-Type'));
     }
 }

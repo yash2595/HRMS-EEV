@@ -14,7 +14,13 @@ class OvertimeEvidenceCalculator
      *
      * @param  list<array{check_in_at_utc: DateTimeInterface|string|null, check_out_at_utc: DateTimeInterface|string|null}>  $sessions
      * @param  list<array{started_at_utc: DateTimeInterface|string, ended_at_utc: DateTimeInterface|string|null}>  $breaks
-     * @return array{before_shift_minutes: int, after_shift_minutes: int, total_recorded_minutes: int}
+     * C5 (2026-12-16 hardening): seconds are aggregated BEFORE flooring.
+     * before/after minutes are each floored for display, but
+     * total_recorded_minutes floors the summed seconds once — 30s
+     * before + 30s after is 1 recorded minute, not 0. The *_seconds
+     * fields let callers aggregate across sessions the same way.
+     *
+     * @return array{before_shift_minutes: int, after_shift_minutes: int, total_recorded_minutes: int, before_shift_seconds: int, after_shift_seconds: int, total_recorded_seconds: int}
      */
     public function calculate(string $shiftStartUtc, string $shiftEndUtc, array $sessions, array $breaks): array
     {
@@ -37,13 +43,16 @@ class OvertimeEvidenceCalculator
             }
         }
 
-        $beforeMinutes = intdiv($before, 60);
-        $afterMinutes = intdiv($after, 60);
+        $before = max(0, $before);
+        $after = max(0, $after);
 
         return [
-            'before_shift_minutes' => $beforeMinutes,
-            'after_shift_minutes' => $afterMinutes,
-            'total_recorded_minutes' => $beforeMinutes + $afterMinutes,
+            'before_shift_minutes' => intdiv($before, 60),
+            'after_shift_minutes' => intdiv($after, 60),
+            'total_recorded_minutes' => intdiv($before + $after, 60),
+            'before_shift_seconds' => $before,
+            'after_shift_seconds' => $after,
+            'total_recorded_seconds' => $before + $after,
         ];
     }
 

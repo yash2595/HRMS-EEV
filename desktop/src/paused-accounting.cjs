@@ -164,7 +164,7 @@ function resolvePausedState(input = {}) {
       reasonCode: authorizationReasonCode ?? 'NO_ACTIVE_SESSION',
       label: 'Not clocked in',
       reason: serverReason ?? 'You are not clocked in, so nothing is being recorded and no idle time is counted.',
-      nextAction: serverNext ?? 'In the portal select System Work (and Office or Remote/WFH), then click “Clock in”; tracking starts within about 10 seconds.',
+      nextAction: serverNext ?? 'In the portal select System Work (and Office or Remote/WFH), then click “Clock in”; tracking starts within about 15 seconds.',
     });
   }
   if (sessionOpen || serverWorkState === 'system_work' || LEASE_REFUSED_CODES.has(authorizationReasonCode)) {
@@ -176,7 +176,7 @@ function resolvePausedState(input = {}) {
       reason: serverReason
         ? `${serverReason} Until the lease is issued this open-session time falls in Unknown/Unverified on the dashboard, not idle.`
         : 'You are clocked in to System Work, but the server has not issued tracking permission yet; this open-session time falls in Unknown/Unverified on the dashboard, not idle.',
-      nextAction: serverNext ?? 'EEV retries every 5 seconds. If this stays over a minute: for Remote/WFH check your WFH approval covers right now; for Office enable location sharing; also check this computer’s clock is correct.',
+      nextAction: serverNext ?? 'EEV retries every 15 seconds. If this stays over a minute: for Remote/WFH check your WFH approval covers right now; for Office enable location sharing; also check this computer’s clock is correct.',
     });
   }
   return pausedState('checking_authorization', {

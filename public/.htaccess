@@ -43,6 +43,12 @@ DirectoryIndex index.html index.php
     # cache them long-term (vhost: LocationMatch ^/assets/).
     SetEnvIf Request_URI "^/assets/" EEV_IMMUTABLE_ASSET=1
     Header set Cache-Control "public, max-age=31536000, immutable" env=EEV_IMMUTABLE_ASSET
+    # Installer: same filename every release — never heuristically cache
+    # it, or employees re-download the old build after a replacement.
+    SetEnvIf Request_URI "^/downloads/EEV-Workforce-Setup\.exe$" EEV_INSTALLER_DOWNLOAD=1
+    Header always set Cache-Control "no-cache, no-store, must-revalidate" env=EEV_INSTALLER_DOWNLOAD
+    Header always set Pragma "no-cache" env=EEV_INSTALLER_DOWNLOAD
+    Header always set Expires "0" env=EEV_INSTALLER_DOWNLOAD
 </IfModule>
 
 <IfModule mod_rewrite.c>
@@ -75,7 +81,8 @@ DirectoryIndex index.html index.php
 
     # 3. SPA pages use GET; only auth form submissions belong to Laravel here.
     RewriteCond %{REQUEST_METHOD} =POST
-    RewriteRule ^(login|logout|two-factor-challenge|forgot-password|reset-password|auth/login-requirements)$ index.php [END,QSA,NC]
+    # Optional trailing slash (A-6): POST /login/ reaches Laravel too.
+    RewriteRule ^(login|logout|two-factor-challenge|forgot-password|reset-password|auth/login-requirements)/?$ index.php [END,QSA,NC]
 
     # 4. Serve built frontend assets and Laravel public files directly.
     RewriteCond %{REQUEST_FILENAME} -f [OR]

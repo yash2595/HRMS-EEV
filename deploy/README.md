@@ -19,6 +19,11 @@ cron services in `render.yaml`) or on the VPS with the files below.
 | `../scripts/backup-database.sh` | mysqldump → gzip + SHA-256 + retention prune | run by the cron line above; credentials from env only |
 | `../scripts/restore-database.sh` | guarded restore into a pre-created database | manual, restore-test / disaster recovery only |
 
+One placeholder app root everywhere: **`/var/www/html`** (nginx docroot
+`/var/www/html/public`, queue/cron working directory `/var/www/html`).
+If the real install path differs, change it in ALL of nginx, queue and
+cron together — fixing only one leaves the others pointing nowhere.
+
 Invariants that must not drift:
 
 - Worker `--timeout=60` < queue `retry_after` (default 90s,

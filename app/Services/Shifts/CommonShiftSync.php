@@ -44,6 +44,13 @@ class CommonShiftSync
 
         if ($schedule === null) {
             $schedule = $this->createCommonSchedule($officeHours, $shiftId, $now);
+        } elseif ($this->materiallyChanged($schedule, $officeHours, $shiftId)) {
+            // C10: office hours changed — create a NEW VERSION of the
+            // common schedule instead of mutating the existing one in
+            // place, so past dates keep resolving against the schedule
+            // that was in force then (date-aware resolver). The old
+            // version stays published but loses is_default.
+            $this->createCommonSchedule($officeHours, $shiftId, $now, $schedule);
         } else {
             $updates = ['timezone' => $officeHours['timezone'], 'updated_at' => $now];
             // The common shift applies to everyone; a team/department scope
@@ -74,6 +81,11 @@ class CommonShiftSync
 
     private function commonScheduleRow(): ?object
     {
+        // C10: only the published default or a published COMMON-WEEK
+        // schedule is the common schedule. Previously, with no default,
+        // the OLDEST published schedule was hijacked — converting an
+        // unrelated team schedule into the common one (scope nulled,
+        // days repointed). No candidate now means: create COMMON-WEEK.
         $query = DB::table('weekly_work_schedules')->where('status', 'published');
         if (RequestMemo::hasColumn('weekly_work_schedules', 'is_default')) {
             $default = (clone $query)->where('is_default', true)->orderBy('created_at')->orderBy('id')->first();
@@ -81,8 +93,37 @@ class CommonShiftSync
                 return $default;
             }
         }
+        if (RequestMemo::hasColumn('weekly_work_schedules', 'code')) {
+            return $query->where('code', 'COMMON-WEEK')
+                ->orderByDesc('created_at')->orderByDesc('id')->first();
+        }
 
-        return $query->orderBy('created_at')->orderBy('id')->first();
+        return null;
+    }
+
+    /**
+     * True when syncing would change the schedule's timezone or any
+     * working day's shift — the trigger for a new schedule version.
+     *
+     * @param array{start: string, end: string, timezone: string} $officeHours
+     */
+    private function materiallyChanged(object $schedule, array $officeHours, int $shiftId): bool
+    {
+        if (($schedule->timezone ?? null) !== $officeHours['timezone']) {
+            return true;
+        }
+        $days = DB::table('weekly_work_schedule_days')
+            ->where('weekly_work_schedule_id', $schedule->id)->get();
+        if ($days->count() < 7) {
+            return false; // incomplete pattern is repaired in place
+        }
+        foreach ($days as $day) {
+            if (! $day->is_weekly_off && (int) $day->shift_id !== $shiftId) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** Break/grace template: current common working-day shift, else handbook defaults. */
@@ -119,7 +160,17 @@ class CommonShiftSync
             ->orderBy('id')
             ->first();
         if ($existing !== null) {
-            return (int) $existing->id;
+            // C10: reuse a same-times shift only when it IS a common
+            // shift or its break/grace match the template — otherwise
+            // the common shift would silently inherit another shift's
+            // break/grace (paid-minutes) rules.
+            $isCommon = str_starts_with((string) ($existing->code ?? ''), 'COMMON-');
+            $matchesTemplate = (int) ($existing->break_duration_minutes ?? -1) === (int) ($template->break_duration_minutes ?? 45)
+                && (int) ($existing->arrival_grace_minutes ?? -1) === (int) ($template->arrival_grace_minutes ?? 10)
+                && (int) ($existing->departure_grace_minutes ?? -1) === (int) ($template->departure_grace_minutes ?? 0);
+            if ($isCommon || $matchesTemplate) {
+                return (int) $existing->id;
+            }
         }
 
         $duration = $this->minutes($officeHours['end']) - $this->minutes($officeHours['start']);
@@ -144,14 +195,22 @@ class CommonShiftSync
         ]);
     }
 
-    /** @param array{start: string, end: string, timezone: string} $officeHours */
-    private function createCommonSchedule(array $officeHours, int $shiftId, CarbonImmutable $now): object
+    /**
+     * Create the common schedule (or a new version of $sourceSchedule,
+     * copying its weekly-off pattern) and make it the sole default.
+     *
+     * @param array{start: string, end: string, timezone: string} $officeHours
+     */
+    private function createCommonSchedule(array $officeHours, int $shiftId, CarbonImmutable $now, ?object $sourceSchedule = null): object
     {
-        $version = (int) DB::table('weekly_work_schedules')->where('code', 'COMMON-WEEK')->max('version') + 1;
+        $code = $sourceSchedule !== null && ($sourceSchedule->code ?? '') !== ''
+            ? (string) $sourceSchedule->code
+            : 'COMMON-WEEK';
+        $version = (int) DB::table('weekly_work_schedules')->where('code', $code)->max('version') + 1;
         $row = [
-            'code' => 'COMMON-WEEK',
+            'code' => $code,
             'version' => $version,
-            'name' => 'Common shift (office hours)',
+            'name' => $sourceSchedule->name ?? 'Common shift (office hours)',
             'timezone' => $officeHours['timezone'],
             'status' => 'published',
             'published_at' => $now,
@@ -170,28 +229,36 @@ class CommonShiftSync
             $row['is_default'] = true;
         }
         $scheduleId = (int) DB::table('weekly_work_schedules')->insertGetId($row);
-        $this->syncScheduleDays($scheduleId, $shiftId, $now);
+        $this->syncScheduleDays($scheduleId, $shiftId, $now, $sourceSchedule);
 
         return DB::table('weekly_work_schedules')->where('id', $scheduleId)->first();
     }
 
-    private function syncScheduleDays(int $scheduleId, int $shiftId, CarbonImmutable $now): void
+    private function syncScheduleDays(int $scheduleId, int $shiftId, CarbonImmutable $now, ?object $sourceSchedule = null): void
     {
         $days = DB::table('weekly_work_schedule_days')
             ->where('weekly_work_schedule_id', $scheduleId)
             ->get()
             ->keyBy('day_of_week');
+        // New version: inherit the source schedule's weekly-off pattern.
+        $sourceOffDays = $sourceSchedule === null ? null : DB::table('weekly_work_schedule_days')
+            ->where('weekly_work_schedule_id', $sourceSchedule->id)
+            ->pluck('is_weekly_off', 'day_of_week');
 
         for ($dayOfWeek = 0; $dayOfWeek <= 6; $dayOfWeek++) {
             $day = $days->get($dayOfWeek);
             if ($day === null) {
                 // Repair an incomplete pattern with the handbook default:
-                // Sunday off, Monday–Saturday working.
+                // Sunday off, Monday–Saturday working. A new version
+                // inherits the source pattern instead.
+                $isOff = $sourceOffDays !== null && $sourceOffDays->has($dayOfWeek)
+                    ? (bool) $sourceOffDays->get($dayOfWeek)
+                    : $dayOfWeek === 0;
                 DB::table('weekly_work_schedule_days')->insert([
                     'weekly_work_schedule_id' => $scheduleId,
                     'day_of_week' => $dayOfWeek,
-                    'is_weekly_off' => $dayOfWeek === 0,
-                    'shift_id' => $dayOfWeek === 0 ? null : $shiftId,
+                    'is_weekly_off' => $isOff,
+                    'shift_id' => $isOff ? null : $shiftId,
                     'created_at' => $now,
                     'updated_at' => $now,
                 ]);

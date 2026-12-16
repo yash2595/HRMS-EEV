@@ -591,6 +591,35 @@ class DesktopDeviceService
                 }
 
                 if ($until->greaterThan($now)) {
+                    // Stable lease (D1/D2): reuse the stored lease
+                    // identity + window while it still matches this
+                    // session/day/mode, has >90s left, and does not
+                    // outlive the currently-allowed until (WFH/location
+                    // caps). The desktop then sees an unchanged lease:
+                    // no interval stop, no credential rewrite. A fresh
+                    // lease is minted near expiry or on any claim
+                    // change; the desktop bridges that renewal gapless.
+                    $storedFrom = $locked->offline_lease_from_utc !== null
+                        ? CarbonImmutable::instance($locked->offline_lease_from_utc)->utc() : null;
+                    $storedUntil = $locked->offline_lease_until_utc !== null
+                        ? CarbonImmutable::instance($locked->offline_lease_until_utc)->utc() : null;
+                    $browserLoggedInAt = DB::table('system_access_sessions')
+                        ->where('id', $systemAccessSessionId)
+                        ->value('logged_in_at_utc');
+                    $reuseLease = $locked->offline_lease_id !== null
+                        && $storedFrom !== null && $storedUntil !== null
+                        && (int) $locked->offline_attendance_session_id === (int) $context['session']->getKey()
+                        && (int) $locked->offline_attendance_day_id === (int) $context['day']->getKey()
+                        && (int) $locked->offline_work_mode_interval_id === (int) $context['mode']->getKey()
+                        && $storedFrom->lessThanOrEqualTo($now)
+                        && $storedUntil->greaterThan($now->addSeconds(90))
+                        && $storedUntil->lessThanOrEqualTo($until)
+                        && $browserLoggedInAt !== null
+                        && $storedFrom->greaterThanOrEqualTo(CarbonImmutable::parse($browserLoggedInAt)->utc());
+                    if ($reuseLease) {
+                        $from = $storedFrom;
+                        $until = $storedUntil;
+                    }
                     $lease = $this->leaseSigner->issue([
                         'device_id' => (int) $locked->getKey(),
                         'employee_id' => (int) $employee->getKey(),
@@ -600,7 +629,7 @@ class DesktopDeviceService
                         'work_mode_interval_id' => (int) $context['mode']->getKey(),
                         'issued_at_utc' => $from->format('Y-m-d\TH:i:s.u\Z'),
                         'expires_at_utc' => $until->format('Y-m-d\TH:i:s.u\Z'),
-                    ]);
+                    ], $reuseLease ? (string) $locked->offline_lease_id : null);
                     $locked->forceFill([
                         'offline_lease_id' => $lease['lease_id'],
                         'offline_lease_from_utc' => $from->format('Y-m-d H:i:s.u'),

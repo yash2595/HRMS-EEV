@@ -1,7 +1,7 @@
 import { useState, type CSSProperties } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { ApiError, api } from './api';
+import { ApiError, api, apiBlob } from './api';
 import { AdminLivePanels, AnalyticsRangeSwitcher, DepartmentScores, TeamRanking } from './AdminLivePanels';
 import { DonutChart } from './charts';
 import { formatEnumText, formatSecondsClock, formatTimestamp } from './format';
@@ -154,6 +154,8 @@ function queryString(filters: Filters): string {
 
 export function AdminOrganizationDashboard({ name }: { name: string }) {
   const [applied, setApplied] = useState<Filters>({});
+  const [exportError, setExportError] = useState('');
+  const [exporting, setExporting] = useState(false);
   const search = queryString(applied);
   const dashboard = useQuery({
     queryKey: ['admin-organization-dashboard', search],
@@ -362,8 +364,21 @@ export function AdminOrganizationDashboard({ name }: { name: string }) {
     {!finance ? <DataUnavailable name="Financial Dashboard" message={String(financeSection.message ?? 'Finance data is not authorized in this workspace.')} /> : <>
       <section className="c">
         <div className="hd"><h3>Financial Summary</h3>
-          <a className="bk" href={`/api/v1/admin-dashboard/export${exportSearch ? `?${exportSearch}` : ''}`}>Export filtered CSV</a>
+          <button type="button" className="bk" disabled={exporting} onClick={() => {
+            // apiBlob, not a plain anchor: a 401/403/500 must show an
+            // in-app message, not land the user on a raw JSON error page.
+            setExporting(true); setExportError('');
+            void apiBlob(`/api/v1/admin-dashboard/export${exportSearch ? `?${exportSearch}` : ''}`).then((blob) => {
+              const url = URL.createObjectURL(blob);
+              const link = document.createElement('a');
+              link.href = url; link.download = 'admin-dashboard-export.csv'; link.click();
+              window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+            }).catch((failure) => {
+              setExportError(failure instanceof ApiError ? failure.message : 'The export could not be downloaded. Try again.');
+            }).finally(() => setExporting(false));
+          }}>{exporting ? 'Exporting…' : 'Export filtered CSV'}</button>
         </div>
+        {exportError ? <p className="status error" role="alert">{exportError}</p> : null}
         <p className="admin-dashboard-muted">Amounts below use the project currency. Company totals are shown only when every included project uses {currency}.</p>
         {financeTotalsAvailable ? <div className="r r4">{[
           ['Earned revenue', totalFinance.earned_revenue], ['Approved TCR project employee cost', totalFinance.employee_cost],

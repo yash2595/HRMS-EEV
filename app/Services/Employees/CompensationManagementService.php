@@ -112,6 +112,10 @@ class CompensationManagementService
             }
             abort_if((int) $record->created_by_user_id === (int) $actor->id, 403);
             $employee = Employee::query()->whereKey($record->employee_id)->lockForUpdate()->firstOrFail();
+            // A-1: creator separation is not enough — the beneficiary
+            // cannot activate a salary record for themselves either.
+            abort_if((int) $employee->user_id === (int) $actor->id, 403,
+                'You cannot activate your own salary record.');
             $previous = DB::table('employee_salary_records')->where('employee_id', $employee->id)
                 ->where('status', 'active')->lockForUpdate()->first();
             if ($previous !== null) {

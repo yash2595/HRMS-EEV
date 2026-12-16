@@ -15,7 +15,7 @@
 - **Database:** MySQL `8.4` (`150` tables verified in `eev_qa_test`); `phpunit.xml` defaults unit/SQLite runs to `sqlite` `:memory:` while 302 MySQL integration assertions require `ORG_TEST_DB_*` pinned to `127.0.0.1:13318` / `eev_workforce_test` (`tests/TestCase.php`).
 
 ### Setup & Run Steps (Clean QA State)
-1. Configure `.env` (refer `.env.example` keys: `APP_KEY`, `APP_ENV`, `APP_URL`, `WORKFORCE_BUSINESS_TIMEZONE`, `DB_*`, `MYSQL_ATTR_SSL_CA`, `MAIL_*`, `INVITATION_URL`, `PASSWORD_RECOVERY_URL`, `LOGIN_GEOFENCE_BYPASS_UNTIL`, `EEV_DESKTOP_ALLOW_LOOPBACK_HTTP`, `EEV_BOOTSTRAP_ADMIN_*`).
+1. Configure `.env` (refer `.env.example` keys: `APP_KEY`, `APP_ENV`, `APP_URL`, `WORKFORCE_BUSINESS_TIMEZONE`, `DB_*`, `MYSQL_ATTR_SSL_CA`, `MAIL_*`, `INVITATION_URL`, `PASSWORD_RECOVERY_URL`, `EEV_DESKTOP_ALLOW_LOOPBACK_HTTP`, `EEV_BOOTSTRAP_ADMIN_*`).
 2. `php artisan migrate:fresh --force` (note **BUG-01** on clean MySQL 8.4) and `php artisan db:seed --force`.
 3. `php artisan eev:bootstrap-admin` (creates active Admin user, linked `EEV-001` employee, active office/department/designation).
 4. Start backend (`php artisan serve --host=0.0.0.0 --port=8000`) and frontend (`cd frontend && EEV_LARAVEL_PROXY_URL=http://127.0.0.1:18000 npm run dev`).

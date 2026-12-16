@@ -10,8 +10,7 @@ use App\Services\Shifts\WorkScheduleResolver;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
-use App\Support\RequestMemo;
+use App\Support\HolidayCalendar;
 
 /**
  * Read-only office-hours view for any signed-in user (login gate + overtime
@@ -47,13 +46,17 @@ class OfficeHoursController extends Controller
     {
         try {
             $workDate = $now->setTimezone($timezone)->toDateString();
-            if (RequestMemo::hasTable('holidays')
-                && DB::table('holidays')->where('holiday_date', $workDate)->where('status', 'active')->exists()) {
-                return true;
-            }
             $employee = Employee::query()->where('user_id', $actor->getKey())
                 ->where('status', 'active')->whereNull('archived_at')->whereNull('employment_ended_at')
                 ->first();
+            // C3: public/company only, scoped to the actor's office
+            // (any office only when the actor has no employee record).
+            $isHoliday = $employee !== null
+                ? HolidayCalendar::isHolidayForOffice($workDate, $employee->office_id === null ? null : (int) $employee->office_id)
+                : HolidayCalendar::isHolidayAnyOffice($workDate);
+            if ($isHoliday) {
+                return true;
+            }
             if ($employee !== null) {
                 $resolved = app(WorkScheduleResolver::class)->resolve($employee, $workDate);
 

@@ -21,7 +21,27 @@ class OvertimeEvidenceCalculatorTest extends TestCase
             [['started_at_utc' => '2026-12-02T04:10:00Z', 'ended_at_utc' => '2026-12-02T04:20:00Z']],
         );
 
-        self::assertSame(['before_shift_minutes' => 30, 'after_shift_minutes' => 50, 'total_recorded_minutes' => 80], $result);
+        self::assertSame([
+            'before_shift_minutes' => 30, 'after_shift_minutes' => 50, 'total_recorded_minutes' => 80,
+            'before_shift_seconds' => 1800, 'after_shift_seconds' => 3000, 'total_recorded_seconds' => 4800,
+        ], $result);
+    }
+
+    public function test_seconds_aggregate_before_flooring(): void
+    {
+        // C5 probe: 08:59:30-18:00:30 vs 09:00-18:00 shift is 30s
+        // before + 30s after = 60s outside = 1 minute, not 0.
+        $result = (new OvertimeEvidenceCalculator)->calculate(
+            '2026-12-01T09:00:00Z', '2026-12-01T18:00:00Z',
+            [['check_in_at_utc' => '2026-12-01T08:59:30Z', 'check_out_at_utc' => '2026-12-01T18:00:30Z']],
+            [],
+        );
+        self::assertSame(30, $result['before_shift_seconds']);
+        self::assertSame(30, $result['after_shift_seconds']);
+        self::assertSame(0, $result['before_shift_minutes']);
+        self::assertSame(0, $result['after_shift_minutes']);
+        self::assertSame(1, $result['total_recorded_minutes']);
+        self::assertSame(60, $result['total_recorded_seconds']);
     }
 
     public function test_open_or_overlapping_sessions_are_rejected(): void

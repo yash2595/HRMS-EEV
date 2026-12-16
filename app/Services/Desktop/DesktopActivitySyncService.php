@@ -210,14 +210,13 @@ class DesktopActivitySyncService
                 || $leaseIssuedAt->lessThan(CarbonImmutable::parse($systemAccessSession->logged_in_at_utc)->utc())) {
                 throw $this->reject('offline_lease', 'OFFLINE_LEASE_BROWSER_SESSION_MISMATCH', 'The offline authorization is not linked to this employee browser session.');
             }
-            if ($systemAccessSession->logged_out_at_utc !== null) {
-                $loggedOutAt = CarbonImmutable::parse($systemAccessSession->logged_out_at_utc)->utc();
-                foreach ($intervals as $interval) {
-                    if ($interval['ended_at_utc']->greaterThan($loggedOutAt)) {
-                        throw $this->reject('intervals', 'INTERVAL_AFTER_BROWSER_LOGOUT', 'Activity cannot be recorded after the linked browser session ended.');
-                    }
-                }
-            }
+            // D7 (2026-12-16): a slice crossing the browser-logout
+            // boundary is clipped to the pre-logout portion below
+            // instead of rejected whole; only a slice with NO
+            // pre-logout portion is rejected.
+            $browserLoggedOutAt = $systemAccessSession->logged_out_at_utc !== null
+                ? CarbonImmutable::parse($systemAccessSession->logged_out_at_utc)->utc()
+                : null;
 
             $day = AttendanceDay::query()->whereKey((int) $lease['attendance_day_id'])->lockForUpdate()->firstOrFail();
             $session = AttendanceSession::query()
@@ -290,9 +289,15 @@ class DesktopActivitySyncService
             // Policy evaluation needs location samples for new and
             // reclassified intervals alike (the reclassified interval gets a
             // fresh decision row; readers use the latest decision).
-            $policyIntervals = $newIntervals === []
-                ? array_map(static fn (array $target): array => $target['interval'], $reclassifyTargets)
-                : $newIntervals;
+            // C6: a MIXED batch must include both — previously the
+            // reclassified intervals were dropped from the sample window,
+            // so an earlier reclassified idle interval found no location
+            // sample and landed in unknown instead of idle.
+            $policyIntervals = [
+                ...$newIntervals,
+                ...array_map(static fn (array $target): array => $target['interval'], $reclassifyTargets),
+            ];
+            usort($policyIntervals, static fn (array $left, array $right): int => $left['started_at_utc']->getTimestamp() <=> $right['started_at_utc']->getTimestamp());
             $locationSamples = $policyIntervals === [] ? [] : $this->locationSamples($employee, $session, $policyIntervals, $now);
             // Throughput (remote 79c8b2e): pre-fetch the break / activity /
             // WFH rows once per batch instead of one query per interval.
@@ -370,59 +375,91 @@ class DesktopActivitySyncService
                     ->where('event_type', 'attendance_checkin')
                     ->where('verification_status', 'verified')
                     ->exists();
-            $sharedPolicyInput = $policyIntervals === [] ? [] : app(\App\Services\Attendance\AttendancePolicyContextResolver::class)
-                ->forLogin($employee, $policyIntervals[0]['started_at_utc'], 'UNVERIFIABLE');
+            // C6: policy context is PER INTERVAL, not one shared context
+            // from the first interval — a buffered batch spanning
+            // midnight / a holiday / shift end must classify each
+            // interval against its own work date and shift instance.
+            // Contexts are cached per local work date for pre/in-shift
+            // intervals (shift instance + holiday/leave flags are
+            // date-scoped); post-shift and non-working-day intervals
+            // always resolve fresh so countable base minutes include
+            // this batch's already-recorded in-shift decisions.
+            $policyContextCache = [];
+            $policyInputFor = function (CarbonImmutable $intervalStart) use ($employee, &$policyContextCache): array {
+                $resolver = app(\App\Services\Attendance\AttendancePolicyContextResolver::class);
+                $timezone = (string) config('app.business_timezone', 'Asia/Kolkata');
+                $workDate = $intervalStart->setTimezone($timezone)->toDateString();
+                $cached = $policyContextCache[$workDate] ?? null;
+                if ($cached !== null) {
+                    $shiftEnd = $cached['shift_instance']['end_at_utc'] ?? null;
+                    $workingDay = ($cached['working_day_info']['is_working_day'] ?? false) === true;
+                    $postShift = is_string($shiftEnd)
+                        && $intervalStart->greaterThanOrEqualTo(CarbonImmutable::parse($shiftEnd)->utc());
+                    if ($workingDay && ! $postShift) {
+                        return $cached;
+                    }
+                }
+                $context = $resolver->forLogin($employee, $intervalStart, 'UNVERIFIABLE');
+                $policyContextCache[$workDate] = $context;
+
+                return $context;
+            };
 
             // A reclassified interval must never be extended into a break.
             // Validate this before any new interval is inserted so a bad
             // reclassify rejects the whole batch, like any other bad row.
             foreach ($reclassifyTargets as $target) {
+                // Stored boundaries (possibly clipped at acceptance, D7)
+                // are what must not sit inside a break.
                 $this->assertNoBreakOverlap(
                     (int) $session->getKey(),
-                    $target['interval']['started_at_utc'],
-                    $target['interval']['ended_at_utc'],
+                    CarbonImmutable::parse($target['row']->started_at_utc)->utc(),
+                    CarbonImmutable::parse($target['row']->ended_at_utc)->utc(),
                 );
             }
 
             $acceptedRanges = [];
             foreach ($newIntervals as $interval) {
-                $start = $interval['started_at_utc'];
-                $end = $interval['ended_at_utc'];
                 $sessionStart = CarbonImmutable::parse($session->check_in_at_utc)->utc();
                 $sessionEnd = $session->check_out_at_utc === null ? $now : CarbonImmutable::parse($session->check_out_at_utc)->utc();
+                if ($browserLoggedOutAt !== null && $browserLoggedOutAt->lessThan($sessionEnd)) {
+                    $sessionEnd = $browserLoggedOutAt;
+                }
 
-                // Tracking continuity (2026-12-13): intervals may fall
-                // outside the 5-minute lease window and outside the single
-                // lease mode segment — buffered offline work syncing after
-                // an outage. They must still sit inside the attendance
-                // session (never after check-out) and be fully covered by
-                // the authorized mode timeline (SYSTEM_WORK segments and
-                // desktop-disconnected gaps, never user-chosen Non System
-                // Work). Logout, duration-cap and 24h-age bounds are
-                // enforced above; the server stays the acceptance
-                // authority.
-                if (
-                    $start->lessThan($sessionStart)
-                    || $end->greaterThan($sessionEnd)
-                    || ! $this->coveredByRanges($start, $end, $authorizedModeRanges, $now)
-                ) {
+                // Tracking continuity (2026-12-13) + D7 clipping
+                // (2026-12-16): intervals may fall outside the 5-minute
+                // lease window (buffered offline work). A slice that
+                // crosses a boundary the desktop learned about late
+                // (check-out, browser logout, break start, NSW switch)
+                // is CLIPPED to its authorized portion instead of
+                // rejected whole — the pre-boundary seconds are real
+                // active/idle time, not unknown. Only a slice with no
+                // authorized portion at all is rejected. The stored
+                // row carries the clipped boundaries; payload_hash
+                // stays the client's original so an exact replay is a
+                // duplicate, never a conflict.
+                $clip = $this->clipToAuthorized(
+                    $interval['started_at_utc'],
+                    $interval['ended_at_utc'],
+                    $sessionStart,
+                    $sessionEnd,
+                    $authorizedModeRanges,
+                    $overlappingBreaks,
+                    $now,
+                );
+                if ($clip['piece'] === null) {
+                    if ($browserLoggedOutAt !== null
+                        && $interval['started_at_utc']->greaterThanOrEqualTo($browserLoggedOutAt)) {
+                        throw $this->reject('intervals', 'INTERVAL_AFTER_BROWSER_LOGOUT', 'Activity cannot be recorded after the linked browser session ended.');
+                    }
+                    if ($clip['reason'] === 'break') {
+                        throw $this->reject('intervals', 'INTERVAL_OVERLAPS_BREAK', 'An activity interval overlaps a break.');
+                    }
                     throw $this->reject('intervals', 'INTERVAL_OUTSIDE_SYSTEM_WORK', 'An activity interval falls outside its authorized System Work session (before check-in, after check-out, or during Non-System Work / break time).');
                 }
-
-                // Throughput (remote 79c8b2e): break overlap against the
-                // batch-prefetched rows instead of one query per interval.
-                // (assertNoBreakOverlap is still used for the rare
-                // reclassify path, which has no batch pre-fetch.)
-                $breakOverlap = false;
-                foreach ($overlappingBreaks as $break) {
-                    if ($this->overlapsInterval($start, $end, $break['started_at_utc'], $break['ended_at_utc'])) {
-                        $breakOverlap = true;
-                        break;
-                    }
-                }
-                if ($breakOverlap) {
-                    throw $this->reject('intervals', 'INTERVAL_OVERLAPS_BREAK', 'An activity interval overlaps a break.');
-                }
+                [$start, $end] = $clip['piece'];
+                $interval['started_at_utc'] = $start;
+                $interval['ended_at_utc'] = $end;
 
                 $wfhApproval = null;
                 if ($session->work_mode === 'remote') {
@@ -470,7 +507,7 @@ class DesktopActivitySyncService
                     'received_at_utc' => $now->format('Y-m-d H:i:s.u'),
                 ])->save();
                 $this->recordIntervalPolicy(
-                    $sharedPolicyInput,
+                    $policyInputFor($interval['started_at_utc']),
                     $employee,
                     $session,
                     $locationSamples,
@@ -525,7 +562,7 @@ class DesktopActivitySyncService
                         'reclassified_at_utc' => $now->format('Y-m-d H:i:s.u'),
                     ]);
                 $this->recordIntervalPolicy(
-                    $sharedPolicyInput,
+                    $policyInputFor($interval['started_at_utc']),
                     $employee,
                     $session,
                     $locationSamples,
@@ -544,6 +581,87 @@ class DesktopActivitySyncService
         }, 3);
     }
 
+    /**
+     * Largest authorized sub-range of [start, end]: intersected with
+     * [sessionStart, sessionEnd] and the authorized mode ranges, with
+     * break ranges subtracted. Adjacent pieces merge (SYSTEM_WORK
+     * ending where a disconnected gap begins is seamless). Returns
+     * piece=null with reason 'break' when authorized coverage existed
+     * but breaks consumed all of it, else 'outside'.
+     *
+     * @param  list<array{started_at_utc: CarbonImmutable, ended_at_utc: CarbonImmutable|null}>  $modeRanges
+     * @param  list<array{started_at_utc: CarbonImmutable, ended_at_utc: CarbonImmutable|null}>  $breaks
+     * @return array{piece: array{0: CarbonImmutable, 1: CarbonImmutable}|null, reason: string}
+     */
+    private function clipToAuthorized(CarbonImmutable $start, CarbonImmutable $end, CarbonImmutable $sessionStart, CarbonImmutable $sessionEnd, array $modeRanges, array $breaks, CarbonImmutable $now): array
+    {
+        $boundStart = $start->greaterThan($sessionStart) ? $start : $sessionStart;
+        $boundEnd = $end->lessThan($sessionEnd) ? $end : $sessionEnd;
+        if ($boundEnd->lessThanOrEqualTo($boundStart)) {
+            return ['piece' => null, 'reason' => 'outside'];
+        }
+        $pieces = [];
+        foreach ($modeRanges as $range) {
+            $rangeEnd = $range['ended_at_utc'] ?? $now;
+            $pieceStart = $boundStart->greaterThan($range['started_at_utc']) ? $boundStart : $range['started_at_utc'];
+            $pieceEnd = $boundEnd->lessThan($rangeEnd) ? $boundEnd : $rangeEnd;
+            if ($pieceEnd->greaterThan($pieceStart)) {
+                $pieces[] = [$pieceStart, $pieceEnd];
+            }
+        }
+        if ($pieces === []) {
+            return ['piece' => null, 'reason' => 'outside'];
+        }
+        usort($pieces, static fn (array $a, array $b): int => $a[0]->getPreciseTimestamp(6) <=> $b[0]->getPreciseTimestamp(6));
+        $merged = [];
+        foreach ($pieces as $piece) {
+            $last = $merged === [] ? null : $merged[array_key_last($merged)];
+            if ($last !== null && $piece[0]->lessThanOrEqualTo($last[1])) {
+                if ($piece[1]->greaterThan($last[1])) {
+                    $merged[array_key_last($merged)][1] = $piece[1];
+                }
+            } else {
+                $merged[] = $piece;
+            }
+        }
+        foreach ($breaks as $break) {
+            $breakEnd = $break['ended_at_utc'] ?? $now;
+            $remaining = [];
+            foreach ($merged as [$pieceStart, $pieceEnd]) {
+                if ($breakEnd->lessThanOrEqualTo($pieceStart) || $break['started_at_utc']->greaterThanOrEqualTo($pieceEnd)) {
+                    $remaining[] = [$pieceStart, $pieceEnd];
+                    continue;
+                }
+                if ($break['started_at_utc']->greaterThan($pieceStart)) {
+                    $remaining[] = [$pieceStart, $break['started_at_utc']];
+                }
+                if ($breakEnd->lessThan($pieceEnd)) {
+                    $remaining[] = [$breakEnd, $pieceEnd];
+                }
+            }
+            $merged = $remaining;
+            if ($merged === []) {
+                return ['piece' => null, 'reason' => 'break'];
+            }
+        }
+        $best = null;
+        $bestMicros = 0;
+        foreach ($merged as $piece) {
+            $micros = $piece[1]->getPreciseTimestamp(6) - $piece[0]->getPreciseTimestamp(6);
+            if ($micros > $bestMicros) {
+                $bestMicros = $micros;
+                $best = $piece;
+            }
+        }
+        // Server minimum interval is 1s; a sub-second authorized sliver
+        // is not countable evidence.
+        if ($best === null || $bestMicros < 1_000_000) {
+            return ['piece' => null, 'reason' => 'outside'];
+        }
+
+        return ['piece' => $best, 'reason' => 'clipped'];
+    }
+
     private function overlapsInterval(
         CarbonImmutable $start,
         CarbonImmutable $end,
@@ -552,34 +670,6 @@ class DesktopActivitySyncService
     ): bool {
         return $otherStart->lessThan($end)
             && ($otherEnd === null || $otherEnd->greaterThan($start));
-    }
-
-    /**
-     * True when [start, end] is fully covered by the union of the given
-     * ranges (open ranges run to $now). Adjacent segments — SYSTEM_WORK
-     * ending where a desktop-disconnected gap begins — cover seamlessly.
-     *
-     * @param  list<array{started_at_utc: CarbonImmutable, ended_at_utc: CarbonImmutable|null}>  $ranges
-     */
-    private function coveredByRanges(CarbonImmutable $start, CarbonImmutable $end, array $ranges, CarbonImmutable $now): bool
-    {
-        $cursor = $start;
-        foreach ($ranges as $range) {
-            $rangeStart = $range['started_at_utc'];
-            $rangeEnd = $range['ended_at_utc'] ?? $now;
-            if ($rangeEnd->lessThanOrEqualTo($cursor)) {
-                continue;
-            }
-            if ($rangeStart->greaterThan($cursor)) {
-                return false;
-            }
-            $cursor = $rangeEnd;
-            if ($cursor->greaterThanOrEqualTo($end)) {
-                return true;
-            }
-        }
-
-        return $cursor->greaterThanOrEqualTo($end);
     }
 
     /**
@@ -601,8 +691,10 @@ class DesktopActivitySyncService
             && (string) $prior->offline_lease_id === (string) ($lease['lease_id'] ?? '')
             && $prior->started_at_utc instanceof CarbonImmutable
             && $prior->ended_at_utc instanceof CarbonImmutable
-            && $prior->started_at_utc->equalTo($interval['started_at_utc'])
-            && $prior->ended_at_utc->equalTo($interval['ended_at_utc'])
+            // D7: the stored row may have been clipped at acceptance;
+            // its boundaries then sit inside the re-sent slice.
+            && $prior->started_at_utc->greaterThanOrEqualTo($interval['started_at_utc'])
+            && $prior->ended_at_utc->lessThanOrEqualTo($interval['ended_at_utc'])
             && ($prior->client_end_reason ?? null) === ($interval['client_end_reason'] ?? null);
     }
 
@@ -628,7 +720,9 @@ class DesktopActivitySyncService
      * countable=false with its count_reason, and the interval lands in
      * unknown_or_unverified_seconds downstream instead of idle/active.
      *
-     * @param array<string, mixed> $sharedPolicyInput
+     * @param array<string, mixed> $sharedPolicyInput Per-interval policy
+     *             context resolved at this interval's start (C6); the
+     *             name is kept for the existing parameter position.
      * @param list<array{verification_status: string, captured_at_utc: string}> $locationSamples
      * @param array{client_event_uuid: string, activity_state: string, connectivity_state: string, client_end_reason: string|null, started_at_utc: CarbonImmutable, ended_at_utc: CarbonImmutable, payload_hash: string, legacy_payload_hash: string|null, legacy_no_end_reason_payload_hash: string, reclassify: bool} $interval
      * @param object|null $prefetchedWfhApproval  WFH row resolved from the batch-prefetched
@@ -696,7 +790,10 @@ class DesktopActivitySyncService
     private function locationSamples(Employee $employee, AttendanceSession $session, array $intervals, CarbonImmutable $now): array
     {
         $maxAge = max(1, app(PolicySettings::class)->attendanceLocationMaxAgeSeconds());
-        $earliest = $intervals[0]['started_at_utc']->subSeconds($maxAge * 2)->format('Y-m-d H:i:s.u');
+        // Earliest interval in the batch (mixed new + reclassify batches
+        // are sorted by the caller; min() keeps this correct regardless).
+        $earliestStart = min(array_map(static fn (array $interval): int => $interval['started_at_utc']->getTimestamp(), $intervals));
+        $earliest = CarbonImmutable::createFromTimestampUTC($earliestStart)->subSeconds($maxAge * 2)->format('Y-m-d H:i:s.u');
 
         return DB::table('attendance_location_records')
             ->where('employee_id', $employee->getKey())

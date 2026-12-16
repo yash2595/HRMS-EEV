@@ -158,7 +158,10 @@ class WorkScheduleResolver
 
         $shift = null;
         $shiftIntervals = [];
-        $startAtUtc = $localDate->utc()->toIso8601String();
+        // Weekly-off: both bounds null (paired-bounds contract of
+        // calculateActivity); previously start=midnight, end=null
+        // made Sunday summaries throw "inputs are invalid".
+        $startAtUtc = null;
         $endAtUtc = null;
         if (! $isWeeklyOff) {
             $shift = $this->commonShiftIdentity($day?->shift, $officeHours);
@@ -290,7 +293,9 @@ class WorkScheduleResolver
         } elseif ($assignmentId !== null) {
             return null;
         } else {
-            $schedule = $this->commonSchedule();
+            // C10: past dates resolve against the common-schedule
+            // VERSION in force on that date, not today's mutated one.
+            $schedule = $this->commonScheduleForDate($workDate);
             if ($schedule === null) {
                 return null;
             }
@@ -400,6 +405,41 @@ class WorkScheduleResolver
             ->orderBy('created_at')
             ->orderBy('id')
             ->first());
+    }
+
+    /**
+     * The common-schedule version in force on $workDate: the latest
+     * published version (same code as the current default, or
+     * COMMON-WEEK) created on/before that date; the oldest version
+     * when the date predates all of them; today's default otherwise.
+     */
+    public function commonScheduleForDate(string $workDate): ?WeeklyWorkSchedule
+    {
+        $current = $this->commonSchedule();
+        if (! RequestMemo::hasTable('weekly_work_schedules')
+            || ! RequestMemo::hasColumn('weekly_work_schedules', 'code')) {
+            return $current;
+        }
+        $codes = array_values(array_unique(array_filter([
+            $current?->code,
+            'COMMON-WEEK',
+        ])));
+        $versions = WeeklyWorkSchedule::query()
+            ->with(['days.shift', 'days.additionalShifts'])
+            ->where('status', 'published')
+            ->whereIn('code', $codes)
+            ->orderBy('created_at')
+            ->orderBy('id')
+            ->get();
+        if ($versions->isEmpty()) {
+            return $current;
+        }
+        $inForce = $versions->filter(
+            static fn (WeeklyWorkSchedule $version): bool => $version->created_at === null
+                || $version->created_at->toDateString() <= $workDate,
+        );
+
+        return $inForce->last() ?? $versions->first();
     }
 
     /** @return array<string, int|string> */

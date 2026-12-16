@@ -155,6 +155,33 @@ class NotificationPublisher
         return $ids;
     }
 
+    /**
+     * Active HR/Admin holders of an organisation-wide review permission,
+     * ordered deterministically (C11 fallback so a request with no
+     * assigned reviewer is never left unnotified; assertReviewer-style
+     * organisation scope means these holders can actually decide).
+     *
+     * @return array<int, int> user ids
+     */
+    public function organizationReviewers(string $permission): array
+    {
+        $users = User::query()->where('account_status', 'active')->whereNotNull('email_verified_at')
+            ->where('must_change_password', false)
+            ->whereHas('employee', fn ($query) => $query->where('status', 'active')->whereNull('archived_at')->whereNull('employment_ended_at'))
+            ->whereHas('roles', fn ($roles) => $roles->whereIn('name', ['HR', 'Admin'])->whereHas('permissions',
+                fn ($permissions) => $permissions->where('name', $permission)))
+            ->orderBy('id')->get();
+
+        $ids = [];
+        foreach ($users as $user) {
+            if ($user->canCompleteAuthentication()) {
+                $ids[] = (int) $user->getKey();
+            }
+        }
+
+        return $ids;
+    }
+
     public function assignedReviewer(int $employeeId, string $permission): ?int
     {
         if (! RequestMemo::hasTable('reporting_relationships')) {
@@ -167,6 +194,9 @@ class NotificationPublisher
             ->where('reports.status', 'active')->where('reports.effective_from', '<=', $at)
             ->where(fn ($query) => $query->whereNull('reports.effective_to')->orWhere('reports.effective_to', '>', $at))
             ->where('managers.status', 'active')->whereNull('managers.archived_at')
+            // C11: duplicate primary rows resolve deterministically —
+            // latest effective_from wins, then highest relationship id.
+            ->orderByDesc('reports.effective_from')->orderByDesc('reports.id')
             ->value('managers.user_id');
         if ($managerId === null) {
             return null;

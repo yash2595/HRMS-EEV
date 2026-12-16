@@ -37,7 +37,7 @@ class DesktopApiClient {
   heartbeat(accessToken, activityState, clientTimeUtc, systemAccessSessionId, { locationSharingEnabled = false, locationSample = null, appVersion = null } = {}) {
     return this.request('/api/v1/desktop/heartbeat', {
       // 30s: generous for a cold/slow free-tier server, short enough
-      // that retries (5s jittered backoff) recover quickly and the
+      // that retries (15s jittered backoff) recover quickly and the
       // sustained-failure alarm is truthful. The old 75s timeout held
       // one heartbeat hostage past the 180s freshness window's edge.
       method: 'POST', accessToken, timeoutMs: 30000, body: {

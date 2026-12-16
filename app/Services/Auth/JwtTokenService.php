@@ -30,6 +30,13 @@ class JwtTokenService
 {
     public function issue(User $user, array $abilities = [], ?int $ttlSeconds = null): array
     {
+        $allowed = (array) config('auth-security.jwt.allowed_abilities', ['read:me']);
+        $abilities = array_values(array_unique(array_map('strval', $abilities)));
+        if (array_diff($abilities, $allowed) !== []) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'abilities' => 'Only these JWT abilities may be requested: '.implode(', ', $allowed).'.',
+            ]);
+        }
         $ttl = $ttlSeconds ?? (int) config('auth-security.jwt.ttl_seconds', 3600);
         $ttl = min(max(60, $ttl), (int) config('auth-security.jwt.max_ttl_seconds', 86400));
         $now = CarbonImmutable::now('UTC');

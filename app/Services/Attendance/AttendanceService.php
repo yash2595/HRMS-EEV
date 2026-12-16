@@ -52,9 +52,42 @@ class AttendanceService
 
         $checkInAt = CarbonImmutable::parse($session->check_in_at_utc, 'UTC');
         $elapsedSeconds = max(0, $now->getTimestamp() - $checkInAt->getTimestamp());
+        // C8: the cap is NET of breaks (ended breaks plus an open break
+        // up to now, unioned and clipped to the session), matching the
+        // TCR tracked-minutes cross-check — break time cannot be claimed
+        // as work and then flagged as a mismatch.
+        $breakSeconds = 0;
+        if (RequestMemo::hasTable('attendance_break_sessions')) {
+            $breakIntervals = [];
+            foreach (DB::table('attendance_break_sessions')
+                ->where('attendance_session_id', $session->getKey())
+                ->whereIn('status', ['active', 'ended'])
+                ->get(['started_at_utc', 'ended_at_utc']) as $break) {
+                $breakStart = max($checkInAt->getTimestamp(),
+                    CarbonImmutable::parse($break->started_at_utc, 'UTC')->getTimestamp());
+                $breakEnd = min($now->getTimestamp(), $break->ended_at_utc === null
+                    ? $now->getTimestamp()
+                    : CarbonImmutable::parse($break->ended_at_utc, 'UTC')->getTimestamp());
+                if ($breakEnd > $breakStart) {
+                    $breakIntervals[] = [$breakStart, $breakEnd];
+                }
+            }
+            usort($breakIntervals, static fn (array $a, array $b): int => $a[0] <=> $b[0]);
+            $mergedEnd = null;
+            foreach ($breakIntervals as [$breakStart, $breakEnd]) {
+                if ($mergedEnd === null || $breakStart > $mergedEnd) {
+                    $breakSeconds += $breakEnd - $breakStart;
+                    $mergedEnd = $breakEnd;
+                } elseif ($breakEnd > $mergedEnd) {
+                    $breakSeconds += $breakEnd - $mergedEnd;
+                    $mergedEnd = $breakEnd;
+                }
+            }
+        }
+        $netSeconds = max(0, $elapsedSeconds - $breakSeconds);
         // Whole minutes, rounded up: a session a few seconds old can still
-        // carry a 1-minute entry; anything longer is capped at the session.
-        $allowedMinutes = max(1, (int) ceil($elapsedSeconds / 60));
+        // carry a 1-minute entry; anything longer is capped at net time.
+        $allowedMinutes = max(1, (int) ceil($netSeconds / 60));
 
         $normalized = [];
         $total = 0;
@@ -131,7 +164,7 @@ class AttendanceService
             throw ValidationException::withMessages(['work_summary' => 'The summary claims more than 24 hours of work in one day. Adjust the minutes.']);
         }
         if ($total > $allowedMinutes) {
-            throw ValidationException::withMessages(['work_summary' => "The summary claims {$total} minutes but this session lasted about {$allowedMinutes} minutes. Adjust the minutes to match the work done."]);
+            throw ValidationException::withMessages(['work_summary' => "The summary claims {$total} minutes but this session has about {$allowedMinutes} net working minutes (excluding breaks). Adjust the minutes to match the work done."]);
         }
 
         return $normalized;
@@ -411,13 +444,13 @@ class AttendanceService
                 ->lockForUpdate()
                 ->first();
 
-            $now = CarbonImmutable::now('UTC');
-            if ($now->lessThanOrEqualTo($session->check_in_at_utc)) {
-                throw ValidationException::withMessages(['session' => 'The server time must follow the work session start.']);
-            }
-            if ($activeBreak !== null && $now->lessThanOrEqualTo($activeBreak->started_at_utc)) {
-                throw ValidationException::withMessages(['break' => 'The server time must follow the break start before clock-out.']);
-            }
+            // C12: same-second clock-out must succeed (user-only
+            // clock-out is never blocked). The boundary is normalized
+            // to start + 1 microsecond when now does not follow the
+            // session/break start, satisfying the strict DB ordering
+            // checks without inventing a whole second.
+            $now = self::boundaryAfter(CarbonImmutable::now('UTC'), $session->check_in_at_utc,
+                $activeBreak?->started_at_utc);
 
             // Mandatory logout work summary (Yash's rule, 2026-12-13): no
             // clock-out without a task-wise summary of the day's work.
@@ -516,10 +549,12 @@ class AttendanceService
             $now = CarbonImmutable::now('UTC');
 
             if ($session->status !== 'active' || $session->check_in_at_utc === null || $session->check_out_at_utc !== null
-                || in_array($day->status, ['finalized', 'void'], true)
-                || $now->lessThanOrEqualTo($session->check_in_at_utc)) {
+                || in_array($day->status, ['finalized', 'void'], true)) {
                 throw new ConflictHttpException('A break can only start inside an open work session.');
             }
+            // C12: break starting in the same instant as clock-in
+            // normalizes to check-in + 1 microsecond.
+            $now = self::boundaryAfter($now, $session->check_in_at_utc);
 
             $activeBreak = AttendanceBreakSession::query()
                 ->where('attendance_session_id', $session->getKey())
@@ -577,10 +612,8 @@ class AttendanceService
                 throw new ConflictHttpException('This break cannot be ended in its current state.');
             }
 
-            $now = CarbonImmutable::now('UTC');
-            if ($now->lessThanOrEqualTo($break->started_at_utc) || $now->lessThanOrEqualTo($session->check_in_at_utc)) {
-                throw ValidationException::withMessages(['break' => 'The server time must follow the break start.']);
-            }
+            // C12: same-second break end normalizes to start + 1µs.
+            $now = self::boundaryAfter(CarbonImmutable::now('UTC'), $break->started_at_utc, $session->check_in_at_utc);
 
             $break->ended_at_utc = $now;
             $break->ended_by_user_id = $actor->getKey();
@@ -621,6 +654,27 @@ class AttendanceService
             }
             throw $exception;
         }
+    }
+
+    /**
+     * Boundary normalization (C12): return $now when it strictly
+     * follows every start, else latest start + 1 microsecond. DB
+     * checks require end > start; timestamps carry microseconds, so
+     * this never fabricates a whole second of attendance.
+     */
+    private static function boundaryAfter(CarbonImmutable $now, mixed ...$starts): CarbonImmutable
+    {
+        foreach ($starts as $start) {
+            if ($start === null) {
+                continue;
+            }
+            $startAt = $start instanceof CarbonImmutable ? $start : CarbonImmutable::parse((string) $start, 'UTC');
+            if ($now->lessThanOrEqualTo($startAt)) {
+                $now = $startAt->addMicrosecond();
+            }
+        }
+
+        return $now;
     }
 
     private function assertOwnSessionPermission(User $actor): void

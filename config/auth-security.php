@@ -46,6 +46,10 @@ return [
         'issuer' => env('JWT_ISSUER', 'eev-workforce'),
         'ttl_seconds' => (int) env('JWT_TTL_SECONDS', 3600),
         'max_ttl_seconds' => (int) env('JWT_MAX_TTL_SECONDS', 86400),
+        // A-8: abilities a caller may request. Anything else is rejected
+        // at issue time so a future route trusting JWT abilities can
+        // never inherit a caller-invented privilege.
+        'allowed_abilities' => ['read:me'],
         'algorithm' => 'HS256',
     ],
 

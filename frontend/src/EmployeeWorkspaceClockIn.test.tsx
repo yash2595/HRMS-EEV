@@ -142,9 +142,9 @@ describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
       </MemoryRouter>,
     );
     expect(await screen.findByText(
-      'Your EEV Desktop is an older version. Download the latest (0.1.25) and install it over the old one — your pairing and saved time stay.',
+      'Your EEV Desktop is an older version. Download the latest (0.1.26) and install it over the old one — your pairing and saved time stay.',
     )).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Download latest EEV Desktop (0.1.25)' })
+    expect(screen.getByRole('link', { name: 'Download latest EEV Desktop (0.1.26)' })
       .getAttribute('href')).toBe('/downloads/EEV-Workforce-Setup.exe');
     await waitFor(() => {
       expect((screen.getByRole('button', { name: 'Clock in' }) as HTMLButtonElement).disabled).toBe(false);

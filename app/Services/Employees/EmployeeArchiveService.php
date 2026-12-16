@@ -83,6 +83,7 @@ class EmployeeArchiveService
             $restoredStatus = $prior['status'] ?? null;
             abort_unless(in_array($restoredStatus, ['active', 'inactive', 'suspended'], true), 409,
                 'The prior employment status is unavailable for restoration.');
+            $this->assertDesignationRestorable($employee);
             $employee->status = $restoredStatus;
             $employee->archived_at = null;
             $employee->employment_ended_at = $prior['employment_ended_at'] ?? null;
@@ -115,6 +116,7 @@ class EmployeeArchiveService
                 && $employee->employment_ended_at === null && $user->account_status === 'disabled', 409);
             abort_if($employee->employment_started_at->isFuture() || ! $user->roles()->exists(), 409,
                 'Joining eligibility and an explicitly assigned role are required.');
+            $this->assertDesignationRestorable($employee);
             $onboarding = DB::table('employee_onboarding_records')->where('employee_id', $employeeId)
                 ->orderByDesc('submission_version')->first();
             abort_if($onboarding !== null && ! in_array($onboarding->status, ['approved', 'completed'], true), 409,
@@ -172,6 +174,22 @@ class EmployeeArchiveService
         $employee->setAttribute('otp_expires_at_utc', $otp['expires_at_utc'] ?? null);
 
         return $employee;
+    }
+
+    /**
+     * C4 (2026-12-16 hardening): a designation archived while the
+     * employee was archived must block restore/reactivate with a clear
+     * 409 instead of resurrecting an employee whose designation
+     * relation is null (500s in biometric/schedule department scope).
+     * Admin must restore/reassign the designation first.
+     */
+    private function assertDesignationRestorable(Employee $employee): void
+    {
+        $designation = DB::table('designations')->where('id', $employee->designation_id)
+            ->first(['status', 'deleted_at']);
+        abort_if($designation === null || $designation->deleted_at !== null
+            || $designation->status !== 'active', 409,
+            'The employee designation is archived or inactive. Restore the designation or assign an active designation before restoring this employee.');
     }
 
     public function archive(

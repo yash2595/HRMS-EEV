@@ -3,6 +3,7 @@
 namespace App\Services\Attendance;
 
 use App\Models\Employee;
+use App\Support\HolidayCalendar;
 use App\Services\Employees\EmployeeOfficeAssignmentResolver;
 use App\Services\Employees\PolicySettings;
 use App\Services\Employees\WfhEligibilityResolver;
@@ -28,9 +29,10 @@ class AttendancePolicyContextResolver
         $context = $this->attendanceSchedules->forInstant($employee, $now);
         $workDate = (string) ($context['work_date'] ?? $now->setTimezone(config('app.business_timezone', 'Asia/Kolkata'))->toDateString());
         $officeId = $this->officeAssignments->officeIdAt($employee, $now);
-        $holiday = DB::table('holidays')->where('holiday_date', $workDate)->where('status', 'active')
-            ->where(fn ($query) => $query->whereNull('scope_office_id')->orWhere('scope_office_id', $officeId))
-            ->exists();
+        // C2: scope_office_id is COALESCE(office_id,0) — global is 0,
+        // never NULL, so the old whereNull() never matched a global
+        // holiday. C3: public/company only (HolidayCalendar).
+        $holiday = HolidayCalendar::isHolidayForOffice($workDate, $officeId);
         $leaveStatus = DB::table('attendance_days')->where('employee_id', $employee->getKey())
             ->where('work_date', $workDate)->value('leave_status');
         $approvedLeave = $leaveStatus === 'on_leave';

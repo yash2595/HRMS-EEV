@@ -46,10 +46,31 @@ class ActivityEngine {
       && typeof sessionId === 'string' && leaseUsable
       ? { sessionId, workMode, authorization, leaseIssuedMs, leaseExpiry, monotonicExpiry: this.monotonicNow() + (leaseExpiry - this.now().getTime()) }
       : null;
-    if (this.eligibility && (!next || next.sessionId !== this.eligibility.sessionId
+    // D1 (2026-12-16): a same-session, same-mode lease renewal is NOT a
+    // tracking boundary. Stopping here cleared checkpointEndMs (the
+    // bridge over heartbeat checkpoint gaps) and the next interval
+    // started at its own sample time, leaking 0-2s per heartbeat into
+    // unknown (~112s per 900s simulated). Keep the open interval and
+    // the checkpoint bridge; only the authorization evidence updates.
+    // A mode-interval change is a real boundary (NSW/break gap may have
+    // been missed) and still stops.
+    const renewal = Boolean(this.eligibility && next
+      && next.sessionId === this.eligibility.sessionId
+      && String(next.authorization?.workModeIntervalId ?? '') === String(this.eligibility.authorization?.workModeIntervalId ?? ''));
+    if (this.eligibility && !renewal && (!next || next.sessionId !== this.eligibility.sessionId
       || next.authorization?.offlineLease?.lease_id !== this.eligibility.authorization?.offlineLease?.lease_id)) {
-      const sameSession = next?.sessionId === this.eligibility.sessionId;
-      this.stop(this.lastSample?.wall ?? this.now(), sameSession ? 'authorization_renewed' : 'eligibility_ended');
+      this.stop(this.lastSample?.wall ?? this.now(), 'eligibility_ended');
+    }
+    if (renewal && next) {
+      // Authorization has been continuous since the first lease of this
+      // session/mode: the issued-at clamp in sample() must not push a
+      // bridged interval start forward to the renewal's issued time.
+      const priorStart = this.eligibility.authorizationStartMs ?? this.eligibility.leaseIssuedMs;
+      next.authorizationStartMs = priorStart !== null && priorStart !== undefined
+        ? Math.min(priorStart, leaseIssuedMs ?? priorStart)
+        : leaseIssuedMs;
+    } else if (next) {
+      next.authorizationStartMs = leaseIssuedMs;
     }
     this.eligibility = next;
   }
@@ -156,8 +177,9 @@ class ActivityEngine {
       }
       this.checkpointEndMs = null;
       this.checkpointState = null;
-      const effectiveStartMs = this.eligibility.leaseIssuedMs !== null
-        ? Math.max(intervalStartMs, this.eligibility.leaseIssuedMs)
+      const authorizationStartMs = this.eligibility.authorizationStartMs ?? this.eligibility.leaseIssuedMs;
+      const effectiveStartMs = authorizationStartMs !== null && authorizationStartMs !== undefined
+        ? Math.max(intervalStartMs, authorizationStartMs)
         : intervalStartMs;
       const effectiveWall = effectiveStartMs === intervalStartMs ? new Date(intervalStartMs) : new Date(effectiveStartMs);
       this.store.start({

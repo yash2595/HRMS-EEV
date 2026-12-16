@@ -230,6 +230,12 @@ class IdleControlSetting
         }
 
         return DB::transaction(function () use ($actor, $employeeId, $workDate, $seconds, $reason, $audit): array {
+            // A-1: the employee must exist and an Admin cannot adjust
+            // their own idle time (no self-benefit; another Admin must).
+            $employee = DB::table('employees')->where('id', $employeeId)->lockForUpdate()->first(['id', 'user_id']);
+            abort_if($employee === null, 404, 'Employee not found.');
+            abort_if((int) $employee->user_id === (int) $actor->getKey(), 403,
+                'You cannot adjust your own idle time.');
             $key = self::adjustmentKey($employeeId, $workDate);
             $row = DB::table('system_settings')->where('setting_key', $key)->lockForUpdate()->first();
             $before = $row?->setting_value === null ? null : json_decode($row->setting_value, true);

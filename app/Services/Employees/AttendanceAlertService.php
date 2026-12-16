@@ -3,6 +3,7 @@
 namespace App\Services\Employees;
 
 use App\Support\RequestMemo;
+use App\Support\HolidayCalendar;
 
 use App\Models\AttendanceDay;
 use App\Models\AttendanceSession;
@@ -591,7 +592,8 @@ class AttendanceAlertService
     private function noClockInWarnings(CarbonImmutable $now, string $date, string $event, bool $includeTeamLeads, bool $includeManager): int
     {
         $tz = (string) config('app.business_timezone', 'Asia/Kolkata');
-        if (CarbonImmutable::parse($date, $tz)->isWeekend() || $this->isHoliday($date)) {
+        // C1: Saturday is a working day; Sunday is the weekly off.
+        if (CarbonImmutable::parse($date, $tz)->isSunday() || $this->isHoliday($date)) {
             return 0;
         }
 
@@ -787,8 +789,8 @@ class AttendanceAlertService
 
     private function isHoliday(string $date): bool
     {
-        return RequestMemo::hasTable('holidays')
-            && DB::table('holidays')->where('status', 'active')->whereDate('holiday_date', $date)->exists();
+        // C3: optional holidays never suppress absence alerts.
+        return HolidayCalendar::isHolidayAnyOffice($date);
     }
 
     /**

@@ -649,6 +649,10 @@ class ProjectManagementTest extends TestCase
             'created_at' => now('UTC'), 'updated_at' => now('UTC'),
         ]);
         $leaves = app(LeaveBalanceService::class);
+        // C7: December accrual first (2025 accrued 4 + 1 = 5), then
+        // January carries min(5, 2) = 2 and expires 3. A January run
+        // before December would defer carry-forward to February.
+        $leaves->accrueMonth('2025-12');
         $leaves->accrueMonth('2026-01');
         $leaves->accrueMonth('2026-01');
 
@@ -656,10 +660,10 @@ class ProjectManagementTest extends TestCase
             ->where('leave_type_id', $type['id'])->where('period_year', 2025)->first();
         $current = DB::table('leave_balances')->where('employee_id', $worker['employee']->id)
             ->where('leave_type_id', $type['id'])->where('period_year', 2026)->first();
-        $this->assertSame('-2.000', number_format((float) $previous->adjusted_days, 3, '.', ''));
+        $this->assertSame('-3.000', number_format((float) $previous->adjusted_days, 3, '.', ''));
         $this->assertSame('2.000', number_format((float) $current->opening_days, 3, '.', ''));
         $this->assertSame('1.000', number_format((float) $current->accrued_days, 3, '.', ''));
-        $this->assertSame(3, DB::table('leave_balance_transactions')->where('employee_id', $worker['employee']->id)
+        $this->assertSame(4, DB::table('leave_balance_transactions')->where('employee_id', $worker['employee']->id)
             ->whereIn('transaction_type', ['accrual', 'expiry', 'adjustment'])->count());
 
         $this->authenticate($worker['user'], 'Employee');

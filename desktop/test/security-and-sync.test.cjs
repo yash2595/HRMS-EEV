@@ -151,7 +151,7 @@ test('paired desktop can send an online pre-session heartbeat without collection
   assert.equal(response.authorized_for_collection, false);
 });
 
-test('heartbeat, session handoff, and activity uploads tolerate a slow server', async () => {
+test('heartbeat times out at 30s for fast retry; handoff and uploads tolerate a slow server at 75s', async () => {
   const originalTimeout = AbortSignal.timeout;
   const durations = [];
   AbortSignal.timeout = (milliseconds) => {
@@ -165,7 +165,7 @@ test('heartbeat, session handoff, and activity uploads tolerate a slow server', 
     await client.heartbeat('device-token', 'unknown', '2026-12-10T10:00:00.000Z', null);
     await client.consumeSessionHandoff('device-token', 'a'.repeat(64));
     await client.syncBatch('device-token', { intervals: [] });
-    assert.deepEqual(durations, [75000, 75000, 75000]);
+    assert.deepEqual(durations, [30000, 75000, 75000]);
   } finally {
     AbortSignal.timeout = originalTimeout;
   }
@@ -460,6 +460,10 @@ test('retroactive-idle reclassifications sync under an explicit key, never as pl
   assert.match(main, /const reclassifyRows = rows\.filter\(\(row\) => row\.reclassify_pending === 1\);/);
   assert.match(main, /\.\.\.\(pendingRows\.length > 0 \? \{ intervals: pendingRows\.map\(mapInterval\) \} : \{\}\)/);
   assert.match(main, /\.\.\.\(reclassifyRows\.length > 0 \? \{ reclassifications: reclassifyRows\.map\(mapInterval\) \} : \{\}\)/);
-  assert.match(main, /reclassified_event_uuids/);
-  assert.match(main, /store\.clearReclassifyPending\?\.\(result\.reclassified_event_uuids\)/);
+  // Confirmation handling lives in sync-confirmation.cjs (D4): the
+  // reclassify flag clears for every confirmed id, duplicates included.
+  const confirmation = fs.readFileSync(path.join(__dirname, '../src/sync-confirmation.cjs'), 'utf8');
+  assert.match(confirmation, /reclassified_event_uuids/);
+  assert.match(confirmation, /store\.clearReclassifyPending\(known\)/);
+  assert.match(main, /applySyncConfirmation\(store, rows, result\)/);
 });

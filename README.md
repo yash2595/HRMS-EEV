@@ -5,19 +5,21 @@ idle/productivity tracking, projects and TCR, leave, overtime, WFH, roles,
 finance, and biometric import — Laravel API + React SPA + Electron desktop
 companion.
 
-> **Demo:** Sunday 2026-12-13, full end-to-end walkthrough on Google Meet.
+> **Production:** Hostinger VPS at https://hrms.e2vllp.com (own MySQL;
+> deploy runbook: `HOSTINGER-DEPLOY-NOTES.md`). Render
+> (https://hrms-eev.onrender.com) is **temporary testing only**.
 > Rehearsal database is Aiven MySQL `eev_workforce`. **`defaultdb` holds live
 > data — read-only, never migrate or write there.** KPI/payroll rules are
-> pending Director Sir's reply and are excluded from the demo.
+> pending Director Sir's reply.
 
 ## Stack
 
-- **Backend:** Laravel 11, PHP 8.3, Sanctum + Fortify auth, Spatie permissions
+- **Backend:** Laravel 13, PHP 8.3, Sanctum + Fortify auth, Spatie permissions
 - **Frontend:** React 19 + TypeScript + Vite, React Query, React Router
 - **Desktop:** Electron (Windows) — idle detection, heartbeats, activity batches
-- **Database:** MySQL 8 on Aiven (TLS, Project CA). No SQLite for rehearsal/demo.
+- **Database:** MySQL 8 (Hostinger VPS in production; Aiven `eev_workforce` for rehearsal). No SQLite for rehearsal/demo.
 - **Mail:** Hostinger SMTP (`smtp.hostinger.com:465`) or Hostinger Mail API
-- **Hosting:** Render (Docker, Apache + PHP 8.3, SPA served same-origin)
+- **Hosting:** Hostinger VPS (production, hrms.e2vllp.com); Render Docker is temporary testing only. SPA served same-origin in both.
 
 ## Quickstart (local rehearsal)
 
@@ -31,7 +33,8 @@ php artisan serve --host=127.0.0.1 --port=8000
 # Frontend dev: cd frontend && EEV_LARAVEL_PROXY_URL=http://127.0.0.1:8000 npm run dev
 ```
 
-Full deployment instructions (Render + Aiven + cert + SMTP): see
+Production deployment: [`HOSTINGER-DEPLOY-NOTES.md`](HOSTINGER-DEPLOY-NOTES.md).
+Testing/rehearsal deployment (Render + Aiven + cert + SMTP): see
 [`docs/deployment-guide.md`](docs/deployment-guide.md).
 
 Desktop companion (Windows):
@@ -66,9 +69,10 @@ npm run dist:win                          # build the installer (Windows only)
 
 ```
 app/                  Laravel app (Controllers, Models, Services)
-routes/api.php        All /api/v1 routes (463 documented — docs/api-reference.md)
+routes/api.php        All /api/v1 routes (546 documented — docs/api-reference.md;
+                      561 rows in the full route table incl. package/health routes)
 routes/web.php        /login, /logout, /activate-invitation, /iclock/* (ADMS)
-database/migrations/  99 migrations, 154 tables
+database/migrations/  122 migrations (verify with php artisan migrate:status)
 frontend/             React SPA (Vite) — src/styles.css is plain CSS (no Tailwind yet)
 desktop/              Electron companion
 docs/                 deployment-guide.md, admin-manual.md, api-reference.md,
@@ -85,17 +89,15 @@ cd frontend && npm run typecheck && npm run build && npm test   # tsc + vite + v
 cd desktop && npm test              # Node test runner
 ```
 
-Worktree note: this repo copy has no `vendor/` or `frontend/node_modules/`
-of its own. Tests run with the shared vendor/node_modules via
-`bootstrap-g7.php` (sets `APP_BASE_PATH` to this worktree so routes/config
-come from here, and re-prepends the worktree `App\`/`Tests\` loader) and a
-`frontend/node_modules` symlink — see `~/workspace/spec-gaps/g7/`.
+Dependencies are installed in-tree (`composer install`, `cd frontend &&
+npm ci`); `vendor/` and `node_modules/` are gitignored and never shipped
+in the senior ZIP (`scripts/build-senior-zip.sh`).
 
 ## Documentation
 
 - [Deployment guide](docs/deployment-guide.md) — Render, Aiven, SMTP, rehearsal run
 - [Admin manual](docs/admin-manual.md) — office hours, geofence, WFH, policies, idle, overtime, roles
-- [API reference](docs/api-reference.md) — all 463 routes, generated from `routes/`
+- [API reference](docs/api-reference.md) — 546 documented routes, generated from `routes/`
 - [Diagrams](docs/diagrams/) — ER diagram, database flowchart, API flow, architecture, table–relationship mapping (all generated from the real migrations/routes)
 - [Tailwind/Framer migration plan](docs/tailwind-framer-migration-plan.md) — **post-demo**, not done
 
@@ -104,4 +106,4 @@ come from here, and re-prepends the worktree `App\`/`Tests\` loader) and a
 - **No screenshot/screen tracker** — CPU/mouse idle only, 5-minute threshold.
 - **No invented KPI/payroll rules** — pending Director Sir's reply.
 - **No GitHub push** without separate explicit approval.
-- **Finance KPI is out of the demo scope.**
+- **Finance KPI is out of scope until Director Sir replies.**

@@ -24,6 +24,9 @@
 #   - Secret scan of every included file's contents for private keys,
 #     cloud/GitHub token shapes and a real APP_KEY value. A hit fails
 #     the build and deletes the ZIP.
+# Executable bits are preserved from the git index (100755 stays 0755
+# in the ZIP; verified before success) so cron can run
+# scripts/backup-database.sh directly after unzip.
 # Reproducible: entries sorted, fixed timestamp (SOURCE_DATE_EPOCH if
 # set, else 2026-01-01), no extra zip metadata. Same tree in -> same
 # SHA-256 out. Prints entries, size and SHA-256 at the end; publish
@@ -58,6 +61,15 @@ from datetime import datetime, timezone
 out = os.environ["OUT"]
 tracked = subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\0")
 files = [f for f in tracked if f]
+# Git index modes (100644/100755): the ZIP must preserve the executable
+# bit — scripts/backup-database.sh is run directly by cron, and a 0644
+# copy fails "Permission denied" after unzip (D10, 2026-12-16).
+git_modes = {}
+for line in subprocess.check_output(["git", "ls-files", "-s", "-z"]).decode().split("\0"):
+    if not line:
+        continue
+    meta, _, path = line.partition("\t")
+    git_modes[path] = int(meta.split()[0], 8)
 
 EXCLUDE = [
     re.compile(r"(^|/)\.env($|\.)"),          # .env, .env.local, ... (.env.example re-added below)
@@ -108,7 +120,10 @@ with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
     for path in included:
         info = zipfile.ZipInfo(path, date_time=stamp)
         info.compress_type = zipfile.ZIP_DEFLATED
-        info.external_attr = 0o100644 << 16
+        mode = git_modes.get(path)
+        if mode is None:  # untracked-but-required file (deploy notes)
+            mode = 0o100755 if os.access(path, os.X_OK) else 0o100644
+        info.external_attr = mode << 16
         with open(path, "rb") as fh:
             zf.writestr(info, fh.read())
 os.replace(tmp, out)
@@ -123,6 +138,15 @@ with zipfile.ZipFile(out) as zf:
                 "Dockerfile", "config/session.php", "docker/entrypoint.sh"]
     missing = [r for r in required if r not in names]
     corrupt = zf.testzip()
+    # Every git-executable file must still be executable in the ZIP.
+    not_executable = [
+        info.filename for info in zf.infolist()
+        if git_modes.get(info.filename) == 0o100755
+        and (info.external_attr >> 16) != 0o100755
+    ]
+    if not_executable:
+        os.unlink(out)
+        sys.exit(f"ZIP verification failed: executable bit lost for {not_executable}")
 if bad or missing or corrupt:
     os.unlink(out)
     sys.exit(f"ZIP verification failed: excluded-present={bad} missing={missing} corrupt={corrupt}")

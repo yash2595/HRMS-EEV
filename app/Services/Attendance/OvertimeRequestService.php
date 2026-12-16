@@ -10,6 +10,7 @@ use App\Models\Employee;
 use App\Models\OvertimeRequest;
 use App\Models\OvertimeWorkReport;
 use App\Models\User;
+use App\Support\HolidayCalendar;
 use App\Services\Employees\EmployeeScopedAuthorization;
 use App\Services\Employees\NotificationPublisher;
 use App\Services\Employees\OrganizationAudit;
@@ -70,8 +71,11 @@ class OvertimeRequestService
             // the same TL approve/reject path (e.g. Sunday-night work
             // crossing midnight). A normal working day uses the shift
             // window below and only its outside-shift minutes count.
-            $isHoliday = DB::table('holidays')->where('holiday_date', $day->work_date->toDateString())
-                ->where('status', 'active')->where(fn ($q) => $q->whereNull('office_id')->orWhere('office_id', $day->office_id))->exists();
+            // C3: optional holiday = working day, not whole-day overtime.
+            $isHoliday = HolidayCalendar::isHolidayForOffice(
+                $day->work_date->toDateString(),
+                $day->office_id === null ? null : (int) $day->office_id,
+            );
             $wholeDayOutsideShift = ($schedule['is_weekly_off'] ?? false) === true || $isHoliday;
             if (! $wholeDayOutsideShift && ($schedule['start_at_utc'] === null || $schedule['end_at_utc'] === null)) {
                 throw ValidationException::withMessages(['attendance_day_id' => 'Overtime eligibility for this work date requires an approved policy.']);
@@ -92,7 +96,11 @@ class OvertimeRequestService
             }
 
             $rows = [];
-            $eligible = 0;
+            // C5: aggregate eligible/recorded SECONDS across sessions and
+            // floor once, so 90s + 90s is 3 eligible minutes (not 1+1)
+            // and a 30s-before + 30s-after session is 1 minute (not 0).
+            $eligibleSeconds = 0;
+            $recordedSeconds = 0;
             $first = null;
             $last = null;
             $scheduledStart = $wholeDayOutsideShift ? null : CarbonImmutable::parse($schedule['start_at_utc'])->utc();
@@ -118,12 +126,15 @@ class OvertimeRequestService
                         $breakSeconds += CarbonImmutable::parse($break['ended_at_utc'])->utc()->getTimestamp()
                             - CarbonImmutable::parse($break['started_at_utc'])->utc()->getTimestamp();
                     }
-                    $sessionEligible = intdiv(max(0, $out->getTimestamp() - $in->getTimestamp() - $breakSeconds), 60);
+                    $sessionEligibleSeconds = max(0, $out->getTimestamp() - $in->getTimestamp() - $breakSeconds);
+                    $sessionEligible = intdiv($sessionEligibleSeconds, 60);
                     $evidence = [
                         'before_shift_minutes' => 0,
                         'after_shift_minutes' => $sessionEligible,
                         'total_recorded_minutes' => $sessionEligible,
                         'eligible_minutes' => $sessionEligible,
+                        'total_recorded_seconds' => $sessionEligibleSeconds,
+                        'eligible_seconds' => $sessionEligibleSeconds,
                     ];
                     $segmentStart = $in;
                     $segmentEnd = $out;
@@ -144,23 +155,26 @@ class OvertimeRequestService
                     // double-count). A session entirely before shift start
                     // (01:00-03:00) or crossing midnight (21:00-01:00 on
                     // the start day) claims all its outside-shift minutes.
-                    $sessionEligible = ($beforeShiftEnabled ? $evidence['before_shift_minutes'] : 0)
-                        + ($afterShiftEnabled ? $evidence['after_shift_minutes'] : 0);
+                    $sessionEligibleSeconds = ($beforeShiftEnabled ? $evidence['before_shift_seconds'] : 0)
+                        + ($afterShiftEnabled ? $evidence['after_shift_seconds'] : 0);
+                    $sessionEligible = intdiv($sessionEligibleSeconds, 60);
                     $evidence['eligible_minutes'] = $sessionEligible;
-                    $segmentStart = $beforeShiftEnabled && $evidence['before_shift_minutes'] > 0
+                    $evidence['eligible_seconds'] = $sessionEligibleSeconds;
+                    $segmentStart = $beforeShiftEnabled && $evidence['before_shift_seconds'] > 0
                         ? $in
                         : ($in < $scheduledEnd ? $scheduledEnd : $in);
-                    $segmentEnd = $afterShiftEnabled && $evidence['after_shift_minutes'] > 0
+                    $segmentEnd = $afterShiftEnabled && $evidence['after_shift_seconds'] > 0
                         ? $out
                         : ($out > $scheduledStart ? $scheduledStart : $out);
                 }
-                if ($sessionEligible === 0) {
+                if ($sessionEligibleSeconds === 0) {
                     throw ValidationException::withMessages(['attendance_session_ids' => 'Every submitted session must contain verified work outside office hours.']);
                 }
                 if ($evidence['total_recorded_minutes'] > 65535) {
                     throw ValidationException::withMessages(['attendance_session_ids' => 'A session exceeds the supported evidence duration.']);
                 }
-                $eligible += $sessionEligible;
+                $eligibleSeconds += $sessionEligibleSeconds;
+                $recordedSeconds += (int) $evidence['total_recorded_seconds'];
                 $first = $first === null || $segmentStart < $first ? $segmentStart : $first;
                 $last = $last === null || $segmentEnd > $last ? $segmentEnd : $last;
                 $rows[] = [$session, $evidence];
@@ -183,6 +197,17 @@ class OvertimeRequestService
                     $previousOut = CarbonImmutable::parse($session->check_out_at_utc)->utc();
                 }
             }
+            $eligible = intdiv($eligibleSeconds, 60);
+            if ($eligible === 0) {
+                throw ValidationException::withMessages(['attendance_session_ids' => 'Verified work outside office hours totals less than one minute.']);
+            }
+            // Per-session evidence rows must sum to the aggregate-floored
+            // totals: the rounding remainder lands on the last session.
+            $lastRow = array_key_last($rows);
+            $rows[$lastRow][1]['eligible_minutes'] += $eligible
+                - array_sum(array_map(static fn (array $row): int => (int) $row[1]['eligible_minutes'], $rows));
+            $rows[$lastRow][1]['total_recorded_minutes'] += intdiv($recordedSeconds, 60)
+                - array_sum(array_map(static fn (array $row): int => (int) $row[1]['total_recorded_minutes'], $rows));
             if ($eligible > 65535) {
                 throw ValidationException::withMessages(['requested_minutes' => 'Requested minutes must fit verified outside-shift evidence.']);
             }
@@ -276,6 +301,19 @@ class OvertimeRequestService
             if ($reviewer !== null && $reviewer['user_id'] !== (int) $actor->getKey()) {
                 $publisher->publish($reviewer['user_id'], 'overtime.submitted', 'overtime', 'overtime_request', (int) $request->getKey(),
                     'Overtime request pending', 'A request in your reporting scope needs review.', requiredPermission: $reviewer['permission']);
+            } else {
+                // C11: no assigned reviewer (or the only reviewer is the
+                // requester) — notify organisation-wide HR/Admin holders
+                // of review.all so the request never sits submitted with
+                // nobody told. They can decide via organisation scope.
+                foreach ($publisher->organizationReviewers('overtime.requests.review.all') as $fallbackId) {
+                    if ($fallbackId === (int) $actor->getKey()) {
+                        continue;
+                    }
+                    $publisher->publish($fallbackId, 'overtime.submitted', 'overtime', 'overtime_request', (int) $request->getKey(),
+                        'Overtime request pending', 'An overtime request has no assigned reviewer and needs organisation review.',
+                        requiredPermission: 'overtime.requests.review.all');
+                }
             }
 
             return $request;

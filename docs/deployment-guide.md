@@ -1,6 +1,6 @@
 # Deployment guide — EEV Workforce (HRMS)
 
-How to deploy this repo: a Laravel 11 API + React 19 SPA (same origin in
+How to deploy this repo: a Laravel 13 API + React 19 SPA (same origin in
 production) + an Electron desktop companion for Windows. Every command below
 is either copied from this repo's own `Dockerfile` / `docker/entrypoint.sh`
 or was run during the Aiven rehearsal verification (see "Evidence" notes).
@@ -10,10 +10,10 @@ Nothing here is a guess about the hosting.
 
 | Part | Code | Serves |
 |---|---|---|
-| Laravel API + Blade | `app/`, `routes/api.php`, `routes/web.php` | `POST /login`, `/api/v1/*`, `/iclock/*` (ADMS), `GET /activate-invitation` |
+| Laravel API + Blade | `app/`, `routes/api.php`, `routes/web.php` | `POST /login`, `/api/v1/*`, `/iclock/*` (ADMS). `GET /activate-invitation` is served by the SPA in deployed topology (Blade view only when Laravel serves directly) |
 | React SPA | `frontend/` (Vite build output copied to `public/`) | The 5 role portals (Admin, Manager, Team Leader, HR, Employee) |
 | Electron desktop | `desktop/` | Windows companion: idle detection, heartbeat, activity batches, auto-pair |
-| Database | Aiven MySQL 8, database `eev_workforce` (rehearsal) | 111 migration files at HEAD — verify schema with `php artisan migrate:status`, not a hard-coded table count |
+| Database | Aiven MySQL 8, database `eev_workforce` (rehearsal) | 122 migration files at HEAD (2026-12-16) — verify schema with `php artisan migrate:status`, not a hard-coded table count |
 | Mail | Hostinger SMTP (`smtp.hostinger.com:465`, SMTPS) or Hostinger Mail API | Invitations, password recovery, notifications |
 
 **Final production hosting is the Hostinger VPS** — see
@@ -33,9 +33,13 @@ truth for what is actually live.
 - An Aiven MySQL service and its Project CA certificate.
 - A Hostinger mailbox (SMTP) or a Hostinger Mail API token.
 - The Render service builds the image from `Dockerfile`:
-  - Frontend stage: `npm ci`, then `npm run build` (Vite). Build arg
-    `VITE_EEV_DESKTOP_DOWNLOAD_URL` embeds the public desktop-installer URL
-    into the SPA at build time.
+  - Frontend stage: `npm ci`, then `npm run build` (Vite). Build args
+    `VITE_EEV_DESKTOP_DOWNLOAD_URL` (installer URL),
+    `VITE_EEV_DESKTOP_CURRENT_VERSION` (outdated-companion prompt) and
+    optional `VITE_REALTIME_WS_URL` (unset = SSE fallback) embed into
+    the SPA at build time; all three are declared `ARG`s in the
+    Dockerfile. On Hostinger export them in the build command itself —
+    Vite does not load the repo-root `.env`.
   - Application stage: `DB_CONNECTION=sqlite composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader --no-scripts`, then `php artisan package:discover --ansi --no-interaction`.
   - The built SPA is copied to `public/` (`COPY --from=frontend-build ... /var/www/html/public/`).
 

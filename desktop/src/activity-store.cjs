@@ -103,6 +103,15 @@ class ActivityStore {
     // `intervals` is still a tampered replay (409).
     this.ensureColumn('reclassify_pending', 'INTEGER NOT NULL DEFAULT 0');
     this.database.exec(`CREATE INDEX IF NOT EXISTS activity_pending_lease ON activity_intervals(sync_state, offline_lease_id, id);`);
+    // D3 (2026-12-16): todaySummary/pendingSummary filter on
+    // started_at_utc; without this index every publish scanned the
+    // whole (never-pruned) history.
+    this.database.exec(`CREATE INDEX IF NOT EXISTS activity_started_at ON activity_intervals(started_at_utc, ended_at_utc);`);
+    // Summary cache (D3): snapshot() runs on every publish/IPC return.
+    // The summary only changes when interval rows change, so cache it
+    // keyed by a mutation version bumped by every write below.
+    this.dataVersion = 0;
+    this.summaryCache = null;
     // Paused-collection segments (2026-12-14): every non-collecting
     // stretch is recorded locally in a named bucket with its exact
     // reason code, so companion paused totals survive a restart and
@@ -129,6 +138,11 @@ class ActivityStore {
     this.recoverOpenPausedSegments();
   }
 
+  bumpDataVersion() {
+    this.dataVersion += 1;
+    this.summaryCache = null;
+  }
+
   ensureColumn(name, type) {
     const columns = this.database.prepare('PRAGMA table_info(activity_intervals)').all();
     if (!columns.some((column) => column.name === name)) {
@@ -137,6 +151,7 @@ class ActivityStore {
   }
 
   start({ sessionRef, state, connectivityState = 'unknown', startedAt, authorization }) {
+    this.bumpDataVersion();
     const insert = this.database.prepare(`
       INSERT INTO activity_intervals (
         sync_id, session_ref, server_session_id, work_mode_interval_id, offline_lease_id,
@@ -156,6 +171,7 @@ class ActivityStore {
   }
 
   touch(sessionRef, sampledAt) {
+    this.bumpDataVersion();
     return this.database.prepare(`
       UPDATE activity_intervals SET last_sampled_at_utc = ?
       WHERE session_ref = ? AND ended_at_utc IS NULL
@@ -187,6 +203,7 @@ class ActivityStore {
    * @returns {{flipped: number, split: number, skipped: number}}
    */
   reclassifyActiveSince(sessionRef, idleStartMs, chainHeadMs) {
+    this.bumpDataVersion();
     if (typeof sessionRef !== 'string' || !Number.isFinite(idleStartMs) || !Number.isFinite(chainHeadMs)) {
       return { flipped: 0, split: 0, skipped: 0 };
     }
@@ -264,6 +281,7 @@ class ActivityStore {
 
   /** Rows the server has confirmed as reclassified to idle. */
   clearReclassifyPending(syncIds) {
+    this.bumpDataVersion();
     if (!Array.isArray(syncIds) || syncIds.length === 0) return 0;
     const statement = this.database.prepare(`
       UPDATE activity_intervals SET reclassify_pending = 0
@@ -282,6 +300,7 @@ class ActivityStore {
   }
 
   end(sessionRef, endedAt, reason) {
+    this.bumpDataVersion();
     this.database.exec('BEGIN IMMEDIATE');
     try {
       const row = this.database.prepare(`
@@ -311,6 +330,7 @@ class ActivityStore {
   }
 
   recoverOpenIntervals() {
+    this.bumpDataVersion();
     const open = this.database.prepare(`
       SELECT sync_id, started_at_utc, last_sampled_at_utc FROM activity_intervals WHERE ended_at_utc IS NULL
     `).all();
@@ -341,12 +361,18 @@ class ActivityStore {
   }
 
   todaySummary(sinceUtcIso, untilUtcIso = new Date().toISOString(), idleThresholdSeconds = 300, sampleIntervalSeconds = 2) {
+    const cacheKey = [this.dataVersion, sinceUtcIso, untilUtcIso, idleThresholdSeconds, sampleIntervalSeconds].join('|');
+    if (this.summaryCache?.key === cacheKey) return { ...this.summaryCache.value };
+    // Lower bound keeps the started_at index range tight: no legitimate
+    // interval starts more than 48h before the day it overlaps (segment
+    // limit 240s, idle cap 3600s, recovered opens end at last sample).
+    const scanFloorIso = new Date(Date.parse(sinceUtcIso) - 48 * 60 * 60 * 1000).toISOString();
     const rows = this.database.prepare(`
       SELECT session_ref, state, connectivity_state, started_at_utc, last_sampled_at_utc, ended_at_utc, duration_seconds, end_reason, sync_state, sync_rejection, offline_lease_id, server_session_id
       FROM activity_intervals
-      WHERE started_at_utc < ?
+      WHERE started_at_utc < ? AND started_at_utc > ?
         AND COALESCE(ended_at_utc, last_sampled_at_utc) > ?
-    `).all(untilUtcIso, sinceUtcIso);
+    `).all(untilUtcIso, scanFloorIso, sinceUtcIso);
     const dayStartMs = Date.parse(sinceUtcIso);
     const dayEndMs = Date.parse(untilUtcIso);
     const thresholdMs = Number.isInteger(idleThresholdSeconds) && idleThresholdSeconds > 0
@@ -504,7 +530,9 @@ class ActivityStore {
     const total = activeSeconds + idleSeconds;
     const productivityPercent = total > 0 ? Math.round((activeSeconds / total) * 100) : null;
     const rejectedSeconds = Math.floor(rejectedMilliseconds / 1000);
-    return { activeSeconds, idleSeconds, unverifiedSeconds, pendingCount, syncedCount, rejectedCount, rejectedSeconds, productivityPercent };
+    const summary = { activeSeconds, idleSeconds, unverifiedSeconds, pendingCount, syncedCount, rejectedCount, rejectedSeconds, productivityPercent };
+    this.summaryCache = { key: cacheKey, value: summary };
+    return { ...summary };
   }
 
   /**
@@ -674,6 +702,7 @@ class ActivityStore {
   }
 
   markSynced(syncIds) {
+    this.bumpDataVersion();
     if (!Array.isArray(syncIds) || syncIds.length === 0) return 0;
     const statement = this.database.prepare(`
       UPDATE activity_intervals SET sync_state = 'synced'
@@ -692,6 +721,7 @@ class ActivityStore {
   }
 
   markRejected(syncIds, reason) {
+    this.bumpDataVersion();
     if (!Array.isArray(syncIds) || syncIds.length === 0) return 0;
     const safeReason = String(reason || 'The HRMS rejected this activity batch.').replace(/[\r\n\t]+/g, ' ').slice(0, 500);
     const statement = this.database.prepare(`
@@ -719,6 +749,37 @@ class ActivityStore {
       this.database.exec('ROLLBACK');
       throw error;
     }
+  }
+
+  /**
+   * Retention (D3): synced intervals and closed paused segments older
+   * than the cutoff are deleted so the local DB (and every scan) stays
+   * bounded. Pending and server-rejected rows are NEVER pruned here —
+   * pending must still sync (24h server age bound) and rejected rows
+   * are the local evidence Admin checks. Returns rows deleted.
+   */
+  pruneOldIntervals(cutoffUtcIso) {
+    if (!Number.isFinite(Date.parse(cutoffUtcIso ?? ''))) return 0;
+    this.bumpDataVersion();
+    let deleted = 0;
+    this.database.exec('BEGIN IMMEDIATE');
+    try {
+      deleted += this.database.prepare(`
+        DELETE FROM activity_intervals
+        WHERE sync_state = 'synced' AND reclassify_pending = 0
+          AND sync_rejection IS NULL
+          AND ended_at_utc IS NOT NULL AND ended_at_utc < ?
+      `).run(cutoffUtcIso).changes;
+      deleted += this.database.prepare(`
+        DELETE FROM paused_segments
+        WHERE ended_at_utc IS NOT NULL AND ended_at_utc < ?
+      `).run(cutoffUtcIso).changes;
+      this.database.exec('COMMIT');
+    } catch (error) {
+      this.database.exec('ROLLBACK');
+      throw error;
+    }
+    return deleted;
   }
 
   close() {

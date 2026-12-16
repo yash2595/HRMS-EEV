@@ -18,8 +18,14 @@ use Illuminate\Validation\ValidationException;
  * This window IS the common shift (2026-12-14 rule): every employee has one
  * common shift equal to the office hours and nobody assigns shifts. When no
  * setting is stored the default 09:00-18:00 Asia/Kolkata window applies, so
- * the login gate, clock-in and schedule resolution always agree. Weekends
- * are always outside office hours.
+ * the login gate, clock-in and schedule resolution always agree.
+ *
+ * Weekly off (C1, 2026-12-16 hardening): the common shift works
+ * Monday-Saturday; SUNDAY is the only weekly off (CommonShiftSync /
+ * handbook). Saturday inside office hours is a normal working day:
+ * geofence applies and the time is not overtime. (Previously this
+ * used Carbon isWeekend(), so Saturday bypassed the geofence and was
+ * flagged overtime while schedule/leave treated it as working.)
  */
 class OfficeHoursSetting
 {
@@ -95,7 +101,7 @@ class OfficeHoursSetting
     public function isInsideOfficeHours(CarbonImmutable $at, array $setting): bool
     {
         $local = $at->setTimezone($setting['timezone']);
-        if ($local->isWeekend()) {
+        if ($local->dayOfWeek === CarbonImmutable::SUNDAY) {
             return false;
         }
         $minutes = ((int) $local->format('H')) * 60 + (int) $local->format('i');

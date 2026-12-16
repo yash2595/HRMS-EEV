@@ -339,18 +339,35 @@ class EmployeeDriveSyncTest extends TestCase
 
     public function test_admin_routes_registered_and_no_employee_drive_route(): void
     {
-        $names = collect(Route::getRoutes()->getRoutes())->map(fn ($route) => $route->getName())->filter()->all();
+        // Per-route middleware assertion (2026-12-16 hardening): EVERY
+        // Drive route — including oauth.disconnect, previously omitted
+        // from this list — must carry the Admin-only permission gate,
+        // not just exist under an admin-looking URI.
+        $routes = collect(Route::getRoutes()->getRoutes());
+        $byName = $routes->filter(fn ($route) => $route->getName() !== null)
+            ->keyBy(fn ($route) => $route->getName());
         foreach (['api.v1.admin.drive-sync.overview', 'api.v1.admin.drive-sync.settings',
             'api.v1.admin.drive-sync.settings.update', 'api.v1.admin.drive-sync.test',
             'api.v1.admin.drive-sync.oauth.connect', 'api.v1.admin.drive-sync.oauth.callback',
+            'api.v1.admin.drive-sync.oauth.disconnect',
             'api.v1.admin.drive-sync.employee', 'api.v1.admin.drive-sync.provision',
             'api.v1.admin.drive-sync.retry'] as $name) {
-            $this->assertContains($name, $names);
+            $this->assertTrue($byName->has($name), "Drive route missing: {$name}");
+            $this->assertContains(
+                'permission:system.configuration.manage',
+                $byName->get($name)->gatherMiddleware(),
+                "Drive route {$name} lacks the Admin-only permission middleware",
+            );
         }
-        $uris = collect(Route::getRoutes()->getRoutes())->map(fn ($route) => $route->uri())->all();
-        foreach ($uris as $uri) {
-            if (str_contains($uri, 'drive-sync')) {
-                $this->assertStringContainsString('admin/drive-sync', $uri, "Non-admin Drive route exists: {$uri}");
+        foreach ($routes as $route) {
+            if (str_contains($route->uri(), 'drive-sync')) {
+                $this->assertStringContainsString('admin/drive-sync', $route->uri(),
+                    "Non-admin Drive route exists: {$route->uri()}");
+                $this->assertContains(
+                    'permission:system.configuration.manage',
+                    $route->gatherMiddleware(),
+                    "Drive route {$route->uri()} lacks the Admin-only permission middleware",
+                );
             }
         }
     }

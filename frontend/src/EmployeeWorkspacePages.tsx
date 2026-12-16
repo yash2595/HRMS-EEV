@@ -1480,6 +1480,7 @@ function ExistingRequestActions({kind,requests,onDone}:{kind:string;requests:unk
   const timeline = Array.isArray(selected?.row.status_timeline)
     ? selected.row.status_timeline as Array<Record<string, unknown>> : [];
   const isLeave = kind === '/leave';
+  const requestKindLabel = kind === '/leave' ? 'leave' : kind === '/wfh' ? 'work-from-home' : kind === '/overtime' ? 'overtime' : kind === '/on-duty' ? 'official-duty' : 'meeting';
   const canEdit = isLeave && selected?.status === 'pending';
   const canRespond = isLeave && selected?.status === 'clarification_required';
   const leaveTypesQuery = useQuery({ queryKey: ['employee-request-options','leave'], enabled: isLeave && Boolean(id) && (canEdit || canRespond), queryFn: () => api<PageData>('/api/v1/leave/types') });
@@ -1521,12 +1522,12 @@ function ExistingRequestActions({kind,requests,onDone}:{kind:string;requests:unk
     </>}
     {canRespond&&<label>Response to the Team Lead<textarea required minLength={5} value={response} onChange={(e)=>setResponse(e.target.value)}/></label>}
     {timeline.length>0&&<div className="dashboard-group"><h3>Request status history</h3><ul>{timeline.map((event,index)=><li key={`${String(event.step_number)}-${index}`}>{formatEnumText(String(event.event_type??event.to_decision??'updated'))} · {String(event.occurred_at_utc??'')}{event.reason?` · ${String(event.reason)}`:''}</li>)}</ul></div>}
-    {selected?.status==='approved'&&<p className="form-note">This approved leave can only be cancelled through a Team Lead review and balance reversal.</p>}
+    {selected?.status==='approved'&&<p className="form-note">This approved {requestKindLabel} request can only be cancelled through a Team Lead review{isLeave ? ' and balance reversal' : ''}.</p>}
     {['pending','clarification_required','approved'].includes(selected?.status??'')&&<label>Cancellation reason<textarea value={reason} onChange={(e)=>setReason(e.target.value)}/></label>}
     <div className="employee-actions">
       {canEdit&&<button type="button" className="primary-button" disabled={mutation.isPending||!leaveForm.leave_type_id||!leaveForm.reason?.trim()} onClick={()=>mutation.mutate('edit')}>Save and resubmit</button>}
-      {['pending','clarification_required'].includes(selected?.status??'')&&<button type="button" className="secondary-button" disabled={!reason.trim()||mutation.isPending} onClick={()=>{if(window.confirm('Cancel this pending leave request?')) mutation.mutate('cancel')}}>Cancel request</button>}
-      {selected?.status==='approved'&&<button type="button" className="secondary-button" disabled={!reason.trim()||mutation.isPending} onClick={()=>{if(window.confirm('Request cancellation of this approved leave? Your Team Lead must review it.')) mutation.mutate('cancel')}}>Request cancellation</button>}
+      {['pending','clarification_required'].includes(selected?.status??'')&&<button type="button" className="secondary-button" disabled={!reason.trim()||mutation.isPending} onClick={()=>{if(window.confirm(`Cancel this pending ${requestKindLabel} request?`)) mutation.mutate('cancel')}}>Cancel request</button>}
+      {selected?.status==='approved'&&<button type="button" className="secondary-button" disabled={!reason.trim()||mutation.isPending} onClick={()=>{if(window.confirm(`Request cancellation of this approved ${requestKindLabel} request? Your Team Lead must review it.`)) mutation.mutate('cancel')}}>Request cancellation</button>}
       {canRespond&&<button type="button" className="primary-button" disabled={response.trim().length<5||mutation.isPending||!leaveForm.leave_type_id||!leaveForm.reason?.trim()} onClick={()=>mutation.mutate('clarification')}>Edit and resubmit</button>}
     </div>
   </>}{notice&&<p role={mutation.isError?'alert':'status'} className={mutation.isError?'status error':'status'}>{notice}</p>}</section>;

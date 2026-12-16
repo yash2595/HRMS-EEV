@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { activateInvitation, ApiError, api, createDesktopEnrollment, currentUser, mySessions, pauseCurrentTaskTimerOnTabExit, requestFirstLoginOtp, resetPassword, revokeAllMySessions, revokeDesktopDevice, revokeMyApiToken, revokeMyWebSession, safeDesktopDownloadUrl, safeDesktopLaunchUrl, safeDesktopPairUrl, safeDesktopShutdownUrl, signIn, switchWorkspace, verifyMfa } from './api';
+import { activateInvitation, ApiError, api, currentUser, mySessions, pauseCurrentTaskTimerOnTabExit, requestFirstLoginOtp, resetPassword, revokeAllMySessions, revokeDesktopDevice, revokeMyApiToken, revokeMyWebSession, safeDesktopDownloadUrl, safeDesktopLaunchUrl, safeDesktopPairUrl, safeDesktopShutdownUrl, signIn, switchWorkspace, verifyMfa } from './api';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -76,6 +76,26 @@ describe('central API client', () => {
       json: async () => ({ message: '   ' }),
     }));
     await expect(api('/api/v1/blank-error')).rejects.toMatchObject({
+      message: 'The server could not complete this request. Try again later.',
+    });
+  });
+
+  it('shows a friendly message for non-JSON errors (419 CSRF page, 502 proxy page)', async () => {
+    vi.stubGlobal('document', { cookie: '' });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false, status: 419, headers: { get: () => null },
+      json: async () => { throw new Error('not json'); },
+    }));
+    await expect(api('/api/v1/thing', { method: 'POST', body: '{}' })).rejects.toMatchObject({
+      status: 419,
+      message: 'Your session security token has expired. Refresh the page and try again.',
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false, status: 502, headers: { get: () => null },
+      json: async () => { throw new Error('not json'); },
+    }));
+    await expect(api('/api/v1/thing')).rejects.toMatchObject({
+      status: 502,
       message: 'The server could not complete this request. Try again later.',
     });
   });
@@ -237,22 +257,7 @@ describe('central API client', () => {
     expect(safeDesktopDownloadUrl(`https://drive.google.com.evil.invalid/uc?id=${driveId}&export=download`)).toBeNull();
   });
 
-  it('creates one-time desktop enrollment through the authenticated existing API', async () => {
-    vi.stubGlobal('document', { cookie: 'XSRF-TOKEN=csrf-value' });
-    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: {
-      device_id: 19, pairing_code: 'a'.repeat(64), expires_at_utc: '2026-12-04T10:05:00.000000Z',
-    } }) });
-    vi.stubGlobal('fetch', fetchMock);
-    const result = await createDesktopEnrollment('2f01ed5d-83b0-4d97-9ecf-60afcc6be6da');
-    expect(result.device_id).toBe(19);
-    expect(fetchMock).toHaveBeenCalledWith('/api/v1/desktop/enrollments', expect.objectContaining({
-      method: 'POST', credentials: 'same-origin',
-      headers: expect.objectContaining({ 'X-XSRF-TOKEN': 'csrf-value' }),
-    }));
-    expect(fetchMock.mock.calls[0][1].body).not.toContain('access_token');
-  });
-
-  it('exposes the server retry time when pairing is rate limited', async () => {
+  it('exposes the server retry time when a request is rate limited', async () => {
     vi.stubGlobal('document', { cookie: 'XSRF-TOKEN=csrf-value' });
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
       ok: false,
@@ -260,7 +265,7 @@ describe('central API client', () => {
       headers: { get: (name: string) => name === 'Retry-After' ? '42' : null },
       json: async () => ({ message: 'Too Many Attempts.' }),
     }));
-    await expect(createDesktopEnrollment('2f01ed5d-83b0-4d97-9ecf-60afcc6be6da'))
+    await expect(api('/api/v1/desktop/enrollments', { method: 'POST', body: '{}' }))
       .rejects.toMatchObject({ status: 429, retryAfterSeconds: 42 });
   });
 

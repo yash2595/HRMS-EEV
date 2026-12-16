@@ -47,7 +47,7 @@ import { DesktopOutdatedNotice } from './DesktopOutdatedNotice';
 import { ErrorBoundary } from './ErrorBoundary';
 import type { SessionExpiredDetail } from './api';
 
-// Hostinger production (hrms.e2vllp.com): the current installer (0.1.25,
+// Hostinger production (hrms.e2vllp.com): the current installer (0.1.26,
 // unsigned per Yash's explicit decision) is hosted same-origin at
 // /downloads/EEV-Workforce-Setup.exe, so the built-in default can never
 // silently hand employees the old Render-origin Drive installer if the

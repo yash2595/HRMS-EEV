@@ -2858,6 +2858,91 @@ class SystemWorkDesktopEnforcementTest extends TestCase
         $this->assertSame(0, DB::table('desktop_activity_intervals')->count());
     }
 
+    public function test_boundary_crossing_slice_is_clipped_not_rejected_whole(): void
+    {
+        // D7 (2026-12-16): slice crossing check-out keeps its
+        // pre-check-out portion; exact replay is a duplicate.
+        $fixture = $this->lateSyncFixture('clipcheckout');
+        $now = $fixture['now'];
+        DB::table('attendance_sessions')->where('id', $fixture['session_id'])
+            ->update(['check_out_at_utc' => $now->subMinutes(30)->format('Y-m-d H:i:s.u')]);
+        $uuid = (string) Str::uuid();
+        $payload = [
+            'attendance_session_id' => $fixture['session_id'],
+            'offline_lease' => $fixture['lease'],
+            'intervals' => [[
+                'client_event_uuid' => $uuid,
+                'activity_state' => 'system_active',
+                'connection_state' => 'offline',
+                'started_at_utc' => $now->subMinutes(32)->format('Y-m-d\TH:i:s.u\Z'),
+                'ended_at_utc' => $now->subMinutes(28)->format('Y-m-d\TH:i:s.u\Z'),
+            ]],
+        ];
+        $sync = fn (): array => app(\App\Services\Desktop\DesktopActivitySyncService::class)->sync(
+            $fixture['user']->fresh(),
+            \App\Models\DesktopDevice::query()->findOrFail($fixture['device_id']),
+            $payload,
+            303,
+        );
+        $result = $sync();
+        $this->assertSame([$uuid], $result['accepted_event_uuids']);
+        $row = DB::table('desktop_activity_intervals')->where('client_event_uuid', $uuid)->first();
+        $this->assertSame($now->subMinutes(32)->format('Y-m-d H:i:s'), CarbonImmutable::parse($row->started_at_utc)->format('Y-m-d H:i:s'));
+        $this->assertSame($now->subMinutes(30)->format('Y-m-d H:i:s'), CarbonImmutable::parse($row->ended_at_utc)->format('Y-m-d H:i:s'),
+            'clipped exactly at check-out: 120s kept, 120s after check-out dropped');
+        $replay = $sync();
+        $this->assertSame([$uuid], $replay['duplicate_event_uuids']);
+        $this->assertSame(1, DB::table('desktop_activity_intervals')->count());
+    }
+
+    public function test_break_crossing_slice_is_clipped_to_pre_break_portion(): void
+    {
+        // D7: slice crossing break start keeps pre-break seconds.
+        $fixture = $this->lateSyncFixture('clipbreak');
+        $now = $fixture['now'];
+        DB::table('attendance_break_sessions')->insert([
+            'attendance_session_id' => $fixture['session_id'],
+            'employee_id' => $fixture['employee_id'],
+            'break_type' => 'unscheduled',
+            'started_at_utc' => $now->subMinutes(80)->format('Y-m-d H:i:s.u'),
+            'ended_at_utc' => $now->subMinutes(70)->format('Y-m-d H:i:s.u'),
+            'status' => 'ended',
+        ]);
+        $result = $this->syncLateInterval($fixture, $now->subMinutes(82), $now->subMinutes(78));
+        $this->assertCount(1, $result['accepted_event_uuids']);
+        $row = DB::table('desktop_activity_intervals')->first();
+        $this->assertSame($now->subMinutes(82)->format('Y-m-d H:i:s'), CarbonImmutable::parse($row->started_at_utc)->format('Y-m-d H:i:s'));
+        $this->assertSame($now->subMinutes(80)->format('Y-m-d H:i:s'), CarbonImmutable::parse($row->ended_at_utc)->format('Y-m-d H:i:s'));
+    }
+
+    public function test_heartbeat_reuses_stable_lease_until_near_expiry(): void
+    {
+        // D1/D2: consecutive heartbeats return the identical lease
+        // (id + issued + expiry), so the desktop neither stops its
+        // interval nor rewrites credentials every 15s.
+        $now = CarbonImmutable::parse('2026-12-14T15:30:00Z'); // Mon 21:00 IST, after hours
+        CarbonImmutable::setTestNow($now);
+        \Carbon\Carbon::setTestNow($now);
+        $fixture = $this->bindingResilienceFixture('stablelease');
+        $this->putConfirmedBinding($fixture);
+        $this->leaseSession($fixture, $now, 'remote', 'SYSTEM_WORK');
+        $first = $this->leaseHeartbeat($fixture, $now);
+        $this->assertTrue($first['authorized_for_collection']);
+        $later = $now->addSeconds(15);
+        CarbonImmutable::setTestNow($later);
+        \Carbon\Carbon::setTestNow($later);
+        $second = $this->leaseHeartbeat($fixture, $later);
+        $this->assertSame($first['offline_authorization']['lease_id'], $second['offline_authorization']['lease_id']);
+        $this->assertSame($first['offline_authorization']['issued_at_utc'], $second['offline_authorization']['issued_at_utc']);
+        $this->assertSame($first['offline_authorization']['expires_at_utc'], $second['offline_authorization']['expires_at_utc']);
+        // Near expiry (<=90s left) a fresh lease is minted.
+        $nearExpiry = CarbonImmutable::parse($first['offline_authorization']['expires_at_utc'])->subSeconds(60);
+        CarbonImmutable::setTestNow($nearExpiry);
+        \Carbon\Carbon::setTestNow($nearExpiry);
+        $third = $this->leaseHeartbeat($fixture, $nearExpiry);
+        $this->assertNotSame($first['offline_authorization']['lease_id'], $third['offline_authorization']['lease_id']);
+    }
+
     public function test_duplicate_sync_batch_over_http_never_double_counts(): void
     {
         // E2E 2026-12-16 (Worker C): the duplicate-sync replay previously

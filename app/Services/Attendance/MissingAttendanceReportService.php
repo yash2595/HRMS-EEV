@@ -8,6 +8,7 @@ use App\Services\Employees\OfficeHoursSetting;
 use App\Services\Employees\OrganizationAudit;
 use App\Services\Employees\PolicySettings;
 use App\Support\RequestMemo;
+use App\Support\HolidayCalendar;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
@@ -217,13 +218,8 @@ class MissingAttendanceReportService
                 ->get(['attendance_day_id', 'exception_code'])
                 ->groupBy('attendance_day_id');
 
-        $holidays = RequestMemo::hasTable('holidays')
-            ? DB::table('holidays')->where('status', 'active')
-                ->whereBetween('holiday_date', [$from, $to])
-                ->pluck('holiday_date')
-                ->map(fn ($date): string => substr((string) $date, 0, 10))
-                ->flip()->all()
-            : [];
+        // C3: optional holidays do not suppress missing-attendance.
+        $holidays = HolidayCalendar::holidayDateSetBetween($from, $to);
 
         $leaves = RequestMemo::hasTable('leave_applications')
             ? DB::table('leave_applications')
@@ -256,7 +252,8 @@ class MissingAttendanceReportService
                 $onLeave = $leaves->get($employeeId, collect())
                     ->contains(fn (object $leave): bool => substr((string) $leave->starts_on, 0, 10) <= $date
                         && substr((string) $leave->ends_on, 0, 10) >= $date);
-                $isWorkingDay = ! CarbonImmutable::parse($date, $tz)->isWeekend()
+                // C1: Saturday is a working day; Sunday is the weekly off.
+                $isWorkingDay = ! CarbonImmutable::parse($date, $tz)->isSunday()
                     && ! isset($holidays[$date]) && ! $onLeave;
 
                 $issues = [];

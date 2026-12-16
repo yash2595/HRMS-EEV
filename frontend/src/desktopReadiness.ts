@@ -88,7 +88,7 @@ const HEARTBEAT_FUTURE_SKEW_SECONDS = 30;
  * bad env value can never nag every employee to "update".
  */
 export const CURRENT_EEV_DESKTOP_VERSION: string =
-  parseDesktopVersion(import.meta.env.VITE_EEV_DESKTOP_CURRENT_VERSION)?.raw ?? '0.1.25';
+  parseDesktopVersion(import.meta.env.VITE_EEV_DESKTOP_CURRENT_VERSION)?.raw ?? '0.1.26';
 
 /** Same-origin installer path on hrms.e2vllp.com (never a foreign host). */
 export const EEV_DESKTOP_DOWNLOAD_PATH = '/downloads/EEV-Workforce-Setup.exe';

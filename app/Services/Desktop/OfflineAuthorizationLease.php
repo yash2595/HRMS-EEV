@@ -10,10 +10,14 @@ class OfflineAuthorizationLease
     /** @param array{device_id: int, employee_id: int, system_access_session_id: int, attendance_session_id: int, attendance_day_id: int, work_mode_interval_id: int, issued_at_utc: string, expires_at_utc: string} $claims
      * @return array{lease_id: string, device_id: int, employee_id: int, system_access_session_id: int, attendance_session_id: int, attendance_day_id: int, work_mode_interval_id: int, issued_at_utc: string, expires_at_utc: string, signature: string}
      */
-    public function issue(array $claims): array
+    public function issue(array $claims, ?string $leaseId = null): array
     {
         $lease = [
-            'lease_id' => (string) Str::uuid(),
+            // D1/D2 (2026-12-16): heartbeat re-issues the SAME lease id
+            // until near expiry instead of minting a new UUID every 15s
+            // (which stopped the desktop interval, leaked seconds into
+            // unknown, and rewrote the credential file each heartbeat).
+            'lease_id' => $leaseId !== null && Str::isUuid($leaseId) ? $leaseId : (string) Str::uuid(),
             ...$claims,
         ];
         $lease['signature'] = $this->signature($lease);

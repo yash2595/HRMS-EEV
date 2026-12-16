@@ -19,6 +19,9 @@ const { runManualSync } = require('./manual-sync.cjs');
 const { nextHeartbeatDelayMs, shouldClearBoundSession, sessionIdToAdopt } = require('./heartbeat-policy.cjs');
 const { heartbeatWithAuthRecovery } = require('./heartbeat-auth-recovery.cjs');
 const { nextBackoffCap, jitteredBackoff } = require('./retry-backoff.cjs');
+const { SyncGate, retryDelayMs } = require('./sync-gate.cjs');
+const { applySyncConfirmation } = require('./sync-confirmation.cjs');
+const { SamplerController } = require('./sampler-controller.cjs');
 const { DesktopSessionLifecycle, startupAuthorizationIntent } = require('./session-lifecycle.cjs');
 const { shouldContinueForNewSession } = require('./session-shutdown.cjs');
 const { updateInstallBlockReason } = require('./update-install-gate.cjs');
@@ -76,10 +79,15 @@ let sessionLifecycle;
 let pairingLifecycle;
 let deviceUuid;
 let deviceUuidPath;
-let intervalTimer;
 let heartbeatTimer;
 let syncTimer;
-let syncRetryCapMs = INITIAL_SYNC_RETRY_MS;
+// D6: one shared gate for every automatic activity flush (heartbeat,
+// sync chain, state-flip) so backoff / 429 Retry-After cannot be
+// bypassed by the 15s heartbeat.
+const syncGate = new SyncGate({ initialMs: INITIAL_SYNC_RETRY_MS, maxMs: MAX_SYNC_RETRY_MS });
+// D6: cap POSTs per flush well under the route throttle (30/min) so
+// singleton decomposition of bad batches cannot 429-storm.
+const MAX_SYNC_REQUESTS_PER_FLUSH = 25;
 let heartbeatInFlight = false;
 const connectionHealth = new ConnectionHealth();
 let syncInFlight;
@@ -410,9 +418,10 @@ function saveCredentials(value = credentials) {
   if (value) credentialStore.save(value);
 }
 
+let lastSettingsJson = null;
 function saveSettings() {
   if (!settingsPath) return;
-  fs.writeFileSync(settingsPath, JSON.stringify({
+  const serialized = JSON.stringify({
     sampleIntervalSeconds,
     // Persist the business timezone only once the server has supplied it;
     // saving the startup default would freeze a guess as if confirmed.
@@ -426,7 +435,12 @@ function saveSettings() {
       serverSummaryFetchedAtUtc,
       serverSummaryDeviceId: credentials?.deviceId ?? null,
     } : {}),
-  }), { mode: 0o600 });
+  });
+  // D2: the summary fetch called this every ~30s even when nothing
+  // changed; skip the disk write when the content is identical.
+  if (serialized === lastSettingsJson) return;
+  lastSettingsJson = serialized;
+  fs.writeFileSync(settingsPath, serialized, { mode: 0o600 });
 }
 
 function clearServerSummary() {
@@ -501,12 +515,20 @@ function applyLease(lease, { allowExpiredLease = false } = {}) {
   if (!credentials || !validLease(lease, credentials.deviceId, { allowExpired: allowExpiredLease })
     || Number(lease.system_access_session_id) !== Number(credentials.systemAccessSessionId)
     || Number(lease.employee_id) !== Number(credentials.employeeId)) {
-    if (credentials) credentials.offlineAuthorization = null;
-    saveCredentials();
+    // D2: only rewrite the credential file when a stored lease is
+    // actually being cleared, not on every invalid heartbeat.
+    if (credentials?.offlineAuthorization) {
+      credentials.offlineAuthorization = null;
+      saveCredentials();
+    }
     engine.setEligibility({ authorized: false, connected: false, workMode: 'unknown' });
     return false;
   }
-  if (credentials.offlineAuthorization?.lease_id !== lease.lease_id) {
+  // D1/D2: the server now returns a stable lease until near expiry,
+  // and even a renewed lease only needs persisting when its identity
+  // changed — never encrypt+write+rename on every heartbeat.
+  if (credentials.offlineAuthorization?.lease_id !== lease.lease_id
+    || credentials.offlineAuthorization?.signature !== lease.signature) {
     credentials.offlineAuthorization = lease;
     saveCredentials();
   }
@@ -590,16 +612,14 @@ function sample() {
   publish();
 }
 
-let samplerIntervalSeconds = null;
+const sampler = new SamplerController({ sample });
 function resetSampler() {
   // Heating fix: heartbeat success used to reset the sampler (clear +
   // recreate + immediate sample/publish) every 15s. Only rebuild when
-  // the interval actually changed or no timer is running.
-  if (intervalTimer && samplerIntervalSeconds === sampleIntervalSeconds) return;
-  if (intervalTimer) clearInterval(intervalTimer);
-  samplerIntervalSeconds = sampleIntervalSeconds;
-  intervalTimer = setInterval(sample, sampleIntervalSeconds * 1000);
-  sample();
+  // the interval actually changed or no timer is running. The
+  // controller nulls its handle on stop (D5), so ensure() after an
+  // aborted quit genuinely restarts sampling.
+  sampler.ensure(sampleIntervalSeconds);
 }
 
 function buildWindow() {
@@ -691,7 +711,7 @@ function requestQuit(reason = 'application_exit', { clearSession = false } = {})
   if (shutdownPromise) return shutdownPromise;
   const closingGeneration = sessionGeneration;
   shutdownPromise = (async () => {
-    if (intervalTimer) clearInterval(intervalTimer);
+    sampler.stop();
     if (heartbeatTimer) clearTimeout(heartbeatTimer);
     if (syncTimer) clearTimeout(syncTimer);
     if (leaseExpiryTimer) clearTimeout(leaseExpiryTimer);
@@ -713,12 +733,18 @@ function requestQuit(reason = 'application_exit', { clearSession = false } = {})
       try { saveCredentials(); } catch {}
     }
 
-    try { await flushPending({ maxBatches: 1, timeoutMs: 8000 }); } catch {}
+    try { await flushPending({ maxBatches: 1, timeoutMs: 8000, force: true }); } catch {}
     if (shouldContinueForNewSession(closingGeneration, sessionGeneration, Number.isInteger(credentials?.systemAccessSessionId))) {
       pendingUpdateInstall = false;
       shutdownPromise = undefined;
+      // D5: the quit was aborted by a new portal session — restart
+      // EVERYTHING the quit path stopped, sampler first. Without this
+      // sampling never resumed (silent tracking stop).
+      resetSampler();
+      if (credentials?.offlineAuthorization) scheduleLeaseExpiry(credentials.offlineAuthorization);
       scheduleSync();
       scheduleHeartbeat(0);
+      publish({ force: true });
       return;
     }
     if (store && store.pendingBatches(MAX_LEASE_BATCH_SIZE).length > 0) {
@@ -923,11 +949,16 @@ function normalizeServerState(state) {
   return 'unknown';
 }
 
-async function flushPending({ maxBatches = MAX_BATCHES_PER_SYNC, timeoutMs = ACTIVITY_SYNC_TIMEOUT_MS } = {}) {
+async function flushPending({ maxBatches = MAX_BATCHES_PER_SYNC, timeoutMs = ACTIVITY_SYNC_TIMEOUT_MS, force = false } = {}) {
   if (!credentials?.accessToken) return 0;
   if (syncInFlight) return syncInFlight;
+  // D6: automatic flushes (heartbeat q15s, sync chain, state-flip)
+  // respect the shared backoff / Retry-After gate. Only explicit user
+  // sync and the quit flush force past it.
+  if (!syncGate.canFlush(Date.now(), { force })) return 0;
   syncInFlight = (async () => {
     let acknowledged = 0;
+    let requestsUsed = 0;
     // Any server-confirmed row (fresh sync or retroactive-idle
     // reclassification) changes the dashboard totals, so the KPI
     // summary is force-refreshed once the flush finishes.
@@ -938,6 +969,15 @@ async function flushPending({ maxBatches = MAX_BATCHES_PER_SYNC, timeoutMs = ACT
     // retries every row as a singleton, and only rows the server rejects
     // individually are marked rejected. Legitimate records still sync.
     const sendBatch = async (rows) => {
+      // D6 request budget: decomposition of bad batches must not emit
+      // ~100 POSTs against the 30/min route throttle. Rows not sent
+      // stay pending for the next flush — never marked rejected.
+      if (requestsUsed >= MAX_SYNC_REQUESTS_PER_FLUSH) {
+        const budgetError = new Error('Sync request budget reached for this flush.');
+        budgetError.syncBudgetExhausted = true;
+        throw budgetError;
+      }
+      requestsUsed += 1;
       const lease = JSON.parse(rows[0].offline_lease_json);
       // Retroactive idle (Dec 2026): already-synced rows flagged for
       // reclassify travel under the explicit `reclassifications` key — the
@@ -983,31 +1023,41 @@ async function flushPending({ maxBatches = MAX_BATCHES_PER_SYNC, timeoutMs = ACT
           store.markRejected(rows.map((row) => row.sync_id), error.code ? `[${error.code}] ${error.message}` : error.message);
           lastMessage = `${rows.length} activity record(s) were not accepted and are kept safely on this computer. Please inform your Team Lead/Admin so they can check — you do not need to re-enter anything.`;
           publish();
-          return 0;
+          // A definitively rejected row is progress (it leaves the
+          // pending queue), so later batches are not starved (D4).
+          return rows.length;
         }
         throw error;
       }
-      const confirmed = new Set([
-        ...(Array.isArray(result?.accepted_event_uuids) ? result.accepted_event_uuids : []),
-        ...(Array.isArray(result?.duplicate_event_uuids) ? result.duplicate_event_uuids : []),
-        // Retroactive idle: rows re-sent with state 'idle' under their
-        // original sync_id come back here once the server flips them.
-        ...(Array.isArray(result?.reclassified_event_uuids) ? result.reclassified_event_uuids : []),
-      ]);
-      const known = rows.filter((row) => confirmed.has(row.sync_id)).map((row) => row.sync_id);
-      if (known.length > 0) serverTotalsChanged = true;
-      const synced = store.markSynced(known);
-      if (Array.isArray(result?.reclassified_event_uuids) && result.reclassified_event_uuids.length > 0) {
-        store.clearReclassifyPending?.(result.reclassified_event_uuids);
-      }
-      return synced;
+      // D4: clear the reclassify flag for EVERY confirmed id (a lost
+      // reclassify response resends as duplicate) and count every
+      // confirmed row as progress, not only newly-synced ones.
+      const confirmation = applySyncConfirmation(store, rows, result);
+      if (confirmation.progress > 0) serverTotalsChanged = true;
+      return confirmation.progress;
     };
-    for (const [index, rows] of batches.entries()) {
-      if (index > 0) await new Promise((resolve) => setTimeout(resolve, 2200));
-      const synced = await sendBatch(rows);
-      acknowledged += synced;
-      if (synced === 0) break; // no progress: stop until next flush
+    let budgetExhausted = false;
+    try {
+      for (const [index, rows] of batches.entries()) {
+        if (index > 0) await new Promise((resolve) => setTimeout(resolve, 2200));
+        const progress = await sendBatch(rows);
+        acknowledged += progress;
+        if (progress === 0) break; // no progress: stop until next flush
+      }
+    } catch (error) {
+      if (error?.syncBudgetExhausted) {
+        budgetExhausted = true;
+        // Budget spent decomposing bad batches: pause automatic
+        // flushes briefly; remaining rows stay pending.
+        syncGate.recordFailure({ retryAfterSeconds: 60 });
+      } else {
+        // D6: any flush failure (incl. 429) arms the shared gate with
+        // backoff / Retry-After before the error propagates.
+        syncGate.recordFailure(error);
+        throw error;
+      }
     }
+    if (!budgetExhausted) syncGate.recordSuccess();
     if (serverTotalsChanged) void fetchServerSummary({ force: true });
     return acknowledged;
   })();
@@ -1201,10 +1251,10 @@ async function heartbeatNow() {
         : response?.work_state === 'system_work'
           ? (locationSampleRequired
             ? 'Clocked in to System Work (Office), but office location is not verified yet — enable location sharing below and stay inside the office geofence; tracking starts once location verifies.'
-            : 'Clocked in to System Work, but the server has not issued tracking permission yet; EEV retries every 5 seconds. If this stays over a minute, check your WFH approval covers right now (Remote/WFH) and that this computer’s clock is correct.')
+            : 'Clocked in to System Work, but the server has not issued tracking permission yet; EEV retries every 15 seconds. If this stays over a minute, check your WFH approval covers right now (Remote/WFH) and that this computer’s clock is correct.')
         : !Number.isInteger(credentials.systemAccessSessionId)
           ? 'EEV is online. Sign in to the portal with the same employee account; it will connect automatically. Clock in and select System Work to start tracking.'
-          : 'Portal linked, but not clocked in to System Work — select System Work (and Office or Remote/WFH) in the portal and click “Clock in”; tracking starts within about 10 seconds.';
+          : 'Portal linked, but not clocked in to System Work — select System Work (and Office or Remote/WFH) in the portal and click “Clock in”; tracking starts within about 15 seconds.';
     }
     publish();
     void pendingSync.then(() => publish());
@@ -1252,9 +1302,9 @@ function scheduleHeartbeat(delayMs = 0) {
       await heartbeatNow();
       heartbeatRetryCapMs = INITIAL_HEARTBEAT_RETRY_MS;
       if (credentials?.accessToken) scheduleHeartbeat(nextHeartbeatDelay());
-    } catch {
+    } catch (error) {
       if (credentials?.accessToken) {
-        const delay = jitteredBackoff(heartbeatRetryCapMs, INITIAL_HEARTBEAT_RETRY_MS, MAX_HEARTBEAT_RETRY_MS);
+        const delay = retryDelayMs(error, jitteredBackoff(heartbeatRetryCapMs, INITIAL_HEARTBEAT_RETRY_MS, MAX_HEARTBEAT_RETRY_MS));
         heartbeatRetryCapMs = nextBackoffCap(heartbeatRetryCapMs, INITIAL_HEARTBEAT_RETRY_MS, MAX_HEARTBEAT_RETRY_MS);
         scheduleHeartbeat(delay);
       }
@@ -1275,7 +1325,10 @@ function scheduleSync(delayMs = INITIAL_SYNC_RETRY_MS) {
         handleAuthorizationRevoked();
         return;
       }
-      const delay = jitteredBackoff(syncRetryCapMs, INITIAL_SYNC_RETRY_MS, MAX_SYNC_RETRY_MS);
+      const delay = Math.max(
+        retryDelayMs(error, jitteredBackoff(syncRetryCapMs, INITIAL_SYNC_RETRY_MS, MAX_SYNC_RETRY_MS)),
+        syncGate.waitMs(),
+      );
       syncRetryCapMs = nextBackoffCap(syncRetryCapMs, INITIAL_SYNC_RETRY_MS, MAX_SYNC_RETRY_MS);
       publish();
       scheduleSync(delay);
@@ -1436,7 +1489,7 @@ function registerIpc() {
   ipcMain.handle('desktop:sync-now', async (event) => {
     if (!isTrustedRenderer(event)) throw new Error('Untrusted renderer.');
     if (!credentials?.accessToken) throw new Error('Pair this desktop with the web portal before syncing.');
-    const syncResult = await runManualSync({ heartbeat: heartbeatNow, flushPending });
+    const syncResult = await runManualSync({ heartbeat: heartbeatNow, flushPending: () => flushPending({ force: true }) });
     if (syncResult.status === 'complete') {
       const syncedCount = syncResult.syncedCount;
       syncRetryCapMs = INITIAL_SYNC_RETRY_MS;
@@ -1537,6 +1590,10 @@ if (protocolRegistration.primary) {
       lastMessage = `Imported the existing pairing from the “${profileMigration.sourceProfile}” profile on this computer (copied ${profileMigration.copiedFiles.length} file(s); the original profile was left untouched). Sign in to the portal with the same employee account to connect.`;
     }
     store = new ActivityStore(path.join(userData, 'work-mode-activity.sqlite'));
+    // D3 retention: drop synced history older than 35 days at startup
+    // so the local DB and day scans stay bounded (pending/rejected
+    // rows are never pruned).
+    try { store.pruneOldIntervals(new Date(Date.now() - 35 * 24 * 60 * 60 * 1000).toISOString()); } catch {}
     pausedTracker = new PausedAccounting({
       persistence: {
         open: (segment) => store.openPausedSegment(segment),

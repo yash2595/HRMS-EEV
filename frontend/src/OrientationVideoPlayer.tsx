@@ -241,11 +241,11 @@ export function OrientationVideoPlayer({
     return () => window.removeEventListener('online', onOnline);
   }, [sessionId]);
 
-  // Pagehide beacon + visibility integrity pause
+  // Pagehide keepalive heartbeat + visibility integrity pause
   useEffect(() => {
     const onPageHide = () => {
       const el = videoRef.current;
-      if (!sessionId || !el || typeof navigator.sendBeacon !== 'function') return;
+      if (!sessionId || !el) return;
       const payload: OrientationHeartbeatPayload = {
         session_id: sessionId,
         seq: seqRef.current++,
@@ -260,7 +260,12 @@ export function OrientationVideoPlayer({
         client_mono: Math.round(performance.now()),
         events: [{ type: 'PAGE_HIDE', at_s: Math.floor(el.currentTime || 0) }],
       };
-      navigator.sendBeacon('/api/v1/onboarding/orientation/heartbeat', new Blob([JSON.stringify(payload)], { type: 'application/json' }));
+      // fetch keepalive, NOT navigator.sendBeacon: beacon cannot set the
+      // X-XSRF-TOKEN header, so the stateful Sanctum CSRF check 419'd and
+      // the final position + PAGE_HIDE event were silently dropped.
+      void api('/api/v1/onboarding/orientation/heartbeat', {
+        method: 'POST', keepalive: true, body: JSON.stringify(payload),
+      }).catch(() => {});
     };
 
     const pauseOnFocusLoss = () => {

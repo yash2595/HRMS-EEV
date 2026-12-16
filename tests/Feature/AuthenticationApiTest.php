@@ -1220,7 +1220,7 @@ class AuthenticationApiTest extends TestCase
         $this->assertContains('LOCATION_OUTSIDE_BOUNDARY', $reasons);
     }
 
-    public function test_login_location_decision_respects_weekend_holiday_optional_holiday_and_leave(): void
+    public function test_login_location_decision_respects_sunday_holiday_optional_holiday_and_leave(): void
     {
         [$user] = $this->createActiveEmployee('calendar-geofence@example.test');
         $user = User::query()->with('employee')->findOrFail($user->getKey());
@@ -1231,11 +1231,21 @@ class AuthenticationApiTest extends TestCase
         $decisions = app(\App\Services\Employees\LoginLocationDecisionService::class);
 
         try {
+            // C1: Saturday 09:00 IST is a working day — geofence applies.
             $saturday = CarbonImmutable::parse('2026-12-12T03:30:00Z');
             CarbonImmutable::setTestNow($saturday);
-            $this->assertSame('LOCATION_NOT_REQUIRED_OFF_HOURS', $decisions->decide($user, $request, $saturday, [
+            $saturdayDecision = $decisions->decide($user, $request, $saturday);
+            $this->assertSame('LOCATION_REQUIRED', $saturdayDecision['reason_code']);
+            $this->assertFalse($saturdayDecision['is_overtime']);
+
+            // Sunday 09:00 IST is the weekly off — no location, overtime.
+            $sunday = CarbonImmutable::parse('2026-12-13T03:30:00Z');
+            CarbonImmutable::setTestNow($sunday);
+            $sundayDecision = $decisions->decide($user, $request, $sunday, [
                 'latitude' => 0.0, 'longitude' => 0.0, 'accuracy_meters' => 5000.0, 'captured_at' => 'not-a-client-clock',
-            ])['reason_code']);
+            ]);
+            $this->assertSame('LOCATION_NOT_REQUIRED_OFF_HOURS', $sundayDecision['reason_code']);
+            $this->assertTrue($sundayDecision['is_overtime']);
 
             $workday = CarbonImmutable::parse('2026-12-09T03:30:00Z');
             CarbonImmutable::setTestNow($workday);

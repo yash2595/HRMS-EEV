@@ -31,7 +31,7 @@ class JwtTokenController extends Controller
 
         $data = $request->validate([
             'abilities' => ['sometimes', 'array', 'max:20'],
-            'abilities.*' => ['string', 'max:64'],
+            'abilities.*' => ['string', 'max:64', \Illuminate\Validation\Rule::in((array) config('auth-security.jwt.allowed_abilities', ['read:me']))],
             'expires_in_seconds' => ['sometimes', 'integer', 'min:60', 'max:86400'],
         ]);
 

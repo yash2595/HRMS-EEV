@@ -103,7 +103,7 @@ function serverSummaryIsStale({ fetchedAtUtc, fetchFailed, nowMs = Date.now() } 
 }
 
 /**
- * Heartbeat runs every 5–15s; the summary fetch is throttled to at
+ * Heartbeat runs every 15s; the summary fetch is throttled to at
  * most once per 30s (attempt-based, so a failing endpoint is not
  * hammered). A successful pending-sync flush forces an immediate
  * refresh so the cards and dashboard converge right after sync.

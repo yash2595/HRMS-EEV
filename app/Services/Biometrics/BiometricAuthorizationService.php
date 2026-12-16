@@ -51,7 +51,8 @@ class BiometricAuthorizationService
             }
 
             if ($hasDepartmentScope) {
-                $departmentOffices = $this->departmentOfficeIds((int) $employee->designation->department_id);
+                // C4: soft-deleted designation -> no department scope.
+                $departmentOffices = $this->departmentOfficeIds((int) ($employee->designation?->department_id ?? 0));
                 $method = $hasCondition ? 'orWhereIn' : 'whereIn';
                 $scope->{$method}('office_id', $departmentOffices);
                 $hasCondition = true;
@@ -93,6 +94,7 @@ class BiometricAuthorizationService
         }
 
         if ($this->hasActivePermission($actor, $permissionPrefix.'.department')
+            && $employee->designation?->department_id !== null
             && $this->departmentOfficeIds((int) $employee->designation->department_id)
                 ->whereRaw('('.$this->officeAssignments->officeIdSql('employees', 'UTC_TIMESTAMP(6)').') = ?', [$office->id])
                 ->exists()) {
@@ -126,8 +128,9 @@ class BiometricAuthorizationService
         }
 
         $actorEmployee = $this->activeEmployeeFor($actor);
-        $targetDepartmentId = (int) $target->designation->department_id;
-        $actorDepartmentId = (int) $actorEmployee->designation->department_id;
+        // C4: null (soft-deleted designation) never equals a department.
+        $targetDepartmentId = $target->designation?->department_id === null ? null : (int) $target->designation->department_id;
+        $actorDepartmentId = $actorEmployee->designation?->department_id === null ? null : (int) $actorEmployee->designation->department_id;
         $targetIsAtDeviceOffice = $this->officeAssignments->officeIdAt($target, ($at ?? CarbonImmutable::now('UTC'))->utc()) === (int) $device->office_id;
 
         if ($this->hasActivePermission($actor, $permissionPrefix.'.office')
@@ -138,6 +141,7 @@ class BiometricAuthorizationService
 
         if ($this->hasActivePermission($actor, $permissionPrefix.'.department')
             && $targetIsAtDeviceOffice
+            && $actorDepartmentId !== null
             && $actorDepartmentId === $targetDepartmentId) {
             return;
         }

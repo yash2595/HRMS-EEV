@@ -25,6 +25,9 @@ coverage/
 .phpunit.result.cache
 public/hot
 public/build/
+# A locally present installer must never bake into the image and shadow
+# the hosted-installer redirect; publish it deliberately, not by copy.
+public/downloads/*.exe
 
 # Never package local employee files or runtime state.
 storage/logs/

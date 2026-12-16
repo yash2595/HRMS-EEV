@@ -9,7 +9,10 @@ test('heating fix: publish coalesced, waiting heartbeat gentle, failure backoff 
   assert.match(main, /WAITING_FOR_WORK_HEARTBEAT_MS = 15000/);
   assert.match(main, /MAX_HEARTBEAT_RETRY_MS = 300000/);
   assert.match(main, /visible \? 5000 : 30000/);
-  assert.match(main, /samplerIntervalSeconds === sampleIntervalSeconds/);
+  // Sampler rebuild dedupe lives in SamplerController (D5): ensure()
+  // no-ops when the interval is unchanged, restarts after stop().
+  assert.match(read('sampler-controller.cjs'), /this\.intervalSeconds === intervalSeconds/);
+  assert.match(main, /sampler\.ensure\(sampleIntervalSeconds\)/);
   assert.match(main, /lastTraySignature/);
   assert.doesNotMatch(main, /onSessionEnded: \(\) => requestQuit/);
 });

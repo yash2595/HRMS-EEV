@@ -3,10 +3,10 @@
 namespace App\Services\Employees;
 
 use App\Models\Employee;
+use App\Support\HolidayCalendar;
 use App\Models\User;
 use App\Services\Shifts\WorkScheduleResolver;
 use Carbon\CarbonImmutable;
-use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
@@ -471,9 +471,12 @@ class LeaveApplicationService
             && $rangeStart < CarbonImmutable::parse($today, $timezone)->addDays($noticeDays)->toDateString()) {
             throw ValidationException::withMessages(['starts_on' => 'This leave type must be requested with the configured advance notice.']);
         }
+        // C7: calendar-month tenure (Jan 31 + 1 month = Feb 28 eligible),
+        // not float diffInMonths which deferred month-end joiners.
         if ($employee->employment_started_at === null || $rangeStart < $employee->employment_started_at->toDateString()
             || CarbonImmutable::parse($employee->employment_started_at->toDateString(), $timezone)
-                ->diffInMonths(CarbonImmutable::parse($rangeStart, $timezone), true) < (int) $rule->minimum_service_months) {
+                ->addMonthsNoOverflow((int) $rule->minimum_service_months)
+                ->greaterThan(CarbonImmutable::parse($rangeStart, $timezone))) {
             throw ValidationException::withMessages(['starts_on' => 'The employee does not meet the approved service-tenure rule.']);
         }
 
@@ -741,9 +744,8 @@ class LeaveApplicationService
         $instant = CarbonImmutable::parse($date.' 12:00:00', $timezone)->utc();
         $officeId = $this->offices->officeIdAt($employee, $instant);
 
-        return DB::table('holidays')->where('holiday_date', $date)->where('status', 'active')
-            ->where(fn (Builder $query) => $query->whereNull('office_id')->when($officeId !== null,
-                fn (Builder $scoped) => $scoped->orWhere('office_id', $officeId)))->exists();
+        // C3: optional holidays are working days for leave counting too.
+        return HolidayCalendar::isHolidayForOffice($date, $officeId);
     }
 
     private function reserve(int $employeeId, array $context): void

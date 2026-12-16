@@ -7,6 +7,13 @@ WORKDIR /build/frontend
 # frontend stage before running the production build.
 ARG VITE_EEV_DESKTOP_DOWNLOAD_URL
 ENV VITE_EEV_DESKTOP_DOWNLOAD_URL=$VITE_EEV_DESKTOP_DOWNLOAD_URL
+# Same for the current-desktop-version outdated prompt and the optional
+# realtime WebSocket URL: without these ARGs the env knobs were dead and
+# only the code default in desktopReadiness.ts ever reached the bundle.
+ARG VITE_EEV_DESKTOP_CURRENT_VERSION
+ENV VITE_EEV_DESKTOP_CURRENT_VERSION=$VITE_EEV_DESKTOP_CURRENT_VERSION
+ARG VITE_REALTIME_WS_URL
+ENV VITE_REALTIME_WS_URL=$VITE_REALTIME_WS_URL
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
 COPY frontend/ ./
@@ -18,12 +25,14 @@ RUN npm run build
 FROM php:8.3-apache-bookworm AS application
 
 # Render mounts Docker secret files for group 1000; Apache reads them as www-data.
+# Extensions include intl + exif so the image really mirrors the list in
+# HOSTINGER-DEPLOY-NOTES.md section 1 (D12).
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libonig-dev libxml2-dev libpng-dev libjpeg-dev libzip-dev unzip \
+    && apt-get install -y --no-install-recommends libonig-dev libxml2-dev libpng-dev libjpeg-dev libzip-dev libicu-dev unzip \
     && (getent group 1000 >/dev/null || groupadd --gid 1000 render-secrets) \
     && usermod --append --groups 1000 www-data \
     && docker-php-ext-configure gd --with-jpeg \
-    && docker-php-ext-install -j"$(nproc)" bcmath gd mbstring opcache pdo_mysql xml zip \
+    && docker-php-ext-install -j"$(nproc)" bcmath exif gd intl mbstring opcache pdo_mysql xml zip \
     && a2enmod rewrite headers setenvif deflate \
     && mkdir -p /usr/local/share/eev \
     && printf 'Listen __PORT__\n' > /usr/local/share/eev/ports.conf.template \

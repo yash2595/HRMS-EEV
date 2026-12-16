@@ -3,6 +3,7 @@
 namespace App\Services\Attendance;
 
 use App\Support\RequestMemo;
+use App\Support\HolidayCalendar;
 
 use App\Models\AttendanceDay;
 use App\Models\Employee;
@@ -766,15 +767,8 @@ class AdminAttendanceVisibilityService
                 ->groupBy('employee_id')
             : collect();
 
-        $holidays = RequestMemo::hasTable('holidays')
-            ? DB::table('holidays')
-                ->where('status', 'active')
-                ->whereBetween('holiday_date', [$from, $to])
-                ->pluck('holiday_date')
-                ->map(fn ($d) => substr((string) $d, 0, 10))
-                ->flip()
-                ->all()
-            : [];
+        // C3: optional holiday = working day (Absent, not Holiday).
+        $holidays = HolidayCalendar::holidayDateSetBetween($from, $to);
 
         // Tracked idle per session for the allowed-idle flag. Guarded:
         // minimal/legacy schemas without desktop telemetry simply have
@@ -858,7 +852,8 @@ class AdminAttendanceVisibilityService
                 $hasWfh = $wfh->get($empId, collect())->contains(fn (object $w) => CarbonImmutable::parse($w->starts_at_utc, 'UTC')->lessThanOrEqualTo($dayEndUtc) && CarbonImmutable::parse($w->ends_at_utc, 'UTC')->greaterThanOrEqualTo($dayStartUtc));
                 $hasOd = $od->get($empId, collect())->contains(fn (object $o) => CarbonImmutable::parse($o->starts_at_utc, 'UTC')->lessThanOrEqualTo($dayEndUtc) && CarbonImmutable::parse($o->ends_at_utc, 'UTC')->greaterThanOrEqualTo($dayStartUtc));
                 $isHoliday = isset($holidays[$date]);
-                $isWeekend = CarbonImmutable::parse($date, $tz)->isWeekend();
+                // C1: Saturday is a working day; only Sunday is 'Weekend'.
+                $isWeekend = CarbonImmutable::parse($date, $tz)->isSunday();
 
                 $status = match (true) {
                     $daySessions->isNotEmpty() && ($firstSession->work_mode === 'remote' || $hasWfh) => 'WFH',

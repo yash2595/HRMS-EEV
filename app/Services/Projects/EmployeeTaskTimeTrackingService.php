@@ -403,8 +403,11 @@ class EmployeeTaskTimeTrackingService
             return null;
         }
         $at = $at->utc();
+        // C12: same-instant close normalizes to start + 1 microsecond
+        // so clock-out/break boundaries never fail on a task timer
+        // started in the same instant.
         if ($at->lessThanOrEqualTo($interval->started_at_utc)) {
-            throw new ConflictHttpException('The authorization boundary does not follow the task timer start.');
+            $at = CarbonImmutable::parse($interval->started_at_utc, 'UTC')->addMicrosecond();
         }
         $eventId = $this->systemEventId((int) $interval->id, $reason, $at);
         $hash = hash('sha256', json_encode([

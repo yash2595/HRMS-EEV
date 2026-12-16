@@ -7,7 +7,11 @@ return [
     // installer is hosted on Drive), GET that path redirects here instead
     // of returning the SPA shell. On Hostinger the real file is served
     // directly and this is unused.
-    'installer_download_url' => env('EEV_DESKTOP_INSTALLER_DOWNLOAD_URL', env('VITE_EEV_DESKTOP_DOWNLOAD_URL')),
+    // Server-side only. Do NOT fall back to VITE_EEV_DESKTOP_DOWNLOAD_URL:
+    // that is a build-time frontend value (production = the relative
+    // /downloads/... path), which can never satisfy the https:// redirect
+    // check in routes/web.php and made this fallback silently dead.
+    'installer_download_url' => env('EEV_DESKTOP_INSTALLER_DOWNLOAD_URL'),
     // The middleware still limits this opt-in to local app env + loopback host/peer.
     // Preserve the older env name while honoring the documented EEV-specific flag.
     'allow_loopback_http' => filter_var(env('EEV_DESKTOP_ALLOW_LOOPBACK_HTTP', false), FILTER_VALIDATE_BOOL)

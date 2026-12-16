@@ -56,7 +56,9 @@ class AttendanceScheduleContextResolver
                 && $previous['schedule']['timezone'] === $timezoneName
                 && $previous['overnight']
                 && $instantUtc->greaterThanOrEqualTo(CarbonImmutable::parse($previous['start_at_utc'])->utc())
-                && $instantUtc->lessThanOrEqualTo(CarbonImmutable::parse($previous['end_at_utc'])->utc())) {
+                // C10: shift end is EXCLUSIVE — the exact end instant
+                // belongs to the new day, not the previous overnight shift.
+                && $instantUtc->lessThan(CarbonImmutable::parse($previous['end_at_utc'])->utc())) {
                 $this->assertScheduleTimesAreUnambiguous($previous);
 
                 return $previous;
@@ -108,13 +110,35 @@ class AttendanceScheduleContextResolver
 
         $shift = $day->shift;
         if ($shift === null) {
-            $resolved = $this->schedules->resolve($employee, $workDate);
+            // C10: a stored day with no shift IS the weekly-off truth
+            // for that date. Re-resolving against today's pattern
+            // returned null (policy failure) after the pattern changed.
+            $localDate = CarbonImmutable::parse($workDate, new DateTimeZone($timezoneName));
 
-            return $resolved !== null
-                && $resolved['schedule']['timezone'] === $timezoneName
-                && $resolved['is_weekly_off']
-                    ? $resolved
-                    : null;
+            return [
+                'employee_id' => (int) $employee->getKey(),
+                'work_date' => $workDate,
+                'work_timezone' => $timezoneName,
+                'day_of_week' => $localDate->dayOfWeek,
+                'weekday_name' => $localDate->format('l'),
+                'schedule' => [
+                    'id' => null,
+                    'code' => 'COMMON-WEEK',
+                    'version' => 1,
+                    'name' => 'Common shift (office hours)',
+                    'timezone' => $timezoneName,
+                ],
+                'assignment' => null,
+                'is_common_shift' => true,
+                'is_weekly_off' => true,
+                'overnight' => false,
+                'shift' => null,
+                'shift_intervals' => [],
+                // Both bounds null: a weekly-off day has no shift
+                // window (calculateActivity requires paired bounds).
+                'start_at_utc' => null,
+                'end_at_utc' => null,
+            ];
         }
 
         $timezone = new DateTimeZone($timezoneName);

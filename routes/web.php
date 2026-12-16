@@ -32,8 +32,13 @@ Route::prefix('iclock')->middleware('throttle:300,1')->group(function (): void {
 });
 
 Route::get('/activate-invitation', function () {
-    // Served by Laravel (not the React SPA) so the emailed activation link
-    // works even when the Vite frontend is not running. The page posts to
+    // Deployed topology truth (A-4): Apache/Nginx send GET
+    // /activate-invitation to the React SPA (index.html), which handles
+    // activation in production — this Laravel view is only reached when
+    // Laravel serves the request directly (php artisan serve / no SPA
+    // fallback). It is NOT a fallback for a missing frontend build:
+    // deploy verification must confirm public/index.html exists, or
+    // emailed activation links break. Both pages post to
     // POST /api/v1/invitations/activate with token/email/password.
     return view('auth.activate-invitation', [
         'otpRequired' => app(\App\Services\Auth\FirstLoginOtpService::class)->required(),
@@ -50,14 +55,17 @@ Route::get('/', function () {
 // shell — a download button returning HTML was the 2026-12-16 defect.
 Route::get('/downloads/EEV-Workforce-Setup.exe', function () {
     $file = public_path('downloads/EEV-Workforce-Setup.exe');
+    // Same filename every release: never let a browser/proxy serve a
+    // heuristically cached old installer after a same-name replacement.
+    $noStore = ['Cache-Control' => 'no-cache, no-store, must-revalidate', 'Pragma' => 'no-cache', 'Expires' => '0'];
     if (is_file($file)) {
-        return response()->download($file, 'EEV-Workforce-Setup.exe');
+        return response()->download($file, 'EEV-Workforce-Setup.exe', $noStore);
     }
     $url = (string) config('desktop.installer_download_url');
     if (str_starts_with($url, 'https://')) {
-        return redirect()->away($url);
+        return redirect()->away($url)->withHeaders($noStore);
     }
 
     return response('The desktop installer has not been published to this portal yet.', 404)
-        ->header('Content-Type', 'text/plain');
+        ->header('Content-Type', 'text/plain')->withHeaders($noStore);
 })->name('desktop.installer-download');

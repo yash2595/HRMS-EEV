@@ -13,7 +13,7 @@ class InitialOrganizationSetupService
     public function mayStart(User $user): bool
     {
         if (! app()->environment('local') || ! config('app.review_initial_admin_setup')
-            || ! $user->exists || ! $user->hasRole('Admin') || $user->employee === null
+            || ! $user->exists || ! $user->roles()->where('roles.name', 'Admin')->where('roles.guard_name', 'web')->exists() || $user->employee === null
             || $user->employee->status !== 'active' || $user->employee->archived_at !== null) {
             return false;
         }

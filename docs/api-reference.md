@@ -9,8 +9,9 @@ listed once — they map to the same controller method.
 
 ## Conventions
 
-- Base URL (local rehearsal): `http://127.0.0.1:8000`. Production: the Render
-  `APP_URL` (HTTPS). In production the React SPA is served from the same
+- Base URL (local rehearsal): `http://127.0.0.1:8000`. Production:
+  `https://hrms.e2vllp.com` (Hostinger VPS; Render is temporary testing
+  only). In production the React SPA is served from the same
   origin; in local dev Vite proxies `/api`, `/login`, `/logout`, `/sanctum`
   to `EEV_LARAVEL_PROXY_URL` (default `http://127.0.0.1:8001` — set it to the
   backend port for the demo).
@@ -24,6 +25,8 @@ listed once — they map to the same controller method.
   here — read the controller for exact field lists.
 - `throttle:10,1` = 10 requests per minute.
 - **Total routes documented: 546** (DELETE: 12, GET: 231, PATCH: 38, POST: 249, PUT: 16).
+  The full Laravel route table has 561 rows; the delta is package/health/
+  Sanctum routes and GET|HEAD method expansion not generated from `routes/`.
 
 ## Authentication & invitations (15 routes)
 

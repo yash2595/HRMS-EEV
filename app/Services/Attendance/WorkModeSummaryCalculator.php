@@ -343,13 +343,25 @@ class WorkModeSummaryCalculator
         $seconds = static fn (int $microseconds): int => intdiv($microseconds, 1_000_000);
         $policyExclusionReasons = array_map($seconds, $policyExclusionReasons);
 
-        $grossSec = $seconds($gross);
-        $breakSec = $seconds($breakSeconds);
-        $activeSec = $seconds($active);
-        $idleSec = $seconds($idle);
-        $offlineSec = $seconds($offline);
-        $nonSystemSec = $seconds($nonSystem);
-        $unknownSec = $seconds($net - $nonSystem - $active - $idle - $offline);
+        // C9 (2026-12-16 hardening): the partition buckets
+        // (break + active + idle + offline + non-system + unknown =
+        // gross) are converted from microseconds by largest-remainder
+        // allocation, so the reported whole seconds ALWAYS sum exactly
+        // to gross_recorded_seconds. Flooring each bucket independently
+        // could lose/gain a second against gross with sub-second
+        // boundaries, breaking the exact-seconds reconciliation.
+        $unknownMicros = max(0, $net - $nonSystem - $active - $idle - $offline);
+        [$breakSec, $activeSec, $idleSec, $offlineSec, $nonSystemSec, $unknownSec] =
+            self::allocateSeconds([$breakSeconds, $active, $idle, $offline, $nonSystem, $unknownMicros]);
+        $grossSec = $breakSec + $activeSec + $idleSec + $offlineSec + $nonSystemSec + $unknownSec;
+        $netSec = $grossSec - $breakSec;
+        // Observed partition reconciles against net minus non-system.
+        $observedUnclassifiedMicros = max(0, $net - $nonSystem - $observedActive - $observedIdle - $observedOffline);
+        [$observedActiveSec, $observedIdleSec, $observedOfflineSec, $observedUnclassifiedSec] =
+            self::allocateSeconds(
+                [$observedActive, $observedIdle, $observedOffline, $observedUnclassifiedMicros],
+                max(0, $netSec - $nonSystemSec),
+            );
 
         // Manual idle adjustment (audit #26): move seconds between idle and
         // unknown, clamped to what each bucket holds, so gross still
@@ -385,13 +397,13 @@ class WorkModeSummaryCalculator
 
         return [
             'gross_recorded_seconds' => $grossSec,
-            'net_recorded_seconds' => $seconds($net),
+            'net_recorded_seconds' => $netSec,
             'break_seconds' => $breakSec,
-            'system_work_seconds' => $seconds($system),
+            'system_work_seconds' => $activeSec + $idleSec + $offlineSec,
             'gross_recorded_seconds' => $grossSec,
-            'net_recorded_seconds' => $seconds($net),
+            'net_recorded_seconds' => $netSec,
             'break_seconds' => $breakSec,
-            'system_work_seconds' => $seconds($system),
+            'system_work_seconds' => $activeSec + $idleSec + $offlineSec,
             'system_active_seconds' => $activeSec,
             // Counted idle: raw idle after the admin manual adjustment (local
             // audit #26) AND after approved idle exclusions (PDF §8). With
@@ -408,10 +420,10 @@ class WorkModeSummaryCalculator
             'system_lock_seconds' => $lockSec,
             'offline_seconds' => $offlineSec,
             // Observed (pre-policy-gate) telemetry totals (remote fix 9aad133).
-            'observed_system_active_seconds' => $seconds($observedActive),
-            'observed_system_idle_seconds' => $seconds($observedIdle),
-            'observed_offline_seconds' => $seconds($observedOffline),
-            'observed_unclassified_seconds' => $seconds($net - $nonSystem - $observedActive - $observedIdle - $observedOffline),
+            'observed_system_active_seconds' => $observedActiveSec,
+            'observed_system_idle_seconds' => $observedIdleSec,
+            'observed_offline_seconds' => $observedOfflineSec,
+            'observed_unclassified_seconds' => $observedUnclassifiedSec,
             // Seconds of the legacy backfill projection that the
             // backdated-shape guard kept as (counted) active instead of
             // idle — the double-count this fix prevents, per day.
@@ -427,6 +439,41 @@ class WorkModeSummaryCalculator
             'recorded_outside_schedule_seconds' => $schedule === [] ? null : $seconds($net - $regular),
             'approved_overtime_seconds' => $approvedOvertimeMinutes * 60,
         ];
+    }
+
+    /**
+     * Largest-remainder conversion of microsecond buckets to whole
+     * seconds summing exactly to $targetSeconds (default: floor of
+     * the summed microseconds). Remainder seconds go to the buckets
+     * with the largest fractional parts, ties broken by bucket order.
+     *
+     * @param  list<int>  $microBuckets
+     * @return list<int>
+     */
+    private static function allocateSeconds(array $microBuckets, ?int $targetSeconds = null): array
+    {
+        $floors = array_map(static fn (int $micros): int => intdiv(max(0, $micros), 1_000_000), $microBuckets);
+        $target = $targetSeconds ?? intdiv(array_sum(array_map(static fn (int $m): int => max(0, $m), $microBuckets)), 1_000_000);
+        $remainder = $target - array_sum($floors);
+        if ($remainder <= 0) {
+            return array_values($floors);
+        }
+        $order = array_keys($microBuckets);
+        usort($order, static function (int $a, int $b) use ($microBuckets): int {
+            $fractionA = max(0, $microBuckets[$a]) % 1_000_000;
+            $fractionB = max(0, $microBuckets[$b]) % 1_000_000;
+
+            return $fractionB <=> $fractionA ?: $a <=> $b;
+        });
+        foreach ($order as $index) {
+            if ($remainder <= 0) {
+                break;
+            }
+            $floors[$index]++;
+            $remainder--;
+        }
+
+        return array_values($floors);
     }
 
     /** @param list<array{0: int, 1: int, 2: string|null, 3: string|null}> $connectedActive

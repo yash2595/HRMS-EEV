@@ -45,10 +45,14 @@ desktop companion + MySQL 8. PHP 8.3, Node 22 (build only), Composer 2.
   `EMPLOYEE_DOCUMENT_SCANNER_DATABASE=/var/lib/clamav` (verify both paths
   on the VPS), `EEV_SKIP_CLAMAV_SCAN=false`. Employee-document upload
   **fails closed** without a working scanner — that is deliberate.
-  (b) **Degraded mode (recorded decision only):** `EEV_SKIP_CLAMAV_SCAN=true`
-  disables malware scanning of uploaded employee documents entirely.
-  Temporary only, with an owner + date to install ClamAV; never a silent
-  permanent setting. Either way, test one document upload in section 8.
+  (b) **There is no degraded mode.** `EEV_SKIP_CLAMAV_SCAN=true` does
+  **not** disable scanning in production: outside local/testing the
+  scanner fails closed, so uploads are refused (503) with the flag on,
+  with it off and no scanner installed, and with stale signatures —
+  all three look identical to employees. The skip flag only works in
+  local/testing. So during a ClamAV outage the fix is to repair
+  ClamAV/freshclam; flipping the flag will not restore uploads.
+  Install ClamAV before go-live and test one document upload in §8.
 
 ## 2. Environment (`.env` on the server)
 
@@ -90,12 +94,15 @@ The table below is the checklist the template already implements:
 | `CORS_ALLOWED_ORIGINS` | `https://hrms.e2vllp.com` (same origin; no `*`, no localhost in production) |
 | `TRUSTED_PROXIES` | **Never `*`** — that makes `X-Forwarded-For` client-controlled and resets login throttling per spoofed IP. Blank/loopback (`127.0.0.1,::1`) when PHP is reached directly or via a same-host reverse proxy; otherwise list only the real proxy IPs/CIDRs. Loopback is always merged in by `bootstrap/app.php`. |
 | `VITE_EEV_DESKTOP_DOWNLOAD_URL` | **Build-time only.** Production value: `/downloads/EEV-Workforce-Setup.exe` (same-origin; the portal validator only accepts that exact same-origin path or an approved HTTPS/Drive URL). Host the rebuilt installer at `public/downloads/EEV-Workforce-Setup.exe` so it serves from `https://hrms.e2vllp.com/downloads/EEV-Workforce-Setup.exe`. Changing it needs a frontend rebuild + redeploy (§4), not just an env edit. Blank = built-in same-origin default `/downloads/EEV-Workforce-Setup.exe` in `frontend/src/App.tsx`. Publish the new SHA-256 (§5). |
+| `VITE_EEV_DESKTOP_CURRENT_VERSION` | **Build-time only** (`0.1.26`). Export it in the §4 build command (Vite does not load the repo-root `.env`); editing `.env` alone does nothing. Blank/invalid = `desktopReadiness.ts` default. Bump with each installer release. |
+| `VITE_REALTIME_WS_URL` | Optional build-time WebSocket URL. Leave unset in production = SSE fallback (default). Set only if a WS server is deployed behind TLS. |
+| `EEV_DESKTOP_INSTALLER_DOWNLOAD_URL` | Server-side fallback redirect (`https://` only) when `public/downloads/EEV-Workforce-Setup.exe` is absent. Blank on Hostinger (file hosted same-origin). |
 | `EEV_DESKTOP_ALLOW_LOOPBACK_HTTP` | `false` in production (plain-HTTP desktop pairing is a local-rehearsal allowance only) |
 | `JWT_SECRET` | Optional dedicated JWT signing key. Blank = HMAC-derived from `APP_KEY` (rotating `APP_KEY` then invalidates JWTs). Changing either invalidates existing JWTs. |
 | `AUTH_MFA_ENFORCE` / `AUTH_MFA_REQUIRED_ROLES` | Start `false` / `Admin,HR`; enrol-then-enforce per §9. |
 | `EEV_BOOTSTRAP_ADMIN_EMAIL` / `_NAME` / `_PASSWORD` | First-admin bootstrap (§3). Blank email/password = no admin created. Remove/rotate the password after first login. |
 | `EMPLOYEE_DOCUMENT_SCANNER_BINARY` / `_DATABASE` | Absolute paths to ClamAV binary + definitions. |
-| `EEV_SKIP_CLAMAV_SCAN` | Leave unset/`false`. `true` disables malware scanning of uploads — temporary recorded degraded mode only, never permanent. |
+| `EEV_SKIP_CLAMAV_SCAN` | Leave unset/`false`. `true` does NOT disable scanning in production — uploads fail closed (503) until a working ClamAV exists. Skip works in local/testing only. |
 | `WORKFORCE_BUSINESS_TIMEZONE` | `Asia/Kolkata` |
 
 ### 2.1 Mail: Hostinger SMTP vs Hostinger Mail API
@@ -118,7 +125,7 @@ The table below is the checklist the template already implements:
 On a **fresh, empty** production database, in this order:
 
 ```sh
-php artisan migrate --force          # schema (121 migration files at HEAD, 2026-12-16)
+php artisan migrate --force          # schema (122 migration files at HEAD, 2026-12-16; includes 2026_12_16_160000_add_created_by_to_leave_policies — MUST run on deploy)
 php artisan db:seed --force          # roles + permissions (DatabaseSeeder)
 php artisan eev:bootstrap-admin      # first Admin from EEV_BOOTSTRAP_ADMIN_*
 php artisan audit:verify-hash-chain --backfill   # once, chains legacy audit rows
@@ -137,11 +144,21 @@ php artisan audit:verify-hash-chain --backfill   # once, chains legacy audit row
 ```sh
 cd frontend
 npm ci
-VITE_EEV_DESKTOP_DOWNLOAD_URL='/downloads/EEV-Workforce-Setup.exe' npm run build
+rm -rf dist   # never reuse an old dist: a stale bundle ships the old portal
+VITE_EEV_DESKTOP_DOWNLOAD_URL='/downloads/EEV-Workforce-Setup.exe' \
+VITE_EEV_DESKTOP_CURRENT_VERSION='0.1.26' npm run build
 cd ..
+grep -r '0.1.26' frontend/dist/assets/*.js >/dev/null && echo 'bundle version OK'
 ```
 
-`npm run build` typechecks (`tsc --noEmit`) then emits `frontend/dist/`.
+`npm run build` typechecks (`tsc --noEmit`) then emits a fresh
+`frontend/dist/` (Vite empties the output dir, and the `rm -rf` above
+removes any stale pre-existing build — on 2026-12-16 a leftover `dist/`
+still contained the previous desktop version; never copy a `dist/` you
+did not just build, and run the grep check so the bundle provably
+carries the current version). The two `VITE_` values must be exported
+in the build command itself: Vite's root is `frontend/`, so the
+repo-root `.env` is never loaded by the build.
 Copy the **contents** of `frontend/dist/` into `public/`, **preserving**
 Laravel's `public/index.php` and `public/.htaccess` (Vite does not emit
 those; a blind `rsync --delete dist/ public/` would delete them and break
@@ -185,6 +202,10 @@ and `php artisan queue:restart` so workers pick up new code/config.
     `public/`; adjust app root / FPM socket / cert paths marked CHANGE).
   Deep-link refresh on a portal route must not 404, and a missing
   `/assets/*` file must 404 (not return the SPA shell).
+  `/activate-invitation` is an SPA route in this topology (the Laravel
+  Blade view of the same path is only reached when Laravel serves the
+  request directly, e.g. `php artisan serve`) — so `public/index.html`
+  from the §4 build MUST exist, or emailed activation links break.
 - **php.ini limits** (mirrors `Dockerfile`): `upload_max_filesize=100M`,
   `post_max_size=110M`, `max_execution_time=120`, `max_input_time=120`,
   opcache enabled. Also raise the web-server body limit to match
@@ -227,12 +248,11 @@ production you must:
      ```
      Production mode refuses to build unsigned (no publisher/cert = hard
      error). Artifact: `desktop/dist/EEV-Workforce-Setup.exe`.
-     Note: `desktop/src/release-config.cjs` still defaults
-     `PRODUCTION_API_ORIGIN` to the Render testing origin and the GitHub
-     workflow `.github/workflows/desktop-windows-release.yml` still sets
-     `EEV_API_BASE_URL=https://hrms-eev.onrender.com` — the explicit env
-     above overrides both; flip those defaults only as a deliberate
-     code change with its desktop tests.
+     Note: `desktop/src/release-config.cjs` defaults
+     `PRODUCTION_API_ORIGIN` to `https://hrms.e2vllp.com` and the GitHub
+     workflow `.github/workflows/desktop-windows-release.yml` also sets
+     `EEV_API_BASE_URL=https://hrms.e2vllp.com`; keep the explicit env
+     above anyway so the baked origin is never implicit.
    - **Unsigned interim build (only on Yash's explicit decision, as with
      the current employee installer):**
      ```powershell
@@ -247,21 +267,30 @@ production you must:
      "EEV Workforce Local Review") — employees must uninstall/re-pair;
      pairing credentials do not migrate between identities. SmartScreen
      "More info → Run anyway" applies. (`cloud-review` mode is pinned to
-     the Render origin in code and must NOT be used for Hostinger.)
-   > **Installer artifact (built 2026-12-16 for hrms.e2vllp.com):**
-   > file name: `EEV-Workforce-Setup-hrms-e2vllp-0.1.25.exe`, version
-   > 0.1.25, size: 158,525,410 bytes, SHA-256 4d045b6f2eee3fcafb9b045880950751e8d75ef29f2946e15a2bee45632c075a (heating/flap fix),
-   > Baked API origin verified in packaged app: `https://hrms.e2vllp.com`
-   > (zero Render origin). Copy this file to
-   > `public/downloads/EEV-Workforce-Setup.exe` on the VPS; employees/IT
-   > verify SHA-256 against this slot before publishing.
+     `https://hrms.e2vllp.com` in code with a separate app identity;
+     the shipped 0.1.26 domain artifact above is the `review` build.)
+   > **Installer artifact (0.1.26, for hrms.e2vllp.com):**
+   > file name: `EEV-Workforce-Setup-hrms-e2vllp-0.1.26.exe`, version
+   > 0.1.26, **158,529,510 bytes**, SHA-256
+   > `20ff9cbe743a1b40419b64e945594abb247fe09b0e37a79bdb37dae8beca0a1c`.
+   > Baked API origin verified in packaged app (`app.asar`
+   > `eevApiBaseUrl`): `https://hrms.e2vllp.com` (zero Render origin).
+   > Copy this exact file to `public/downloads/EEV-Workforce-Setup.exe`
+   > on the VPS; employees/IT verify SHA-256 against this slot before
+   > publishing. (Render-testing twin, do NOT host on Hostinger:
+   > `EEV-Workforce-Setup-render-0.1.26.exe`, 158,529,482 bytes,
+   > SHA-256
+   > `0c936191144381d85274f15146f4c254f89e2d361e50bff1a84630496842686c`,
+   > baked `https://hrms-eev.onrender.com`.)
 2. Re-host the new installer at
    `https://hrms.e2vllp.com/downloads/EEV-Workforce-Setup.exe`
    (copy the artifact to `public/downloads/EEV-Workforce-Setup.exe` on the
    VPS; that exact same-origin path is what the portal validator accepts).
 3. Build the frontend with
    `VITE_EEV_DESKTOP_DOWNLOAD_URL='/downloads/EEV-Workforce-Setup.exe'`
-   and **rebuild/redeploy** (§4) so the portal offers the new installer.
+   and `VITE_EEV_DESKTOP_CURRENT_VERSION='0.1.26'` exported in the
+   build command (§4) and **rebuild/redeploy** so the portal offers
+   the new installer and flags older companions as outdated.
 4. Publish the installer's **SHA-256** next to the download link so
    employees/IT can verify the file.
 5. **SmartScreen / signing:** an unsigned installer triggers Windows
@@ -508,8 +537,12 @@ check). Work top to bottom; do not skip the verification curls.
        returns the VPS IP. Do not request the certificate before this.
 [ ] 2. VPS: PHP 8.3 + extensions (section 1 list, verify with php -m),
        Composer 2, Node 22, MySQL 8, Nginx+php-fpm OR Apache, ClamAV
-       decision made (section 1: install, or recorded degraded mode).
-[ ] 3. Unzip the senior ZIP to the app dir (e.g. /var/www/html). Verify
+       installed + freshclam current (section 1: no degraded mode exists;
+       without a working scanner document uploads fail closed).
+[ ] 3. Unzip the senior ZIP to the app dir (/var/www/html — the one
+       placeholder root used by nginx + queue + cron; change it in all
+       three together if different). The ZIP preserves executable bits
+       (scripts/*.sh are 0755); verify with: ls -l scripts/backup-database.sh
        the ZIP SHA-256 published with it before unzipping.
 [ ] 4. MySQL: create database + user for the app (own DB on this VPS).
        Record credentials only in the server .env (next step).
@@ -528,9 +561,11 @@ check). Work top to bottom; do not skip the verification curls.
                into a scratch DB first, verify, then into the app DB;
                php artisan migrate --force
        php artisan audit:verify-hash-chain --backfill   (once)
-[ ] 8. Frontend: cd frontend && npm ci &&
+[ ] 8. Frontend: cd frontend && npm ci && rm -rf dist &&
        VITE_EEV_DESKTOP_DOWNLOAD_URL='/downloads/EEV-Workforce-Setup.exe'
-       npm run build && cd .. && cp -a frontend/dist/. public/
+       VITE_EEV_DESKTOP_CURRENT_VERSION='0.1.26' npm run build &&
+       cd .. && cp -a frontend/dist/. public/
+       (fresh build only — never copy a pre-existing dist/)
        ls public/index.php public/.htaccess public/index.html
 [ ] 9. Web server, ONE of:
        Nginx: install deploy/nginx-eev.conf (fix CHANGE paths),

@@ -280,14 +280,24 @@ class CommonShiftFallbackTest extends TestCase
             $this->assertSame('COMMON-0930-1830', $resolved['shift']['code']);
         }
 
-        // Stored common schedule days were synced in the same transaction;
-        // weekly-off pattern entries are untouched by the sync.
+        // C10 versioning: the change created a NEW VERSION of the common
+        // schedule (now the sole default) whose days carry the new
+        // shift; the previous version is preserved untouched so past
+        // dates keep resolving against the old timings.
+        $defaultId = DB::table('weekly_work_schedules')->where('is_default', true)->value('id');
+        $this->assertNotSame(1, (int) $defaultId);
         $dayShift = DB::table('weekly_work_schedule_days')
+            ->join('shifts', 'shifts.id', '=', 'weekly_work_schedule_days.shift_id')
+            ->where('weekly_work_schedule_days.weekly_work_schedule_id', $defaultId)
+            ->where('weekly_work_schedule_days.is_weekly_off', false)
+            ->value('shifts.code');
+        $this->assertSame('COMMON-0930-1830', $dayShift);
+        $oldDayShift = DB::table('weekly_work_schedule_days')
             ->join('shifts', 'shifts.id', '=', 'weekly_work_schedule_days.shift_id')
             ->where('weekly_work_schedule_days.weekly_work_schedule_id', 1)
             ->where('weekly_work_schedule_days.is_weekly_off', false)
             ->value('shifts.code');
-        $this->assertSame('COMMON-0930-1830', $dayShift);
+        $this->assertSame('GENERAL-09-18', $oldDayShift);
     }
 
     public function test_weekly_off_pattern_is_preserved(): void

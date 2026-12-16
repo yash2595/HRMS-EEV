@@ -139,6 +139,13 @@ services:
       # (e.g. for Hostinger) and publish the new SHA-256.
       - key: VITE_EEV_DESKTOP_DOWNLOAD_URL
         value: https://drive.google.com/uc?id=1MAPsB3UDyd8gfKDw4U0vb5kwMwux_RhF&export=download
+      # Build-time only (Dockerfile ARG): current desktop release for the
+      # outdated-companion prompt. Bump with each installer release;
+      # blank/invalid falls back to the desktopReadiness.ts default.
+      # VITE_REALTIME_WS_URL is deliberately unset: no WS server runs on
+      # Render, the portal uses the SSE fallback by design.
+      - key: VITE_EEV_DESKTOP_CURRENT_VERSION
+        value: 0.1.26
       # Secrets — Render prompts for these on first apply; copy them
       # from the existing web service. Never commit values here.
       - key: APP_KEY

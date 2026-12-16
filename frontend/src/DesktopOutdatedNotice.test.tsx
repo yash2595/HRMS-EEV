@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { DesktopOutdatedNotice } from './DesktopOutdatedNotice';
 
 const EXACT_PROMPT =
-  'Your EEV Desktop is an older version. Download the latest (0.1.25) and install it over the old one — your pairing and saved time stay.';
+  'Your EEV Desktop is an older version. Download the latest (0.1.26) and install it over the old one — your pairing and saved time stay.';
 
 describe('DesktopOutdatedNotice', () => {
   afterEach(() => cleanup());
@@ -12,13 +12,13 @@ describe('DesktopOutdatedNotice', () => {
   it('shows the exact plain prompt + same-origin download for a connected older companion', () => {
     render(<DesktopOutdatedNotice appVersion="0.1.23" connected />);
     expect(screen.getByText(EXACT_PROMPT)).toBeTruthy();
-    const link = screen.getByRole('link', { name: 'Download latest EEV Desktop (0.1.25)' });
+    const link = screen.getByRole('link', { name: 'Download latest EEV Desktop (0.1.26)' });
     expect(link.getAttribute('href')).toBe('/downloads/EEV-Workforce-Setup.exe');
     expect(link.getAttribute('download')).toBe('EEV-Workforce-Setup.exe');
   });
 
   it('shows nothing for current or newer versions', () => {
-    for (const appVersion of ['0.1.25', '0.2.0', '1.0.0']) {
+    for (const appVersion of ['0.1.26', '0.2.0', '1.0.0']) {
       const { container, unmount } = render(
         <DesktopOutdatedNotice appVersion={appVersion} connected />,
       );

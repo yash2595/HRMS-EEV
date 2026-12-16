@@ -359,7 +359,7 @@ class TeamLeadershipService
                 ->where('id', $employee->designation_id)
                 ->whereIn('name', ['Team Lead', 'Team Leader'])
                 ->exists();
-            if ($hasLeadershipHistory && ! $hasLeaderDesignation && ! $user->hasRole('Manager', 'web')) {
+            if ($hasLeadershipHistory && ! $hasLeaderDesignation && ! $user->roles()->where('roles.name', 'Manager')->where('roles.guard_name', 'web')->exists()) {
                 $user->removeRole($role);
             }
         }

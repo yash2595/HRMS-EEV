@@ -102,9 +102,13 @@ class WorkModeService
             }
             $latestEnd = AttendanceWorkModeInterval::query()->where('attendance_session_id', $sessionId)
                 ->orderByDesc('started_at_utc')->value('ended_at_utc');
-            if ($now->lessThan($session->check_in_at_utc)
-                || ($latestEnd !== null && $now->lessThan(CarbonImmutable::parse($latestEnd)->utc()))) {
-                throw new ConflictHttpException('The work-mode timeline has conflicting boundaries.');
+            // C12: same-instant switch normalizes past prior boundaries
+            // instead of conflicting.
+            if ($now->lessThanOrEqualTo($session->check_in_at_utc)) {
+                $now = CarbonImmutable::parse($session->check_in_at_utc, 'UTC')->addMicrosecond();
+            }
+            if ($latestEnd !== null && $now->lessThanOrEqualTo(CarbonImmutable::parse($latestEnd)->utc())) {
+                $now = CarbonImmutable::parse($latestEnd)->utc()->addMicrosecond();
             }
             $interval = new AttendanceWorkModeInterval;
             $interval->forceFill([
@@ -791,8 +795,11 @@ class WorkModeService
             return null;
         }
 
-        if ($now->lessThanOrEqualTo($previous->ended_at_utc) || $now->lessThanOrEqualTo($session->check_in_at_utc)) {
-            throw new ConflictHttpException('The server time must follow the break and previous work-mode interval.');
+        // C12: same-instant resume normalizes past the previous end.
+        foreach ([$previous->ended_at_utc, $session->check_in_at_utc] as $boundary) {
+            if ($boundary !== null && $now->lessThanOrEqualTo($boundary)) {
+                $now = CarbonImmutable::parse((string) $boundary, 'UTC')->addMicrosecond();
+            }
         }
 
         $interval = new AttendanceWorkModeInterval;
@@ -1250,8 +1257,9 @@ class WorkModeService
         if ($interval === null) {
             return;
         }
+        // C12: same-instant close normalizes to start + 1 microsecond.
         if ($now->lessThanOrEqualTo($interval->started_at_utc)) {
-            throw new ConflictHttpException('The server time must follow the work-mode start.');
+            $now = CarbonImmutable::parse($interval->started_at_utc, 'UTC')->addMicrosecond();
         }
         $endedByUserId = in_array($reason, ['account_inactive', 'wfh_expired'], true)
             ? null

@@ -2,7 +2,7 @@
 
 Generated from the actual Laravel migrations in this code package on 2026-12-16.
 
-- Migration files: **121**
+- Migration files: **122** (latest: `2026_12_16_160000_add_created_by_to_leave_policies` — adds nullable `leave_policies.created_by_user_id`, no new table; must run on deploy)
 - Tables created by migrations (incl. permission tables): **170**
 
 

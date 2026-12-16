@@ -3,6 +3,7 @@
 namespace App\Services\Employees;
 
 use App\Support\RequestMemo;
+use App\Support\HolidayCalendar;
 
 use App\Models\Employee;
 use App\Models\Office;
@@ -121,14 +122,8 @@ class LoginLocationDecisionService
 
     private function isHoliday(string $date, ?int $officeId): bool
     {
-        if (! RequestMemo::hasTable('holidays')) {
-            return false;
-        }
-
-        return DB::table('holidays')->where('holiday_date', $date)->where('status', 'active')
-            ->whereIn('holiday_type', ['public', 'company'])
-            ->where(fn ($query) => $query->whereNull('office_id')->when($officeId !== null,
-                fn ($scoped) => $scoped->orWhere('office_id', $officeId)))->exists();
+        // C3: public/company only, everywhere (HolidayCalendar).
+        return HolidayCalendar::isHolidayForOffice($date, $officeId);
     }
 
     private function hasApprovedLeave(int $employeeId, string $date): bool

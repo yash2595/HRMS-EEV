@@ -130,7 +130,7 @@ describe('DesktopOnboardingWizard', () => {
     expect(screen.queryByRole('link', { name: /Download installer/i })).toBeNull();
     expect(screen.getByText(/Ask Admin\/HR/)).toBeTruthy();
     expect(screen.getByText(/EEV-Workforce-Setup.exe/)).toBeTruthy();
-    expect(screen.getByText(/0\.1\.24/)).toBeTruthy();
+    expect(screen.getByText(/0\.1\.26/)).toBeTruthy();
     // No download button exists in the fallback, so the "use the button
     // above" hint must not appear either.
     expect(screen.queryByText(/use the button above/i)).toBeNull();

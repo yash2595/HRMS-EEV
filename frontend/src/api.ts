@@ -27,12 +27,6 @@ export type DesktopHandoff = {
   devices?: Array<{ id: number; name: string }>;
 };
 
-export type DesktopEnrollment = {
-  device_id: number;
-  pairing_code: string;
-  expires_at_utc: string;
-};
-
 export type DesktopDevice = {
   id: number;
   client_device_uuid: string;
@@ -139,6 +133,8 @@ function fallbackApiErrorMessage(status: number, errors?: ApiValidationErrors): 
   if (status === 404) return 'The requested information could not be found. Refresh and try again.';
   if (status === 409) return 'This action conflicts with the latest saved data. Refresh and try again.';
   if (status === 422) return 'Some details need attention. Review the form and try again.';
+  if (status === 413) return 'The uploaded file is too large. Choose a smaller file and try again.';
+  if (status === 419) return 'Your session security token has expired. Refresh the page and try again.';
   if (status === 429) return 'Too many requests. Wait a moment, then try again.';
   if (status >= 500) return 'The server could not complete this request. Try again later.';
   return `The request could not be completed (HTTP ${status}). Check the details and try again.`;
@@ -194,7 +190,7 @@ async function requestApi<T>(path: string, init: RequestInit): Promise<T> {
       confirmSessionExpiry();
     }
     const message = payload && typeof payload === 'object' && 'message' in payload && typeof payload.message === 'string'
-      ? payload.message : `Request failed (${response.status}).`;
+      ? payload.message : ''; // non-JSON/message-less: ApiError fallback text, not a raw code
     const code = payload && typeof payload === 'object' && 'code' in payload && typeof payload.code === 'string'
       ? payload.code : undefined;
     const errorData = payload && typeof payload === 'object' && 'data' in payload && payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data)
@@ -257,7 +253,7 @@ export async function apiBlob(path: string): Promise<Blob> {
     if (response.status === 401) confirmSessionExpiry();
     const payload: unknown = await response.json().catch(() => null);
     const message = payload && typeof payload === 'object' && 'message' in payload && typeof payload.message === 'string'
-      ? payload.message : `Request failed (${response.status}).`;
+      ? payload.message : ''; // non-JSON/message-less: ApiError fallback text, not a raw code
     const code = payload && typeof payload === 'object' && 'code' in payload && typeof payload.code === 'string'
       ? payload.code : undefined;
     const errorData = payload && typeof payload === 'object' && 'data' in payload && payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data)
@@ -367,18 +363,6 @@ export async function resetPassword(email: string, token: string, password: stri
 export async function issueDesktopHandoff(deviceId?: number): Promise<DesktopHandoff> {
   return (await api<{ data: DesktopHandoff }>('/api/v1/desktop/session-handoffs', {
     method: 'POST', body: JSON.stringify(deviceId ? { device_id: deviceId } : {}),
-  })).data;
-}
-
-export async function createDesktopEnrollment(clientDeviceUuid: string): Promise<DesktopEnrollment> {
-  return (await api<{ data: DesktopEnrollment }>('/api/v1/desktop/enrollments', {
-    method: 'POST',
-    body: JSON.stringify({
-      client_device_uuid: clientDeviceUuid,
-      device_name: 'EEV Workforce Windows Desktop',
-      platform: 'windows',
-      app_version: import.meta.env.VITE_EEV_DESKTOP_VERSION || '0.1.6',
-    }),
   })).data;
 }
 

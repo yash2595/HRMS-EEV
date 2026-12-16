@@ -29,7 +29,7 @@ Wants=network.target
 [Service]
 User=www-data
 Group=www-data
-WorkingDirectory=/var/www/eev-workforce
+WorkingDirectory=/var/www/html
 ExecStart=/usr/bin/php artisan queue:work --sleep=3 --tries=3 --timeout=60 --max-time=3600
 Restart=always
 RestartSec=5

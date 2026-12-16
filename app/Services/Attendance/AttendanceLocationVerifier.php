@@ -3,6 +3,7 @@
 namespace App\Services\Attendance;
 
 use App\Support\RequestMemo;
+use App\Support\HolidayCalendar;
 
 use App\Models\AttendanceSession;
 use App\Models\Employee;
@@ -373,18 +374,9 @@ class AttendanceLocationVerifier
             $officeId = null;
         }
 
-        return DB::table('holidays')
-            ->where('status', 'active')
-            ->whereDate('holiday_date', $date)
-            ->where(function ($query) use ($officeId): void {
-                // scope_office_id 0 = global holiday; otherwise the
-                // employee's effective office.
-                $query->where('scope_office_id', 0);
-                if ($officeId !== null) {
-                    $query->orWhere('scope_office_id', $officeId);
-                }
-            })
-            ->exists();
+        // C2/C3: global = office_id null (scope_office_id 0, never
+        // NULL); optional holidays never exempt (HolidayCalendar).
+        return HolidayCalendar::isHolidayForOffice($date, $officeId);
     }
 
     private function distanceMeters(float $latitude, float $longitude, float $siteLatitude, float $siteLongitude): float

@@ -118,7 +118,18 @@ export function PolicyManagement() {
         <span>{policy.policy_type.replaceAll('_', ' ')} · v{policy.version} · {policy.media_type.toUpperCase()} · {displayBytes(policy.size_bytes)} · {policy.mandatory ? 'Required' : 'Optional'} · <span className={`role-field role-status-badge status-${policy.status}`}>{policy.status}</span></span>
         <span>{policy.original_filename || 'Private policy file'}</span>
         <div className="onboarding-actions">
-          <a className="secondary-button" href={`/api/v1/onboarding/policies/manage/${policy.id}/content`} target="_blank" rel="noreferrer">Preview private file</a>
+          <button type="button" className="secondary-button" onClick={() => {
+            // apiBlob, not a plain anchor: errors stay in-app instead of
+            // opening a raw JSON error page in a new tab.
+            setError('');
+            void apiBlob(`/api/v1/onboarding/policies/manage/${policy.id}/content`).then((blob) => {
+              const url = URL.createObjectURL(blob);
+              window.open(url, '_blank', 'noopener,noreferrer');
+              window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+            }).catch((failure) => {
+              setError(failure instanceof ApiError ? failure.message : 'The private file could not be opened.');
+            });
+          }}>Preview private file</button>
           <button type="button" className="secondary-button" onClick={() => {
             if (isEditing) { setEditingId(null); setEditFile(null); return; }
             setEditingId(policy.id); setEditTitle(policy.title); setEditVersion(policy.version); setEditOriginalVersion(policy.version); setEditMandatory(policy.mandatory); setEditFile(null);

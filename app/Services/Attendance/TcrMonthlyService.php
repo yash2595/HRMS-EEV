@@ -625,6 +625,13 @@ class TcrMonthlyService
      * Tracked minutes per work_date = completed session time minus ended
      * breaks (the attendance/tracking cross-check source).
      *
+     * C8 (2026-12-16 hardening): sessions and breaks are UNIONED and
+     * breaks are clipped to the session union before subtraction, so
+     * overlapping sessions never double-count and overlapping/outside
+     * breaks never erase valid time. Minutes FLOOR the net seconds
+     * (same direction as overtime): 09:00:00-18:00:30 is 540 tracked
+     * minutes, matching a 540-minute claim, not 541.
+     *
      * @return array<string, array{minutes: int, worked: bool}>
      */
     private function trackedMinutesByDate(int $employeeId, string $from, string $to): array
@@ -645,23 +652,83 @@ class TcrMonthlyService
             ->get(['attendance_session_id', 'started_at_utc', 'ended_at_utc'])
             ->groupBy('attendance_session_id');
 
-        $byDate = [];
+        $sessionsByDate = [];
+        $breaksByDate = [];
         foreach ($sessions as $session) {
             $date = substr((string) $session->work_date, 0, 10);
-            $seconds = CarbonImmutable::parse($session->check_out_at_utc, 'UTC')->getTimestamp()
-                - CarbonImmutable::parse($session->check_in_at_utc, 'UTC')->getTimestamp();
+            $sessionsByDate[$date][] = [
+                CarbonImmutable::parse($session->check_in_at_utc, 'UTC')->getTimestamp(),
+                CarbonImmutable::parse($session->check_out_at_utc, 'UTC')->getTimestamp(),
+            ];
             foreach ($breaksBySession->get($session->session_id) ?? [] as $break) {
-                $seconds -= CarbonImmutable::parse($break->ended_at_utc, 'UTC')->getTimestamp()
-                    - CarbonImmutable::parse($break->started_at_utc, 'UTC')->getTimestamp();
+                $breaksByDate[$date][] = [
+                    CarbonImmutable::parse($break->started_at_utc, 'UTC')->getTimestamp(),
+                    CarbonImmutable::parse($break->ended_at_utc, 'UTC')->getTimestamp(),
+                ];
             }
-            $byDate[$date] ??= ['seconds' => 0, 'worked' => true];
-            $byDate[$date]['seconds'] += max(0, $seconds);
         }
-        foreach ($byDate as $date => $row) {
-            $byDate[$date] = ['minutes' => (int) round($row['seconds'] / 60), 'worked' => true];
+
+        $byDate = [];
+        foreach ($sessionsByDate as $date => $dateSessions) {
+            $byDate[$date] = [
+                'minutes' => self::netTrackedMinutes($dateSessions, $breaksByDate[$date] ?? []),
+                'worked' => true,
+            ];
         }
 
         return $byDate;
+    }
+
+    /**
+     * Net tracked minutes: union(sessions) minus union(breaks clipped
+     * to the session union), floored to whole minutes.
+     *
+     * @param  list<array{0: int, 1: int}>  $sessions  [startTs, endTs]
+     * @param  list<array{0: int, 1: int}>  $breaks  [startTs, endTs]
+     */
+    public static function netTrackedMinutes(array $sessions, array $breaks): int
+    {
+        $sessionUnion = self::unionIntervals($sessions);
+        $clippedBreaks = [];
+        foreach ($breaks as [$breakStart, $breakEnd]) {
+            foreach ($sessionUnion as [$sessionStart, $sessionEnd]) {
+                $start = max($breakStart, $sessionStart);
+                $end = min($breakEnd, $sessionEnd);
+                if ($end > $start) {
+                    $clippedBreaks[] = [$start, $end];
+                }
+            }
+        }
+        $seconds = self::unionSeconds($sessionUnion) - self::unionSeconds(self::unionIntervals($clippedBreaks));
+
+        return intdiv(max(0, $seconds), 60);
+    }
+
+    /**
+     * @param  list<array{0: int, 1: int}>  $intervals
+     * @return list<array{0: int, 1: int}>
+     */
+    private static function unionIntervals(array $intervals): array
+    {
+        $intervals = array_values(array_filter($intervals, static fn (array $i): bool => $i[1] > $i[0]));
+        usort($intervals, static fn (array $a, array $b): int => $a[0] <=> $b[0] ?: $a[1] <=> $b[1]);
+        $union = [];
+        foreach ($intervals as [$start, $end]) {
+            $last = array_key_last($union);
+            if ($last !== null && $start <= $union[$last][1]) {
+                $union[$last][1] = max($union[$last][1], $end);
+            } else {
+                $union[] = [$start, $end];
+            }
+        }
+
+        return $union;
+    }
+
+    /** @param list<array{0: int, 1: int}> $union */
+    private static function unionSeconds(array $union): int
+    {
+        return array_sum(array_map(static fn (array $i): int => $i[1] - $i[0], $union));
     }
 
     // ------------------------------------------------------------------

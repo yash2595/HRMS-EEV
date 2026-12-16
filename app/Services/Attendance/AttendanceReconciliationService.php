@@ -3,6 +3,7 @@
 namespace App\Services\Attendance;
 
 use App\Support\RequestMemo;
+use App\Support\HolidayCalendar;
 
 use App\Models\AttendanceDay;
 use App\Models\User;
@@ -117,11 +118,12 @@ class AttendanceReconciliationService
             $approvedLeave = $leaveStatus === 'on_leave' || $hasApprovedLeave;
             $approvedHalfDayLeave = $leaveStatus === 'half_day_leave';
             $isWeeklyOff = (bool) ($schedule['is_weekly_off'] ?? false);
-            $holiday = RequestMemo::hasTable('holidays') && DB::table('holidays')
-                ->where('holiday_date', $workDate)->where('status', 'active')
-                ->where(fn ($query) => $query->whereNull('office_id')->orWhere('office_id', $day->office_id))->exists();
+            $holiday = HolidayCalendar::isHolidayForOffice(
+                $workDate, $day->office_id === null ? null : (int) $day->office_id);
             $holidayScopeUnknown = ! $holiday && $day->office_id === null && RequestMemo::hasTable('holidays')
-                && DB::table('holidays')->where('holiday_date', $workDate)->where('status', 'active')->whereNotNull('office_id')->exists();
+                && HolidayCalendar::applyNonWorkingType(
+                    DB::table('holidays')->where('holiday_date', $workDate)->where('status', 'active')
+                )->whereNotNull('office_id')->exists();
             $isAuthorizedAbsenceDay = $approvedLeave || $holiday || $isWeeklyOff;
 
             $hasApprovedWfh = RequestMemo::hasTable('employee_wfh_requests') && DB::table('employee_wfh_requests')
