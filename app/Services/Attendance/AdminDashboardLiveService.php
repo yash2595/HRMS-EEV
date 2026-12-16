@@ -152,9 +152,20 @@ class AdminDashboardLiveService
         $pageEmployeeIds = array_column($pageRows, 'employee_id');
 
         if ($pageEmployeeIds !== []) {
+            // Bound the window function to today's intervals for this
+            // page of employees (go-live audit 2026-12-16): unbounded, it
+            // window-sorted the entire attendance_policy_decisions table
+            // on every 15s poll, growing ~1,920 rows/employee/day.
             $latestDecisions = DB::table('attendance_policy_decisions')
                 ->select('desktop_activity_interval_id', 'countable')
-                ->selectRaw('ROW_NUMBER() OVER (PARTITION BY desktop_activity_interval_id ORDER BY evaluated_at_utc DESC, id DESC) AS rn');
+                ->selectRaw('ROW_NUMBER() OVER (PARTITION BY desktop_activity_interval_id ORDER BY evaluated_at_utc DESC, id DESC) AS rn')
+                ->whereIn('desktop_activity_interval_id', function ($query) use ($today, $pageEmployeeIds): void {
+                    $query->select('desktop_activity_intervals.id')
+                        ->from('desktop_activity_intervals')
+                        ->join('attendance_days as bound_days', 'bound_days.id', '=', 'desktop_activity_intervals.attendance_day_id')
+                        ->where('bound_days.work_date', $today)
+                        ->whereIn('desktop_activity_intervals.employee_id', $pageEmployeeIds);
+                });
             $intervals = DesktopActivityInterval::query()
                 ->join('attendance_days as days', 'days.id', '=', 'desktop_activity_intervals.attendance_day_id')
                 ->joinSub($latestDecisions, 'latest_decisions', function ($join): void {

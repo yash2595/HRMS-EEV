@@ -57,6 +57,10 @@ class RecordRetentionService
             'job_batches' => $this->pruneJobBatches($now, $dryRun),
             'notifications' => $this->pruneReadNotifications($now, $dryRun),
             'orientation_playback_events' => $this->pruneOrientationEvents($now, $dryRun),
+            // Database cache driver never GCs expired rows itself;
+            // live audit 2026-12-16 found 298/301 cache rows expired.
+            'cache' => $this->pruneExpiredCacheRows('cache', $now, $dryRun),
+            'cache_locks' => $this->pruneExpiredCacheRows('cache_locks', $now, $dryRun),
         ];
 
         Log::info('records.prune'.($dryRun ? '_dry_run' : ''), $counts);
@@ -143,6 +147,21 @@ class RecordRetentionService
 
         return DB::table('orientation_playback_events')
             ->where('created_at', '<', $now->subDays($days))->count();
+    }
+
+    private function pruneExpiredCacheRows(string $table, CarbonImmutable $now, bool $dryRun): int
+    {
+        if (! Schema::hasTable($table) || ! Schema::hasColumn($table, 'expiration')) {
+            return 0;
+        }
+
+        // expiration is a unix timestamp; only rows already expired by
+        // a full day are removed, so a live lock/entry is never touched.
+        return $this->deleteChunked(
+            $table,
+            fn (): Builder => DB::table($table)->where('expiration', '<', $now->subDay()->timestamp),
+            'key',
+            $dryRun);
     }
 
     /** @param callable(): Builder $query */

@@ -343,3 +343,42 @@ Yash / senior actions (cannot be done from the repo):
 
 See also: `docs/deployment-guide.md` (Render testing + rehearsal),
 `docs/render-hostinger-mail.md` (mail options in detail).
+
+## 11. Load sizing (go-live audit 2026-12-16 — read before choosing the VPS/DB plan)
+
+Measured facts, not estimates:
+
+- One clocked-in employee generates **~45.5 requests/min** (companion
+  heartbeat 15s + sync 30s + today-summary, portal polling ~37.5/min)
+  and **~1,920 tracking-interval rows + 1,920 policy-decision rows per
+  8h day** (15s slices). At 100 employees that is ~76 req/s steady and
+  ~5 GB/month of interval+decision rows; at 200, ~152 req/s and
+  ~10 GB/month. Plan disk and DB size for this growth; intervals are
+  never auto-pruned (retention is a management decision).
+- **App and DB must be co-located (same VPS or same region, RTT < ~5ms).**
+  A heartbeat runs ~30-60 SQL queries; at 300ms app↔DB RTT a single
+  heartbeat took 43-61s in the 2026-12-16 rehearsal load test and the
+  system ceiling collapsed to ~0.25 req/s. With local MySQL the same
+  queries are ~12ms total. Do NOT point the Hostinger app at a distant
+  managed DB without measuring RTT first.
+- **Worker/connection arithmetic:** `DB_PERSISTENT=true`, so every PHP
+  worker pins one MySQL connection. Keep
+  `MaxRequestWorkers (Apache) / pm.max_children (php-fpm) + queue
+  workers + scheduler + admin headroom < MySQL max_connections`.
+  The Docker image caps Apache at 16 workers for the 512MB Render
+  instance; on the VPS raise it with RAM (~30-60MB per PHP child) and
+  set MySQL `max_connections` and `innodb_buffer_pool_size`
+  accordingly (buffer pool should hold the hot working set; the
+  32MiB pool on the current small Aiven plan is exceeded within a day
+  at ~15 employees).
+- Morning burst: login throttles are office-NAT sized in code
+  (per-email 5/min is the credential brake). Still stagger first-day
+  onboarding (Manager/TL/HR first, then employees in batches).
+- Backup dumps from Aiven: its `ANSI_QUOTES` sql_mode makes naive
+  dumps unrestorable — use the provided backup scripts, which force
+  backtick identifiers and exclude generated columns, and test a
+  restore into a scratch database before go-live (done 2026-12-16:
+  174 tables, row counts exact, scratch dropped).
+- Scheduler cron (every minute) + queue worker (§6) are not optional:
+  without them leave accrual, reminders, idle evaluation, pruning and
+  queued mail silently never run.

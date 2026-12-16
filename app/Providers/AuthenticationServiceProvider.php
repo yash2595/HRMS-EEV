@@ -90,7 +90,14 @@ class AuthenticationServiceProvider extends ServiceProvider
             // the real socket peer because trustProxies no longer trusts '*'.
             return [
                 Limit::perMinute(5)->by('login:email:'.hash('sha256', $email)),
-                Limit::perMinute(30)->by('login-ip:'.$ip),
+                // Per-IP ceiling is office-NAT sized (go-live audit
+                // 2026-12-16): the whole office shares one public IP (and
+                // behind a proxy possibly one peer IP), so 30/min would
+                // 429 legitimate staff in the morning burst. The global
+                // per-email 5/min bucket above remains the credential
+                // brake; this only stops one source hammering many
+                // accounts at machine speed.
+                Limit::perMinute(300)->by('login-ip:'.$ip),
             ];
         });
 
@@ -99,7 +106,9 @@ class AuthenticationServiceProvider extends ServiceProvider
             // session-bound token (and re-checks the token's IP), so it is
             // not a credential-guessing surface; the IP is now the real
             // peer, not a spoofable header.
-            return Limit::perMinute(20)->by('login-requirements:'.($request->ip() ?? 'unknown'));
+            // Office-NAT sized like the login IP bucket above: every
+            // employee login calls this first, all from one public IP.
+            return Limit::perMinute(600)->by('login-requirements:'.($request->ip() ?? 'unknown'));
         });
 
         RateLimiter::for('two-factor', function (Request $request): Limit {

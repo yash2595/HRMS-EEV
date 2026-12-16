@@ -97,6 +97,8 @@ class SchedulerRetentionPublisher20261214Test extends TestCase
             'job_batches' => 1,
             'notifications' => 1,
             'orientation_playback_events' => 1,
+            'cache' => 0,
+            'cache_locks' => 0,
         ], $dry);
         // Dry run deleted nothing.
         $this->assertSame(3, DB::table('sessions')->count());
