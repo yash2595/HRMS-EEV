@@ -2,6 +2,12 @@
 
 return [
     'api_base_url' => env('EEV_API_BASE_URL'),
+    // Server-side installer download fallback: when public/downloads/
+    // EEV-Workforce-Setup.exe is absent (e.g. Render testing, where the
+    // installer is hosted on Drive), GET that path redirects here instead
+    // of returning the SPA shell. On Hostinger the real file is served
+    // directly and this is unused.
+    'installer_download_url' => env('EEV_DESKTOP_INSTALLER_DOWNLOAD_URL', env('VITE_EEV_DESKTOP_DOWNLOAD_URL')),
     // The middleware still limits this opt-in to local app env + loopback host/peer.
     // Preserve the older env name while honoring the documented EEV-specific flag.
     'allow_loopback_http' => filter_var(env('EEV_DESKTOP_ALLOW_LOOPBACK_HTTP', false), FILTER_VALIDATE_BOOL)

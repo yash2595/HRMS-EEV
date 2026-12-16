@@ -68,6 +68,11 @@ DirectoryIndex index.html index.php
     #    index.html. A missing asset must 404, not return the SPA shell.
     RewriteRule ^assets/ - [END]
 
+    # 2b. Installer download: real file served at step 4; when absent,
+    #     Laravel redirects to the hosted installer, never the SPA shell.
+    RewriteCond %{REQUEST_FILENAME} !-f
+    RewriteRule ^downloads/EEV-Workforce-Setup\.exe$ index.php [END,QSA,NC]
+
     # 3. SPA pages use GET; only auth form submissions belong to Laravel here.
     RewriteCond %{REQUEST_METHOD} =POST
     RewriteRule ^(login|logout|two-factor-challenge|forgot-password|reset-password|auth/login-requirements)$ index.php [END,QSA,NC]

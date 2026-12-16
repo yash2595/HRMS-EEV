@@ -44,6 +44,7 @@ ENV APP_ENV=production \
     SESSION_SECURE_COOKIE=true \
     CACHE_STORE=database \
     QUEUE_CONNECTION=database \
+    EEV_DESKTOP_INSTALLER_DOWNLOAD_URL=https://drive.google.com/uc?id=1MAPsB3UDyd8gfKDw4U0vb5kwMwux_RhF&export=download \
     PORT=10000
 
 WORKDIR /var/www/html

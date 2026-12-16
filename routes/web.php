@@ -43,3 +43,21 @@ Route::get('/activate-invitation', function () {
 Route::get('/', function () {
     return view('welcome');
 });
+
+// Installer download: serve the real file when present (Hostinger
+// public/downloads/), otherwise redirect to the configured hosted
+// installer (Render testing / Drive). Never fall through to the SPA
+// shell — a download button returning HTML was the 2026-12-16 defect.
+Route::get('/downloads/EEV-Workforce-Setup.exe', function () {
+    $file = public_path('downloads/EEV-Workforce-Setup.exe');
+    if (is_file($file)) {
+        return response()->download($file, 'EEV-Workforce-Setup.exe');
+    }
+    $url = (string) config('desktop.installer_download_url');
+    if (str_starts_with($url, 'https://')) {
+        return redirect()->away($url);
+    }
+
+    return response('The desktop installer has not been published to this portal yet.', 404)
+        ->header('Content-Type', 'text/plain');
+})->name('desktop.installer-download');
