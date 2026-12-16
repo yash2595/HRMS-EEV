@@ -60,9 +60,10 @@ class AttendanceLocationVerifier
         // is evidence, not a gate — a session that started after hours and
         // crosses midnight into the next day's pre-shift window used to
         // demand a fresh GPS fix and block the logout for 45s+
-        // (2026-12-14 00:21 IST). A location the client does send is still
-        // validated and recorded below.
-        if ($isClockOut && $location === null) {
+        // (2026-12-14 00:21 IST). Location sent at clock-out is ignored
+        // entirely as a gate: a stale/outside fix must never block the
+        // user from clocking out (final verification 2026-12-16).
+        if ($isClockOut) {
             $effectiveOfficeId = null;
             if ($workMode === 'office') {
                 try {

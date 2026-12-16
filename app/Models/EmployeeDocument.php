@@ -10,7 +10,7 @@ class EmployeeDocument extends Model
     // Only the document service assigns storage, ownership and review attributes.
     protected $guarded = ['*'];
 
-    protected $hidden = ['storage_disk', 'storage_key', 'original_filename', 'sha256', 'review_notes'];
+    protected $hidden = ['storage_disk', 'storage_key', 'original_filename', 'sha256', 'review_notes', 'drive_sync_status', 'drive_file_id', 'drive_file_link', 'drive_sync_error', 'drive_synced_at_utc'];
 
     protected function casts(): array
     {

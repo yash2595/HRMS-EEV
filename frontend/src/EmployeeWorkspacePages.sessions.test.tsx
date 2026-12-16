@@ -92,7 +92,7 @@ describe('EmployeeWorkspacePage /sessions', () => {
     fireEvent.click(revoke);
     // Two-step confirm before anything is revoked.
     expect(fetchMock.mock.calls.some((call) => String(call[0]).includes('/revoke'))).toBe(false);
-    fireEvent.click(await screen.findByRole('button', { name: 'Confirm revoke device?' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm disconnect this computer?' }));
 
     await waitFor(() => expect(screen.getByText('Desktop device revoked.')).toBeTruthy());
     expect(fetchMock.mock.calls.some((call) => String(call[0]).includes('/api/v1/desktop/devices/24/revoke'))).toBe(true);
