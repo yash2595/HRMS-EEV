@@ -118,7 +118,7 @@ The table below is the checklist the template already implements:
 On a **fresh, empty** production database, in this order:
 
 ```sh
-php artisan migrate --force          # schema (120 migration files at HEAD, 2026-12-16)
+php artisan migrate --force          # schema (121 migration files at HEAD, 2026-12-16)
 php artisan db:seed --force          # roles + permissions (DatabaseSeeder)
 php artisan eev:bootstrap-admin      # first Admin from EEV_BOOTSTRAP_ADMIN_*
 php artisan audit:verify-hash-chain --backfill   # once, chains legacy audit rows
@@ -251,7 +251,6 @@ production you must:
    > **Installer artifact (built 2026-12-16 for hrms.e2vllp.com):**
    > file name: `EEV-Workforce-Setup-hrms-e2vllp-0.1.25.exe`, version
    > 0.1.25, size: 158,525,410 bytes, SHA-256 4d045b6f2eee3fcafb9b045880950751e8d75ef29f2946e15a2bee45632c075a (heating/flap fix),
-   > SHA-256: `198667cd59aaa8117ed07398f602ea6464ede304e16cc4c3c9944b83d091ea9e`.
    > Baked API origin verified in packaged app: `https://hrms.e2vllp.com`
    > (zero Render origin). Copy this file to
    > `public/downloads/EEV-Workforce-Setup.exe` on the VPS; employees/IT

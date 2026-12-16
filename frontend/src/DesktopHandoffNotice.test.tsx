@@ -253,14 +253,14 @@ describe('DesktopHandoffNotice one-click connect', () => {
     );
     expect(screen.getByText('Desktop connected')).toBeTruthy();
     expect(screen.getByText(
-      'Your EEV Desktop is an older version. Download the latest (0.1.24) and install it over the old one — your pairing and saved time stay.',
+      'Your EEV Desktop is an older version. Download the latest (0.1.25) and install it over the old one — your pairing and saved time stay.',
     )).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Download latest EEV Desktop (0.1.24)' })
+    expect(screen.getByRole('link', { name: 'Download latest EEV Desktop (0.1.25)' })
       .getAttribute('href')).toBe('/downloads/EEV-Workforce-Setup.exe');
   });
 
   it('shows no outdated prompt when connected on the current or an unknown version', () => {
-    for (const desktopAppVersion of ['0.1.24', '0.2.0', null, undefined, 'test']) {
+    for (const desktopAppVersion of ['0.1.25', '0.2.0', null, undefined, 'test']) {
       const { unmount } = render(
         <DesktopHandoffNotice
           handoff={{ status: 'connected' }}

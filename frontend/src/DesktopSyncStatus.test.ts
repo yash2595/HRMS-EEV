@@ -216,10 +216,10 @@ describe('decideAutoReconnect — retrigger states', () => {
 
 describe('outdated companion detection (app_version in status payload)', () => {
   it('pins the current release + same-origin download path', () => {
-    expect(CURRENT_EEV_DESKTOP_VERSION).toBe('0.1.24');
+    expect(CURRENT_EEV_DESKTOP_VERSION).toBe('0.1.25');
     expect(EEV_DESKTOP_DOWNLOAD_PATH).toBe('/downloads/EEV-Workforce-Setup.exe');
     expect(outdatedDesktopMessage()).toBe(
-      'Your EEV Desktop is an older version. Download the latest (0.1.24) and install it over the old one — your pairing and saved time stay.',
+      'Your EEV Desktop is an older version. Download the latest (0.1.25) and install it over the old one — your pairing and saved time stay.',
     );
   });
 
@@ -228,13 +228,13 @@ describe('outdated companion detection (app_version in status payload)', () => {
     expect(isOutdatedDesktopVersion('0.1.23')).toBe(true);
     expect(isOutdatedDesktopVersion('v0.1.23')).toBe(true);
     expect(isOutdatedDesktopVersion('0.0.99')).toBe(true);
-    expect(isOutdatedDesktopVersion('0.1.24')).toBe(false);
+    expect(isOutdatedDesktopVersion('0.1.24')).toBe(true);
     expect(isOutdatedDesktopVersion('0.1.25')).toBe(false);
     expect(isOutdatedDesktopVersion('0.2.0')).toBe(false);
     expect(isOutdatedDesktopVersion('1.0.0')).toBe(false);
     // Prerelease of the current core is older; build metadata is not.
-    expect(isOutdatedDesktopVersion('0.1.24-beta.1')).toBe(true);
-    expect(isOutdatedDesktopVersion('0.1.24+build5')).toBe(false);
+    expect(isOutdatedDesktopVersion('0.1.25-beta.1')).toBe(true);
+    expect(isOutdatedDesktopVersion('0.1.25+build5')).toBe(false);
     // Configurable current version.
     expect(isOutdatedDesktopVersion('0.1.24', '0.2.0')).toBe(true);
     expect(isOutdatedDesktopVersion('0.1.24', 'not-a-version')).toBe(false);
@@ -256,7 +256,7 @@ describe('outdated companion detection (app_version in status payload)', () => {
     expect(old.appVersion).toBe('0.1.23');
     expect(old.outdated).toBe(true);
 
-    for (const app_version of ['0.1.24', '0.2.0', null, undefined, 'test']) {
+    for (const app_version of ['0.1.25', '0.2.0', null, undefined, 'test']) {
       const readiness = resolveDesktopReadiness({
         data: connectedStatus({ app_version }),
         dataUpdatedAt: NOW, nowMs: NOW, boundDeviceId: 24,
