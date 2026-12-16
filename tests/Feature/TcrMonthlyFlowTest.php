@@ -281,6 +281,24 @@ class TcrMonthlyFlowTest extends TestCase
         self::assertSame(1, (int) $row->mismatch);
     }
 
+    public function test_second_submit_is_conflict_and_reviewers_notified_exactly_once(): void
+    {
+        // Retest 2026-12-16 (worker C): double-click / retry of month
+        // submit must not re-notify TL+Manager+Admin or duplicate rows.
+        $this->submitEmpA();
+        try {
+            $this->submitEmpA();
+            self::fail('Second submit of a locked month must conflict.');
+        } catch (HttpException $exception) {
+            self::assertSame(409, $exception->getStatusCode());
+        }
+        self::assertSame(1, DB::table('tcr_monthly_submissions')
+            ->where('employee_id', $this->employeeId('empA'))->where('month', '2026-11')->count());
+        foreach (['tlA', 'mgrA', 'admin'] as $reviewer) {
+            self::assertSame(1, $this->notificationCount($reviewer, 'tcr.monthly.submitted'), $reviewer);
+        }
+    }
+
     public function test_daily_edit_blocked_after_month_lock_with_clear_code(): void
     {
         $this->submitEmpA();

@@ -101,6 +101,33 @@ class WorkTaskAssignmentTest extends TestCase
         $this->assertSame(1, $this->notificationCount('tlA', 'work_task.declined_by_report'));
     }
 
+    public function test_declined_task_cannot_be_redeclined_or_extended_and_notifies_once(): void
+    {
+        // Retest 2026-12-16 (worker C): terminal-state guards — a second
+        // decline / an extension on a declined task must 422 and must
+        // not re-notify assigner or TL.
+        $this->authenticateAs('empB');
+        $task = $this->postJson('/api/v1/work-tasks', [
+            'title' => 'Terminal state probe',
+            'assignee_employee_id' => $this->employeeId('empA'),
+            'due_date' => $this->date(4),
+            'priority' => 'medium',
+        ])->assertCreated()->json('data');
+
+        $this->authenticateAs('empA');
+        $this->postJson('/api/v1/work-tasks/'.$task['id'].'/decline', ['reason' => 'No capacity'])
+            ->assertOk()->assertJsonPath('data.status', 'declined');
+        $this->postJson('/api/v1/work-tasks/'.$task['id'].'/decline', ['reason' => 'Again'])
+            ->assertUnprocessable();
+        $this->postJson('/api/v1/work-tasks/'.$task['id'].'/extension-requests', [
+            'reason' => 'More time', 'progress_percent' => 10, 'proposed_due_date' => $this->date(9),
+        ])->assertUnprocessable();
+
+        $this->assertSame(1, $this->notificationCount('empB', 'work_task.declined'));
+        $this->assertSame(1, $this->notificationCount('tlA', 'work_task.declined_by_report'));
+        $this->assertSame('No capacity', DB::table('work_tasks')->where('id', $task['id'])->value('decline_reason'));
+    }
+
     public function test_senior_cross_team_assign_is_declineable_and_inbox_counts_and_mark_read(): void
     {
         // Senior (Manager of another team, not in assignee's chain)
