@@ -312,25 +312,25 @@ Route::prefix('v1')
         // Master Drive sync (2026-12-16): ADMIN ONLY. No HR/Manager/TL/
         // Employee visibility of master link/mail, folder links or status.
         Route::get('/admin/drive-sync', [EmployeeDriveSyncController::class, 'adminOverview'])
-            ->middleware('throttle:30,1,api.v1.admin.drive-sync.overview')->name('api.v1.admin.drive-sync.overview');
+            ->middleware(['permission:system.configuration.manage', 'throttle:30,1,api.v1.admin.drive-sync.overview'])->name('api.v1.admin.drive-sync.overview');
         Route::get('/admin/drive-sync/settings', [EmployeeDriveSyncController::class, 'settings'])
-            ->middleware('throttle:30,1,api.v1.admin.drive-sync.settings')->name('api.v1.admin.drive-sync.settings');
+            ->middleware(['permission:system.configuration.manage', 'throttle:30,1,api.v1.admin.drive-sync.settings'])->name('api.v1.admin.drive-sync.settings');
         Route::put('/admin/drive-sync/settings', [EmployeeDriveSyncController::class, 'updateSettings'])
-            ->middleware('throttle:10,1,api.v1.admin.drive-sync.settings.update')->name('api.v1.admin.drive-sync.settings.update');
+            ->middleware(['permission:system.configuration.manage', 'throttle:10,1,api.v1.admin.drive-sync.settings.update'])->name('api.v1.admin.drive-sync.settings.update');
         Route::post('/admin/drive-sync/test-connection', [EmployeeDriveSyncController::class, 'testConnection'])
-            ->middleware('throttle:10,1,api.v1.admin.drive-sync.test')->name('api.v1.admin.drive-sync.test');
+            ->middleware(['permission:system.configuration.manage', 'throttle:10,1,api.v1.admin.drive-sync.test'])->name('api.v1.admin.drive-sync.test');
         Route::get('/admin/drive-sync/oauth/connect-url', [EmployeeDriveSyncController::class, 'oauthConnectUrl'])
-            ->middleware('throttle:10,1,api.v1.admin.drive-sync.oauth.connect')->name('api.v1.admin.drive-sync.oauth.connect');
+            ->middleware(['permission:system.configuration.manage', 'throttle:10,1,api.v1.admin.drive-sync.oauth.connect'])->name('api.v1.admin.drive-sync.oauth.connect');
         Route::get('/admin/drive-sync/oauth/callback', [EmployeeDriveSyncController::class, 'oauthCallback'])
-            ->middleware('throttle:10,1,api.v1.admin.drive-sync.oauth.callback')->name('api.v1.admin.drive-sync.oauth.callback');
+            ->middleware(['permission:system.configuration.manage', 'throttle:10,1,api.v1.admin.drive-sync.oauth.callback'])->name('api.v1.admin.drive-sync.oauth.callback');
         Route::post('/admin/drive-sync/oauth/disconnect', [EmployeeDriveSyncController::class, 'oauthDisconnect'])
-            ->middleware('throttle:10,1,api.v1.admin.drive-sync.oauth.disconnect')->name('api.v1.admin.drive-sync.oauth.disconnect');
+            ->middleware(['permission:system.configuration.manage', 'throttle:10,1,api.v1.admin.drive-sync.oauth.disconnect'])->name('api.v1.admin.drive-sync.oauth.disconnect');
         Route::get('/admin/drive-sync/employees/{employee}', [EmployeeDriveSyncController::class, 'show'])
-            ->whereNumber('employee')->middleware('throttle:30,1,api.v1.admin.drive-sync.employee')->name('api.v1.admin.drive-sync.employee');
+            ->whereNumber('employee')->middleware(['permission:system.configuration.manage', 'throttle:30,1,api.v1.admin.drive-sync.employee'])->name('api.v1.admin.drive-sync.employee');
         Route::post('/admin/drive-sync/employees/{employee}/provision', [EmployeeDriveSyncController::class, 'provision'])
-            ->whereNumber('employee')->middleware('throttle:10,1,api.v1.admin.drive-sync.provision')->name('api.v1.admin.drive-sync.provision');
+            ->whereNumber('employee')->middleware(['permission:system.configuration.manage', 'throttle:10,1,api.v1.admin.drive-sync.provision'])->name('api.v1.admin.drive-sync.provision');
         Route::post('/admin/drive-sync/employees/{employee}/retry', [EmployeeDriveSyncController::class, 'retry'])
-            ->whereNumber('employee')->middleware('throttle:10,1,api.v1.admin.drive-sync.retry')->name('api.v1.admin.drive-sync.retry');
+            ->whereNumber('employee')->middleware(['permission:system.configuration.manage', 'throttle:10,1,api.v1.admin.drive-sync.retry'])->name('api.v1.admin.drive-sync.retry');
         Route::post('/employees/{employee}/documents', [EmployeeDocumentController::class, 'store'])
             ->whereNumber('employee')->middleware('throttle:10,1,api.v1.employee-documents.store')->name('api.v1.employee-documents.store');
         Route::get('/onboarding/document-review-queue', [EmployeeDocumentController::class, 'reviewQueue'])

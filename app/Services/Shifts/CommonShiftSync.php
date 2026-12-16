@@ -54,8 +54,17 @@ class CommonShiftSync
             if (RequestMemo::hasColumn('weekly_work_schedules', 'team_id')) {
                 $updates['team_id'] = null;
             }
-            if (RequestMemo::hasColumn('weekly_work_schedules', 'is_default') && ! $schedule->is_default) {
-                DB::table('weekly_work_schedules')->update(['is_default' => false, 'updated_at' => $now]);
+            if (RequestMemo::hasColumn('weekly_work_schedules', 'is_default')) {
+                // Exactly one common/default schedule may exist. Clear
+                // every other row even when the chosen schedule is
+                // already default: legacy/seeded data can carry two
+                // is_default rows, and sync must repair that instead of
+                // preserving the duplicate forever (re-audit 2026-12-16,
+                // scratch eev_workforce had 2 defaults).
+                DB::table('weekly_work_schedules')
+                    ->where('id', '!=', $schedule->id)
+                    ->where('is_default', true)
+                    ->update(['is_default' => false, 'updated_at' => $now]);
                 $updates['is_default'] = true;
             }
             DB::table('weekly_work_schedules')->where('id', $schedule->id)->update($updates);

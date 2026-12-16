@@ -27,9 +27,14 @@ class EmployeePersonalDetailsController extends Controller
         $personalDetails = $employee->personalDetails()->updateOrCreate([], $request->validated());
 
         // Master Drive details snapshot, new versioned file (Admin-only,
-        // append-only, queued). No-op while disabled/unchanged.
-        app(\App\Services\Drive\EmployeeDriveSyncService::class)
-            ->queueSnapshot($employee, $request->user());
+        // append-only, queued). No-op while disabled/unchanged. Guard on
+        // the DriveClient binding (registered in AppServiceProvider) so
+        // resolving the sync service can never break this update when
+        // Drive is not wired up.
+        if (app()->bound(\App\Services\Drive\DriveClient::class)) {
+            app(\App\Services\Drive\EmployeeDriveSyncService::class)
+                ->queueSnapshot($employee, $request->user());
+        }
 
         return new EmployeePersonalDetailResource($personalDetails);
     }

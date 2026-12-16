@@ -353,6 +353,21 @@ class CommonShiftFallbackTest extends TestCase
             ->where('weekly_work_schedule_id', $schedule->id)->where('day_of_week', 0)->value('is_weekly_off'));
     }
 
+    public function test_sync_repairs_duplicate_default_schedules(): void
+    {
+        // Legacy/seeded data can carry two is_default rows (seen in the
+        // rehearsal DB on 2026-12-16). Sync must leave exactly one: the
+        // oldest published default the resolver already picks.
+        DB::table('weekly_work_schedules')->where('id', 2)->update(['is_default' => true]);
+        $this->assertSame(2, DB::table('weekly_work_schedules')->where('is_default', true)->count());
+
+        app(CommonShiftSync::class)->sync(['start' => '09:00', 'end' => '18:00', 'timezone' => 'Asia/Kolkata']);
+
+        $this->assertSame(1, DB::table('weekly_work_schedules')->where('is_default', true)->count());
+        $this->assertTrue((bool) DB::table('weekly_work_schedules')->where('id', 1)->value('is_default'));
+        $this->assertFalse((bool) DB::table('weekly_work_schedules')->where('id', 2)->value('is_default'));
+    }
+
     public function test_setting_a_second_default_unsets_the_first(): void
     {
         $authorization = Mockery::mock(EmployeeScopedAuthorization::class);
