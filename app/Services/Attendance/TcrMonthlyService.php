@@ -113,6 +113,11 @@ class TcrMonthlyService
 
         $this->notifyMonthlyReviewers($actor, $employeeId, $submission);
 
+        // Master Drive copies of the submitted Excel + PDF (Admin-only,
+        // append-only, queued). No-op while disabled; never blocks submit.
+        app(\App\Services\Drive\EmployeeDriveSyncService::class)
+            ->queueTcrSubmission($submission, $actor);
+
         return $this->presentMonth($employeeId, $month);
     }
 

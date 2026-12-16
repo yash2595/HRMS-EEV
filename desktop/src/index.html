@@ -14,7 +14,7 @@
         <p class="eyebrow">EEV Workforce Desktop Companion · <span id="app-version"></span></p>
         <p class="hint" id="build-profile"></p>
         <h1>Real-Time Activity &amp; Presence</h1>
-        <p class="intro">Transparent Windows keyboard &amp; mouse input classification during server-authorized System Work. No keystrokes, screenshots, or file contents are ever captured.</p>
+        <p class="intro">EEV only checks whether keyboard/mouse was used during System Work, to count Active and Idle time. It never records what you type, screenshots, or file contents.</p>
       </div>
       <span id="state-pill" class="pill">Paused</span>
     </header>
@@ -83,7 +83,7 @@
           <span id="stat-paused-sub" class="sub">Named bucket + exact reason when collection is paused</span>
         </article>
         <article class="kpi">
-          <small>Telemetry Sync</small>
+          <small>Activity Sync</small>
           <strong id="stat-sync">0 / 0</strong>
           <span class="sub" id="stat-sync-sub">Synced · Pending</span>
         </article>
@@ -92,8 +92,8 @@
     </section>
 
     <section id="link-section" class="settings" aria-labelledby="link-heading">
-      <h2 id="link-heading">Connect via Web Portal Link</h2>
-      <p class="hint">Click <strong>Pair this desktop</strong> or <strong>Open desktop companion</strong> in your browser. If Windows does not auto-launch this window, paste the copied <code>eevworkforce://...</code> link below and click <strong>Connect</strong>.</p>
+      <h2 id="link-heading">Only if EEV did not open by itself</h2>
+      <p class="hint">Normally you do nothing here: sign in to the portal and click <strong>Connect EEV Desktop</strong> — this app opens and connects on its own. Use this box only if that did not work: in the portal click <strong>“Link not opening? Copy it”</strong>, paste the copied link below, and click <strong>Connect</strong>.</p>
       <div class="link-row">
         <input id="portal-link-input" type="text" placeholder="eevworkforce://device/pair?... or eevworkforce://session/start?...">
         <button id="apply-link-btn" type="button">Connect</button>
@@ -101,32 +101,32 @@
     </section>
 
     <section id="pairing" class="settings" aria-labelledby="pairing-heading">
-      <h2 id="pairing-heading">Secure device pairing</h2>
-      <p class="hint">Device reference: <code id="device-uuid">Loading…</code></p>
+      <h2 id="pairing-heading">Set up this computer (one time)</h2>
+      <p class="hint">Support reference (only if Admin/HR asks): <code id="device-uuid">Loading…</code></p>
       <p id="unpaired-reason" class="hint" role="status"></p>
       <button id="open-portal-pair" type="button">Open portal to pair</button>
-      <p id="encryption-warning" class="error" hidden>Windows credential encryption is unavailable. Pairing is disabled.</p>
+      <p id="encryption-warning" class="error" hidden>Windows could not protect the saved pairing on this computer, so setup cannot finish here. Restart EEV and try once; if it repeats, inform Admin/HR.</p>
     </section>
 
     <section id="device-controls" class="settings" aria-label="Device controls" hidden>
       <div class="section-head">
         <div>
-          <h2>Paired device</h2>
-          <p class="hint">Device ID: <code id="paired-device-id"></code></p>
-          <p class="hint">This computer is securely paired and stays paired after restarts. Sign in to the EEV portal with the same employee account; the portal session connects automatically. Clock in and select System Work to start tracking. A saved pairing never resumes a work session by itself, and each new computer needs its own initial pairing.</p>
+          <h2>This computer is set up</h2>
+          <p class="hint">Support ID (only if Admin/HR asks): <code id="paired-device-id"></code></p>
+          <p class="hint">This computer stays set up after restarts — you do not pair again every day. Each day: sign in to the portal, keep EEV open, clock in and select System Work. Tracking starts on its own.</p>
           <button id="open-portal" type="button" class="secondary">Open EEV portal to connect</button>
         </div>
         <div class="controls">
           <button id="sync-now" type="button">Sync now</button>
           <button id="pause-collection" type="button" class="secondary">Pause collection</button>
-          <button id="revoke-device" type="button" class="danger">Revoke device</button>
+          <button id="revoke-device" type="button" class="danger">Disconnect this computer</button>
         </div>
       </div>
     </section>
 
     <section id="location-controls" class="settings" aria-labelledby="location-heading" hidden>
-      <h2 id="location-heading">Office location verification</h2>
-      <p class="hint">During an office System Work session, the HRMS needs a fresh location check to authorize activity. Location is requested only after you enable it here. Coordinates are sent for office geofence verification; they are not collected during WFH or other work modes.</p>
+      <h2 id="location-heading">Office location check</h2>
+      <p class="hint">For Office System Work, EEV checks you are inside the office area. Location is used only after you turn it on here, and only for this office check — never during WFH or other work modes.</p>
       <label class="location-consent"><input id="share-office-location" type="checkbox"> Allow location checks while this office session is active</label>
       <p id="location-status" class="hint" role="status" aria-live="polite"></p>
     </section>
@@ -135,36 +135,36 @@
       <h2 id="settings-heading">Activity &amp; Connection Settings</h2>
       <div class="setting-grid">
         <div class="setting-policy" role="status" aria-live="polite">
-          <span>Idle threshold · HRMS controlled</span>
-          <strong id="idle-threshold-value">Waiting for HRMS policy…</strong>
+          <span>Idle rule · set by HRMS</span>
+          <strong id="idle-threshold-value">Loading idle rule…</strong>
         </div>
         <label>Sampling interval (seconds)<input id="sample-interval" type="number" min="2" max="5" step="1" value="2"></label>
-        <p class="hint full-span">Live status refreshes every 2–5 seconds. Windows reports the last-input age in whole seconds; once it exceeds the HRMS idle threshold, live totals count the uninterrupted no-input window from its start as idle. Interval records remain unchanged for audit.</p>
+        <p class="hint full-span">If there is no keyboard/mouse use for more than the idle time above, that full no-use period counts as Idle, from your last input.</p>
         <label id="api-url-wrap" class="full-span">HRMS Server URL<input id="api-base-url" type="url" placeholder="http://127.0.0.1:8000"></label>
       </div>
       <div class="controls">
         <button id="save-settings" type="button" class="secondary">Save settings</button>
       </div>
-      <p class="hint">HRMS sets the inactivity threshold. This computer only samples activity; changing the sample interval cannot change the server's idle policy.</p>
+      <p class="hint">The idle rule is set by HRMS and cannot be changed on this computer.</p>
     </section>
 
     <section id="updates" class="settings" aria-labelledby="updates-heading">
       <h2 id="updates-heading">Application updates</h2>
-      <p id="update-status" class="hint" role="status">Signed update status is not available.</p>
+      <p id="update-status" class="hint" role="status">Checking update status…</p>
       <div class="controls">
         <button id="check-updates" type="button" class="secondary">Check for updates</button>
-        <button id="download-update" type="button" hidden>Download signed update</button>
-        <button id="install-update" type="button" class="secondary" hidden>Install after sign-out</button>
+        <button id="download-update" type="button" hidden>Download new version</button>
+        <button id="install-update" type="button" class="secondary" hidden>Install after clock-out</button>
       </div>
     </section>
 
     <section class="history" aria-labelledby="history-heading">
-      <h2 id="history-heading">Local activity intervals</h2>
-      <p class="hint">Intervals sync automatically at transition boundaries and heartbeats. Pending intervals persist offline in local SQLite. If the HRMS rejects a batch, it stays on this computer and is marked for review instead of being discarded.</p>
+      <h2 id="history-heading">Today's activity records on this computer</h2>
+      <p class="hint">Records sync to the portal automatically. If you are offline they stay saved here and sync when the internet returns. A record that is not accepted is kept here for Admin/HR to check — it is never deleted silently.</p>
       <div class="table-wrap">
         <table>
           <thead><tr><th>Classification</th><th>Started</th><th>Duration</th><th>Sync</th></tr></thead>
-          <tbody id="intervals"><tr><td colspan="4">No local intervals recorded.</td></tr></tbody>
+          <tbody id="intervals"><tr><td colspan="4">No activity recorded yet today.</td></tr></tbody>
         </table>
       </div>
     </section>

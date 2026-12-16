@@ -4,6 +4,9 @@ namespace App\Providers;
 
 use App\Http\Middleware\ScopedThrottleRequests;
 use App\Mail\Transport\HostingerMailApiTransport;
+use App\Services\Drive\DriveClient;
+use App\Services\Drive\FakeDriveClient;
+use App\Services\Drive\GoogleDriveClient;
 use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\Mail;
@@ -17,6 +20,11 @@ class AppServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->app->bind(ThrottleRequests::class, ScopedThrottleRequests::class);
+        // Employee Drive sync driver (config/google-drive.php). Fake is
+        // for tests/local only; production uses the real Drive API.
+        $this->app->bind(DriveClient::class, fn (): DriveClient => config('google-drive.driver') === 'fake'
+            ? new FakeDriveClient
+            : new GoogleDriveClient);
     }
 
     /**

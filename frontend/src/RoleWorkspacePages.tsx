@@ -2257,7 +2257,7 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
     client.invalidateQueries({ queryKey: ['role-panels'] }),
   ]);
   const save = useMutation({
-    mutationFn: () => api<PagePayload>('/api/v1/employees', { method: 'POST', body: JSON.stringify(buildEmployeeProvisioningPayload(form, workspace === 'Admin' ? form.role as 'Employee' | 'HR' : 'Employee')) }),
+    mutationFn: () => api<PagePayload>('/api/v1/employees', { method: 'POST', body: JSON.stringify(buildEmployeeProvisioningPayload(form, workspace === 'Admin' ? form.role as 'Employee' | 'HR' | 'Manager' : 'Employee')) }),
     onSuccess: (response) => {
       const created = response?.data && typeof response.data === 'object' ? response.data as Row : null;
       const empNumber = typeof created?.employee_number === 'string' ? created.employee_number : '';
@@ -2394,7 +2394,7 @@ export function EmployeeProvisioning({ workspace = 'HR' }: { workspace?: 'HR' | 
     {workspace === 'Admin' && form.department_id && matchingDesignations.length === 0 && <details className="provision-catalog-help" open><summary>Add the missing staff designation here</summary><p>The review database contains only the bootstrap administrator title in this department. Create the correct department and job title below; your employee form stays filled.</p>
       <OrganizationStaffCatalog preferredDepartmentId={form.department_id} onDepartmentCreated={(id) => setForm((current) => ({ ...current, department_id: id, designation_id: '' }))} onDesignationCreated={(id) => setForm((current) => ({ ...current, designation_id: id }))} /></details>}
     <form className="role-form role-provision-form" onSubmit={(event) => { event.preventDefault(); if (submissionLock.current || save.isPending) return; setInvitationNotice(''); setInvitationError(''); submissionLock.current = true; save.mutate(undefined, { onSettled: () => { submissionLock.current = false; } }); }}>
-      {workspace === 'Admin' && <label>Account workspace<select value={form.role} onChange={(event) => setForm((current) => ({ ...current, role: event.target.value, department_id: '', designation_id: '', team_id: '' }))}><option value="Employee">Employee</option><option value="HR">HR</option></select>{fieldError('role') && <span role="alert" className="field-error">{fieldError('role')}</span>}</label>}
+      {workspace === 'Admin' && <label>Account workspace<select value={form.role} onChange={(event) => setForm((current) => ({ ...current, role: event.target.value, department_id: '', designation_id: '', team_id: '' }))}><option value="Employee">Employee</option><option value="HR">HR</option><option value="Manager">Manager</option></select>{fieldError('role') && <span role="alert" className="field-error">{fieldError('role')}</span>}</label>}
       <label>Full name *<input required maxLength={255} value={form.full_name} onChange={(e) => setForm((s) => ({ ...s, full_name: e.target.value }))} />{fieldError('full_name') && <span role="alert" className="field-error">{fieldError('full_name')}</span>}</label>
       <label>Official email *<input required type="email" maxLength={254} value={form.official_email} onChange={(e) => setForm((s) => ({ ...s, official_email: e.target.value }))} />{fieldError('official_email') && <span role="alert" className="field-error">{fieldError('official_email')}</span>}</label>
       <label>Mobile number *<input required type="tel" maxLength={10} pattern="[0-9]{10}" placeholder="10-digit mobile number" value={form.mobile_number} onChange={(e) => setForm((s) => ({ ...s, mobile_number: e.target.value.replace(/\D/g, '').slice(0, 10) }))} />{fieldError('mobile_number') && <span role="alert" className="field-error">{fieldError('mobile_number')}</span>}</label>
@@ -3248,7 +3248,7 @@ export function MySessionsPanel() {
       {data.desktop_devices.map((device) => <div className="role-lifecycle-row" key={device.id}>
         <strong>{device.device_name} · {formatEnumText(device.status)}</strong>
         <p className="status">{device.last_heartbeat_at_utc ? `Last heartbeat ${formatTimestamp(device.last_heartbeat_at_utc)}` : 'No heartbeat recorded.'}</p>
-        {device.status !== 'revoked' && confirmButton(`device:${device.id}`, 'Revoke device', revokeDevice.isPending, () => revokeDevice.mutate(device.id))}
+        {device.status !== 'revoked' && confirmButton(`device:${device.id}`, 'Disconnect this computer', revokeDevice.isPending, () => revokeDevice.mutate(device.id))}
       </div>)}
     </>}
   </section>;

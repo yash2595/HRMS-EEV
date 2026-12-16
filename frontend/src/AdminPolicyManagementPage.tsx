@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { ApiError, api, apiBlob } from './api';
 import { formatTimestamp } from './format';
+import { MasterDriveSettings } from './MasterDriveSettings';
 
 // Admin Policy Management (Dec 2026, audit #24 + #26): one page for every
 // admin-configurable policy, grouped into Office Time, Leave, Grace
@@ -368,6 +369,8 @@ export function AdminPolicyManagementPage() {
         </article>;
       })}
     </section>
+
+    <MasterDriveSettings />
 
     <section className="glass-card employee-data-card" aria-label="Policy reference documents">
       <h2>Policy reference documents</h2>

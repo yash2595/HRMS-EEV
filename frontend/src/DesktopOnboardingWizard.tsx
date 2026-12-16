@@ -9,6 +9,7 @@
 // the installer themselves.
 import { useEffect, useRef, useState } from 'react';
 import type { DesktopConnectStatus } from './desktopConnect';
+import { CURRENT_EEV_DESKTOP_VERSION } from './desktopReadiness';
 import {
   DESKTOP_ONBOARDING_SKIPPED_KEY,
   isDesktopOnboardingSkipped,
@@ -16,7 +17,6 @@ import {
 } from './desktopBrowserState';
 
 export { DESKTOP_ONBOARDING_SKIPPED_KEY, isDesktopOnboardingSkipped };
-export const DESKTOP_ONBOARDING_RELEASES_URL = 'https://github.com/yash2595/HRMS-EEV/releases/latest';
 
 type DesktopOnboardingWizardProps = {
   downloadUrl: string | null;
@@ -52,7 +52,7 @@ type WizardStep = 1 | 2 | 3;
 
 const STEP_TITLES: Record<WizardStep, string> = {
   1: 'Download EEV Tracker',
-  2: 'Install & sign in',
+  2: 'Install & connect',
   3: 'Waiting for connection',
 };
 
@@ -128,12 +128,9 @@ export function DesktopOnboardingWizard({
               </a>
             ) : (
               <p className="desktop-onboarding-fallback" role="note">
-                The installer download is not configured in this portal yet. Download{' '}
-                <strong>EEV-Workforce-Setup.exe</strong> from the latest release on the{' '}
-                <a href={DESKTOP_ONBOARDING_RELEASES_URL} target="_blank" rel="noopener noreferrer">
-                  HRMS-EEV GitHub releases page
-                </a>
-                , then continue below.
+                The installer download is not available from this portal yet.
+                Ask Admin/HR for the <strong>EEV-Workforce-Setup.exe</strong> (version {CURRENT_EEV_DESKTOP_VERSION})
+                installer, install it, then continue below.
               </p>
             )}
             {downloadUrl && <p className="form-note"><small>If the download did not start, use the button above — it downloads the same installer.</small></p>}
@@ -151,7 +148,7 @@ export function DesktopOnboardingWizard({
             <ol className="desktop-onboarding-steps">
               <li>Run <strong>EEV-Workforce-Setup.exe</strong> from your Downloads folder.</li>
               <li>Keep the default options and finish the installation.</li>
-              <li>Sign in to the EEV Workforce app with the same portal credentials you used here.</li>
+              <li>Open EEV Workforce. There is no separate sign-in inside the app — it connects to this portal account when you click Connect below. If the browser asks to open EEV Workforce, choose <strong>Open</strong>.</li>
               <li>Keep the companion app open — it must stay running while you work.</li>
             </ol>
             <p className="desktop-onboarding-note" role="note">
@@ -184,7 +181,7 @@ export function DesktopOnboardingWizard({
                 <p role="status" className="form-note">
                   {connectStatus === 'connecting' || connectStatus === 'launched'
                     ? 'Connecting EEV Desktop… The companion should open on its own. Keep it open — this check repeats automatically.'
-                    : 'Waiting for EEV Tracker to connect… Sign in to the companion app if you have not already, then keep it open. This check repeats automatically.'}
+                    : 'Waiting for EEV Tracker to connect… Keep EEV Workforce open on this computer. This check repeats automatically.'}
                 </p>
                 {connectLaunchUrl && (
                   <div className="desktop-onboarding-actions">

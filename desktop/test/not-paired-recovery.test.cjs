@@ -69,5 +69,5 @@ test('every build mode keeps app data on uninstall', () => {
   for (const config of [production, review, cloud]) {
     assert.equal(config.nsis.deleteAppDataOnUninstall, false);
   }
-  assert.equal(cloud.extraMetadata.eevApiBaseUrl, 'https://hrms-eev.onrender.com');
+  assert.equal(cloud.extraMetadata.eevApiBaseUrl, 'https://hrms.e2vllp.com');
 });

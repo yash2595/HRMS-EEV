@@ -224,22 +224,22 @@ function refreshBusinessDayBounds(now = new Date()) {
 
 function credentialLoadReason(load, migration) {
   const backupNote = load?.backupPath
-    ? ' The unreadable credential file was preserved as desktop-credentials.bin.bak and was not overwritten.'
+    ? ' Your saved activity on this computer is safe.'
     : '';
   const migrationNote = migration?.migrated
-    ? ` A pairing was imported from the “${migration.sourceProfile}” profile, but it could not be used in this profile.`
-    : ' No paired EEV profile was found on this computer to import.';
+    ? ' An older EEV setup was found on this computer but could not be used.'
+    : '';
   switch (load?.status) {
     case 'corrupt':
-      return `The saved pairing credential in this profile is corrupt, so this computer is Not paired.${backupNote} Next step: click “Open portal to pair”, sign in, and pair this desktop again.`;
+      return `The saved EEV setup on this computer is damaged, so this computer shows Not paired.${backupNote} Next step: click “Open portal to pair”, sign in, and click Connect EEV Desktop in the portal.`;
     case 'decrypt_failed':
-      return `The saved pairing credential could not be decrypted with this Windows user account, so this computer is Not paired.${backupNote} Sign in to Windows with the account that paired this desktop, or click “Open portal to pair” and pair again.`;
+      return `EEV was set up under a different Windows user on this computer, so it shows Not paired here.${backupNote} Sign in to Windows with that user, or click “Open portal to pair” and connect again from the portal.`;
     case 'version_mismatch':
-      return `The saved pairing credential uses an unsupported format version, so this computer is Not paired.${backupNote} Next step: click “Open portal to pair”, sign in, and pair this desktop again.`;
+      return `The saved EEV setup is from an older version and cannot be used, so this computer shows Not paired.${backupNote} Next step: click “Open portal to pair”, sign in, and click Connect EEV Desktop in the portal.`;
     case 'encryption_unavailable':
-      return 'Windows credential encryption is unavailable, so the saved pairing cannot be read and this computer shows Not paired. Check Windows credential storage, then restart EEV.';
+      return 'Windows could not protect the saved EEV setup, so this computer shows Not paired. Restart EEV and try once; if it repeats, inform Admin/HR.';
     default:
-      return `No saved pairing credential was found in this profile (“${profileDirectoryName ?? 'EEV Workforce'}”), so this computer is Not paired.${migrationNote} Next step: click “Open portal to pair”, sign in to the HRMS portal, and pair this desktop.`;
+      return `This computer is not set up yet, so it shows Not paired.${migrationNote} Next step: click “Open portal to pair”, sign in to the portal, and click Connect EEV Desktop there. This is a one-time setup.`;
   }
 }
 
@@ -722,7 +722,7 @@ function clearLocalAuthorization(reason) {
   credentialStore.clear();
   credentialLoadStatus = 'missing';
   unpairedReason = reason
-    || 'Desktop credentials were cleared, so this computer is Not paired. Local activity history is preserved. Next step: click “Open portal to pair”, sign in to the HRMS portal, and pair this desktop again.';
+    || 'EEV was disconnected on this computer, so it shows Not paired. Your saved activity here is safe. Next step: click “Open portal to pair”, sign in, and click Connect EEV Desktop in the portal.';
   lastMessage = unpairedReason;
   publish();
 }
@@ -732,7 +732,7 @@ function clearLocalAuthorization(reason) {
 // re-pair next step, so the employee can pair again immediately instead
 // of the companion silently disappearing.
 function handleAuthorizationRevoked() {
-  clearLocalAuthorization('The HRMS revoked or rejected this desktop authorization, so this computer is now Not paired. Local activity history is preserved and unsynced records stay on this computer. Next step: click “Open portal to pair”, sign in with your employee account, and pair this desktop again.');
+  clearLocalAuthorization('This computer was disconnected from your account (for example, EEV was connected on another computer, or Admin removed it), so it now shows Not paired. Your saved activity stays on this computer. Next step: click “Open portal to pair”, sign in, and click Connect EEV Desktop in the portal to use this computer again.');
   showWindow();
   publish();
 }
@@ -783,7 +783,7 @@ async function handleDeepLink(url) {
     if (result.status === 'started') {
       handoffRetrying = false;
       setNetworkState('online');
-      lastMessage = 'Browser session linked. Collection still requires current server-authorized System Work.';
+      lastMessage = 'Connected to your portal account. Clock in and select System Work to start tracking.';
       publish();
       try {
         await heartbeatNow();
@@ -800,17 +800,17 @@ async function handleDeepLink(url) {
       lastMessage = 'The portal link could not be confirmed yet. EEV is keeping this device paired and will retry automatically; keep the portal and companion open.';
       scheduleHeartbeat(INITIAL_HEARTBEAT_RETRY_MS);
     }
-    if (result.status === 'not_paired') lastMessage = 'Pair this desktop with the HRMS before opening a browser session.';
-    else if (result.status === 'session_mismatch') lastMessage = 'The logout link belongs to a different browser session; current tracking was left unchanged.';
-    else if (result.status === 'ended') lastMessage = 'Browser session ended. Pending local activity will be retained if synchronization is unavailable.';
-    else if (result.status === 'duplicate') lastMessage = 'This session handoff was already processed.';
-    else if (result.status !== 'retrying') lastMessage = 'The one-time portal link was not accepted. Keep the portal open so it can provide a fresh secure link.';
+    if (result.status === 'not_paired') lastMessage = 'This computer is not set up yet. In the portal, click Connect EEV Desktop to set it up (one time).';
+    else if (result.status === 'session_mismatch') lastMessage = 'That sign-out was for a different browser, so nothing changed here.';
+    else if (result.status === 'ended') lastMessage = 'You signed out of the portal. Any unsynced activity stays saved on this computer.';
+    else if (result.status === 'duplicate') lastMessage = 'Already connected — nothing more to do.';
+    else if (result.status !== 'retrying') lastMessage = 'That connect link has expired or was already used. Keep the portal open and click Connect EEV Desktop again.';
     publish();
   } catch (error) {
     handoffRetrying = isRetryableRequestFailure(error);
     lastMessage = handoffRetrying
       ? `The portal link could not be confirmed because ${requestFailureReason(error)}. EEV will retry automatically; keep the portal and companion open.`
-      : 'The one-time portal link expired or was rejected. Keep the signed-in portal open so it can create a fresh secure link.';
+      : 'That connect link has expired or was already used. Keep the signed-in portal open and click Connect EEV Desktop again.';
     scheduleHeartbeat(INITIAL_HEARTBEAT_RETRY_MS);
     publish();
   }
@@ -819,13 +819,13 @@ async function handleDeepLink(url) {
 function pairingFailureMessage(result = {}) {
   switch (result.reason) {
     case 'link_expired_or_used':
-      return 'This one-time pairing link is expired, already used, or does not match this device. Generate a fresh link in the portal and connect once before it expires.';
+      return 'This connect link has expired or was already used. Go back to the portal and click Connect EEV Desktop again — a fresh link is created automatically.';
     case 'enrollment_rejected':
-      return 'The HRMS rejected this enrollment. Sign in to the correct employee account, then generate a fresh pairing link.';
+      return 'Setup was not accepted for this account. Check you are signed in to the portal with your own employee account, then click Connect EEV Desktop again. If it repeats, inform Admin/HR.';
     case 'api_endpoint_missing':
-      return 'The desktop enrollment API was not found. Check the HRMS Server URL and update or restart the Laravel API.';
+      return 'EEV could not reach the setup service. Check your internet and click Connect EEV Desktop in the portal again. If it repeats, inform Admin/HR — this is not something you can fix on this computer.';
     case 'pairing_conflict':
-      return 'An active or pending pairing already exists for this account or computer. Revoke the old device or let its pending link expire, then start a fresh pairing.';
+      return 'EEV is already set up for this account or computer. If you want to use this computer, click Connect EEV Desktop in the portal and choose Pair this device. If it repeats, inform Admin/HR.';
     case 'https_required': {
       let localLoopback = false;
       try { localLoopback = ['localhost', '127.0.0.1', '[::1]'].includes(new URL(resolveApiBaseUrl()).hostname); } catch {}
@@ -834,26 +834,26 @@ function pairingFailureMessage(result = {}) {
         : 'Pairing requires an HTTPS HRMS API URL. Set the HRMS Server URL to the secure https:// address.';
     }
     case 'rate_limited':
-      return `Too many pairing attempts. Wait ${Math.max(1, Number(result.retryAfterSeconds) || 60)} seconds, then generate and use one fresh link.`;
+      return `Too many setup tries in a short time. Wait ${Math.max(1, Number(result.retryAfterSeconds) || 60)} seconds, then click Connect EEV Desktop in the portal once.`;
     case 'server_error':
-      return 'The HRMS server could not complete pairing. Check that the API is running, then generate a fresh link and retry.';
+      return 'Setup could not finish because of a server problem. Wait a minute and click Connect EEV Desktop in the portal again. If it repeats, inform Admin/HR.';
     case 'invalid_server_response':
-      return 'The API returned an invalid enrollment response. Update or restart the HRMS API, then create a fresh pairing link.';
+      return 'Setup could not finish because of a server problem. Wait a minute and click Connect EEV Desktop in the portal again. If it repeats, inform Admin/HR.';
     case 'credential_storage_failed':
-      return 'Windows could not save the encrypted pairing credential. Check Windows credential storage, then create a fresh pairing link.';
+      return 'Windows could not save the EEV setup on this computer. Restart EEV, then click Connect EEV Desktop in the portal again. If it repeats, inform Admin/HR.';
     case 'network_timeout':
-      return 'The HRMS API did not respond in time. Confirm the server is running and the HRMS Server URL is correct, then retry with a fresh link.';
+      return 'The portal did not respond in time. Check your internet, then click Connect EEV Desktop in the portal again.';
     case 'network_error': {
       let apiUrl = 'the configured HRMS Server URL';
       try { apiUrl = resolveApiBaseUrl(); } catch {}
-      return `Cannot reach the HRMS API at ${apiUrl}. Start the API or correct the HRMS Server URL, then create a fresh pairing link.`;
+      return 'EEV cannot reach the portal right now. Check your internet connection, then click Connect EEV Desktop in the portal again. If the portal website also does not open, inform Admin/HR.';
     }
     case 'invalid_link':
-      return 'This pairing link is malformed. Generate a new link from the HRMS portal and paste it once into EEV Desktop.';
+      return 'That link is incomplete or copied wrongly. Normally you do not need to paste anything — go to the portal and click Connect EEV Desktop. Only if the app does not open, use “Link not opening? Copy it” in the portal and paste the full link here.';
     case 'already_pairing':
-      return 'A pairing attempt is already in progress. Wait for it to finish before submitting the link again.';
+      return 'Setup is already in progress. Please wait a few seconds for it to finish.';
     default:
-      return 'Pairing could not be completed. Generate a fresh link in the HRMS portal and retry.';
+      return 'Setup could not finish. Go to the portal and click Connect EEV Desktop again. If it repeats, inform Admin/HR.';
   }
 }
 
@@ -867,11 +867,11 @@ async function pairFromDeepLink(intent) {
     credentialLoadStatus = 'loaded';
     deviceUuid = intent.clientDeviceUuid;
     setNetworkState('online');
-    lastMessage = 'Desktop paired securely. Sign in to the EEV portal with the same employee account; the session connects automatically.';
+    lastMessage = 'This computer is now set up. Sign in to the portal with the same account, keep EEV open, then clock in and select System Work.';
     scheduleHeartbeat(0);
-  } else if (result.status === 'already_paired') lastMessage = 'This desktop is already paired. Revoke it before pairing another account.';
-  else if (result.status === 'verification_unavailable') lastMessage = 'The server could not verify this desktop credential. Check the network and try pairing again; the saved credential was preserved.';
-  else if (result.status === 'encryption_unavailable') lastMessage = 'Operating-system credential encryption is unavailable. Pairing was not completed.';
+  } else if (result.status === 'already_paired') lastMessage = 'This computer is already set up for an account. To use a different account here, first click “Disconnect this computer” below, then connect from the portal.';
+  else if (result.status === 'verification_unavailable') lastMessage = 'EEV could not confirm this computer right now. Check your internet and try Connect again from the portal. Your existing setup was kept safe.';
+  else if (result.status === 'encryption_unavailable') lastMessage = 'Windows could not protect the EEV setup on this computer, so setup did not finish. Restart EEV and try once; if it repeats, inform Admin/HR.';
   else {
     lastMessage = pairingFailureMessage(result);
     if (!credentials?.accessToken) unpairedReason = lastMessage;
@@ -944,7 +944,7 @@ async function flushPending({ maxBatches = MAX_BATCHES_PER_SYNC, timeoutMs = ACT
             return recovered;
           }
           store.markRejected(rows.map((row) => row.sync_id), error.code ? `[${error.code}] ${error.message}` : error.message);
-          lastMessage = `${rows.length} activity record(s) were rejected by the HRMS and kept on this computer for review. ${String(error.message || '').slice(0, 220)}`;
+          lastMessage = `${rows.length} activity record(s) were not accepted and are kept safely on this computer. Please inform your Team Lead/Admin so they can check — you do not need to re-enter anything.`;
           publish();
           return 0;
         }

@@ -1,25 +1,89 @@
-<IfModule mod_rewrite.c>
-    <IfModule mod_negotiation.c>
-        Options -MultiViews -Indexes
-    </IfModule>
+# EEV Workforce (HRMS) - Apache per-directory rules for https://hrms.e2vllp.com
+#
+# This mirrors docker/apache-hrms.conf (the Render/Docker virtual host,
+# AllowOverride None) for Apache hosting where the senior cannot edit the
+# vhost (Hostinger VPS/shared Apache with AllowOverride All or FileInfo and
+# mod_rewrite + mod_headers + mod_deflate + mod_setenvif enabled; Apache 2.4
+# for the END flag). Document root MUST be this public/ directory. If you
+# CAN edit the vhost, prefer the vhost rules and keep this file identical
+# in behaviour.
+#
+# Routing contract (same as the vhost, order matters):
+#   1. /api/*, /sanctum/*, /up, /iclock/*        -> index.php (Laravel)
+#   2. /assets/*                                  -> served directly (Vite bundles)
+#   3. POST login|logout|two-factor-challenge|forgot-password|
+#      reset-password|auth/login-requirements     -> index.php (Laravel)
+#      (POST auth/login-requirements MUST reach Laravel and return JSON;
+#       sending it to the SPA shell was the 2026-12-15 login outage.)
+#   4. Existing files/directories                 -> served directly
+#      (favicon.ico, robots.txt, downloads/EEV-Workforce-Setup.exe, ...)
+#   5. Everything else (SPA deep links, GET /login, /activate-invitation,
+#      /reset-password, orientation, ...)         -> index.html (React Router)
+#
+# HTTPS: force the redirect at the vhost / Hostinger panel level (see
+# HOSTINGER-DEPLOY-NOTES.md section 5). Do NOT add an HTTP->HTTPS rewrite
+# here blindly: behind a TLS-terminating proxy it can loop. The commented
+# block below is only for Apache terminating TLS itself with no proxy.
 
+<IfModule mod_negotiation.c>
+    Options -MultiViews -Indexes
+</IfModule>
+
+DirectoryIndex index.html index.php
+
+<IfModule mod_headers.c>
+    # The SPA shell references content-hashed bundles. Do not let browsers
+    # keep an old shell after a deployment and continue loading stale UI.
+    <Files "index.html">
+        Header always set Cache-Control "no-cache, no-store, must-revalidate"
+        Header always set Pragma "no-cache"
+        Header always set Expires "0"
+    </Files>
+    # Vite emits content-hashed filenames under /assets/, so browsers can
+    # cache them long-term (vhost: LocationMatch ^/assets/).
+    SetEnvIf Request_URI "^/assets/" EEV_IMMUTABLE_ASSET=1
+    Header set Cache-Control "public, max-age=31536000, immutable" env=EEV_IMMUTABLE_ASSET
+</IfModule>
+
+<IfModule mod_rewrite.c>
     RewriteEngine On
 
-    # Handle Authorization Header
+    # Optional, only when Apache itself terminates TLS (no reverse proxy):
+    # RewriteCond %{HTTPS} !=on
+    # RewriteRule ^ https://hrms.e2vllp.com%{REQUEST_URI} [R=301,L]
+
+    # Handle Authorization Header (desktop/API bearer tokens).
     RewriteCond %{HTTP:Authorization} .
     RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
 
-    # Handle X-XSRF-Token Header
+    # Handle X-XSRF-Token Header.
     RewriteCond %{HTTP:x-xsrf-token} .
-    RewriteRule .* - [E=HTTP_X_XSRF_TOKEN:%{HTTP:X-XSRF-Token}]
+    RewriteRule .* - [E=HTTP_X_XSRF_TOKEN:%{HTTP:x-xsrf-token}]
 
-    # Redirect Trailing Slashes If Not A Folder...
-    RewriteCond %{REQUEST_FILENAME} !-d
-    RewriteCond %{REQUEST_URI} (.+)/$
-    RewriteRule ^ %1 [L,R=301]
+    # 1. Forward Laravel API, Sanctum CSRF, ADMS /iclock, and health-check
+    #    requests to the front controller.
+    RewriteRule ^(api|sanctum|up|iclock)(/.*)?$ index.php [END,QSA,NC]
 
-    # Send Requests To Front Controller...
-    RewriteCond %{REQUEST_FILENAME} !-d
-    RewriteCond %{REQUEST_FILENAME} !-f
-    RewriteRule ^ index.php [L]
+    # 2. Serve Vite's static bundles directly instead of rewriting them to
+    #    index.html. A missing asset must 404, not return the SPA shell.
+    RewriteRule ^assets/ - [END]
+
+    # 3. SPA pages use GET; only auth form submissions belong to Laravel here.
+    RewriteCond %{REQUEST_METHOD} =POST
+    RewriteRule ^(login|logout|two-factor-challenge|forgot-password|reset-password|auth/login-requirements)$ index.php [END,QSA,NC]
+
+    # 4. Serve built frontend assets and Laravel public files directly.
+    RewriteCond %{REQUEST_FILENAME} -f [OR]
+    RewriteCond %{REQUEST_FILENAME} -d
+    RewriteRule ^ - [END]
+
+    # 5. React Router handles client-side routes; Laravel remains the API
+    #    handler. Requires index.html beside this file (frontend build
+    #    copied into public/, HOSTINGER-DEPLOY-NOTES.md section 4).
+    RewriteRule ^ index.html [END]
+</IfModule>
+
+# Compress JSON API responses and static text assets for faster delivery.
+<IfModule mod_deflate.c>
+    AddOutputFilterByType DEFLATE application/json text/html text/css application/javascript text/plain image/svg+xml
 </IfModule>

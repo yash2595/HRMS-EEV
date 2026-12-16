@@ -39,19 +39,22 @@ import {
   rememberDesktopInstallerRequested, rememberDesktopPairedOnThisBrowser, wasSignedIn,
 } from './desktopBrowserState';
 import {
-  autoReconnectKey, decideAutoReconnect, presenceRowForReadiness,
+  autoReconnectKey, CURRENT_EEV_DESKTOP_VERSION, decideAutoReconnect,
+  EEV_DESKTOP_DOWNLOAD_PATH, presenceRowForReadiness,
   rememberedDesktopDeviceId, useDesktopReadiness,
 } from './desktopReadiness';
+import { DesktopOutdatedNotice } from './DesktopOutdatedNotice';
 import { ErrorBoundary } from './ErrorBoundary';
 import type { SessionExpiredDetail } from './api';
 
-// Yash explicitly decided on 2026-12-14 to publish the (unsigned) installer
-// v8 for all employees: it is hosted on his Google Drive, anyone-with-link,
-// so employees arriving on the portal get the download automatically and he
-// has one link to send everyone. SmartScreen guidance ("More info" -> "Run
-// anyway") stays in the onboarding wizard. VITE_EEV_DESKTOP_DOWNLOAD_URL
-// overrides this default when configured; validation applies either way.
-const DEFAULT_DESKTOP_DOWNLOAD_URL = 'https://drive.google.com/uc?id=1MAPsB3UDyd8gfKDw4U0vb5kwMwux_RhF&export=download';
+// Hostinger production (hrms.e2vllp.com): the current installer (0.1.24,
+// unsigned per Yash's explicit decision) is hosted same-origin at
+// /downloads/EEV-Workforce-Setup.exe, so the built-in default can never
+// silently hand employees the old Render-origin Drive installer if the
+// build-time VITE_EEV_DESKTOP_DOWNLOAD_URL is forgotten. Render testing
+// overrides this explicitly in render.yaml. SmartScreen guidance
+// ("More info" -> "Run anyway") stays in the onboarding wizard.
+const DEFAULT_DESKTOP_DOWNLOAD_URL = EEV_DESKTOP_DOWNLOAD_PATH;
 const desktopDownloadUrl = safeDesktopDownloadUrl(import.meta.env.VITE_EEV_DESKTOP_DOWNLOAD_URL || DEFAULT_DESKTOP_DOWNLOAD_URL);
 
 function getLastDesktopDeviceId(): number | undefined {
@@ -83,7 +86,7 @@ function requestFirstDesktopInstallerDownload(userId?: number | null): void {
   link.remove();
 }
 
-function DesktopInstallerFallback({ description = 'Download EEV Workforce Desktop for secure, server-authorized System Work.', userId, desktopConnected }: { description?: string; userId?: number | null; desktopConnected?: boolean }) {
+function DesktopInstallerFallback({ description = 'Download EEV Workforce Desktop. You need it open on this computer to clock in and track System Work.', userId, desktopConnected }: { description?: string; userId?: number | null; desktopConnected?: boolean }) {
   // The download path reappears whenever the desktop is not connected —
   // a stale paired flag must never hide it (Dec 2026 audit). It only
   // hides for a verified-connected desktop, or (before readiness is
@@ -370,7 +373,7 @@ function WorkspaceSelection({ user, onSelect, busy }: { user: CurrentUser; onSel
   </AuthPanel>;
 }
 
-export function DesktopHandoffNotice({ handoff, availableDevices, canPair, desktopHeartbeatFresh, readinessState, handoffError, retryAt = 0, connectStatus, connectError, connectLaunchUrl, allowConnectWithoutDevice = false, preferredDeviceId, onConnect, onCancelConnect }: { handoff: DesktopHandoff | null; availableDevices: { id: number; name: string }[]; canPair: boolean; desktopHeartbeatFresh: boolean; readinessState?: string; handoffError?: string; retryAt?: number; connectStatus: DesktopConnectStatus; connectError: string; connectLaunchUrl: string | null; allowConnectWithoutDevice?: boolean; preferredDeviceId?: number; onConnect: (deviceId?: number) => void; onCancelConnect?: () => void }) {
+export function DesktopHandoffNotice({ handoff, availableDevices, canPair, desktopHeartbeatFresh, readinessState, handoffError, retryAt = 0, connectStatus, connectError, connectLaunchUrl, allowConnectWithoutDevice = false, preferredDeviceId, desktopAppVersion, onConnect, onCancelConnect }: { handoff: DesktopHandoff | null; availableDevices: { id: number; name: string }[]; canPair: boolean; desktopHeartbeatFresh: boolean; readinessState?: string; handoffError?: string; retryAt?: number; connectStatus: DesktopConnectStatus; connectError: string; connectLaunchUrl: string | null; allowConnectWithoutDevice?: boolean; preferredDeviceId?: number; desktopAppVersion?: string | null; onConnect: (deviceId?: number) => void; onCancelConnect?: () => void }) {
   const [deviceId, setDeviceId] = useState('');
   const [copiedUrl, setCopiedUrl] = useState('');
   const [handoffClock, setHandoffClock] = useState(Date.now);
@@ -394,6 +397,7 @@ export function DesktopHandoffNotice({ handoff, availableDevices, canPair, deskt
   // live Desktop Sync state; this is the banner's "connected" state.
   if (desktopHeartbeatFresh) return <section className="desktop-handoff" aria-label="Desktop companion status">
     <div><strong>Desktop companion</strong><p role="status">Desktop connected</p></div>
+    <DesktopOutdatedNotice appVersion={desktopAppVersion} connected />
   </section>;
   if (!handoff) return null;
 
@@ -419,23 +423,23 @@ export function DesktopHandoffNotice({ handoff, availableDevices, canPair, deskt
   const selectedDeviceId = deviceId ? Number(deviceId)
     : selectableDevices.some((device) => device.id === defaultDeviceId) ? defaultDeviceId : undefined;
   const cooldownSeconds = retryAt > handoffClock ? Math.ceil((retryAt - handoffClock) / 1000) : 0;
-  let message = 'Desktop status could not be confirmed. Portal sign-in remains available; attendance stays locked until the companion is ready.';
+  let message = 'We could not confirm the EEV Desktop connection. You can use the portal, but clock-in will work only after EEV Desktop connects. Check your internet, keep EEV Desktop open, and wait a few seconds.';
   if (connecting) message = 'Connecting EEV Desktop… Keep the companion app open; this check repeats automatically.';
-  else if (handoff.status === 'checking') message = 'Checking the server for a paired desktop and fresh heartbeat…';
+  else if (handoff.status === 'checking') message = 'Checking if EEV Desktop is connected on this computer…';
   else if (readinessState === 'not_registered' || readinessState === 'not_paired' || handoff.status === 'not_paired') message = 'No EEV desktop is paired to this account yet. Connect it once to enable attendance.';
-  else if (readinessState === 'stale') message = 'Your paired EEV desktop heartbeat is stale. Connect it again to resume attendance.';
-  else if (readinessState === 'not_connected' || readinessState === 'expired_link') message = 'Your paired EEV desktop is not connected. Connect it to enable attendance.';
+  else if (readinessState === 'stale') message = 'EEV Desktop has not responded for a while. Open it on this computer, then click Connect EEV Desktop.';
+  else if (readinessState === 'not_connected' || readinessState === 'expired_link') message = 'EEV Desktop is paired but not connected yet. Keep it open and click Connect EEV Desktop.';
   else if (readinessState === 'another_device_connected') message = 'Another device is connected to this account. This computer is not paired — pair this device to clock in here.';
-  else if (readinessState === 'device_mismatch') message = 'A different paired desktop is connected. Connect this device to link it to your session.';
-  else if (handoff.status === 'launch_ready') message = 'Your paired desktop is ready to connect. Keep EEV Workforce open.';
+  else if (readinessState === 'device_mismatch') message = 'EEV Desktop is connected on a different computer. Click Connect EEV Desktop to use this computer instead.';
+  else if (handoff.status === 'launch_ready') message = 'EEV Desktop is ready. Keep it open — connecting should finish on its own.';
   else if (needsDeviceSelection) message = 'Choose one of your paired devices, then connect it.';
-  else if (handoff.status === 'unavailable') message = 'Desktop connection is unavailable. Portal sign-in remains available; attendance stays locked until the companion is ready.';
-  if (cooldownSeconds > 0) message = `The server is cooling down desktop reconnect requests. It will retry automatically in ${cooldownSeconds}s. Keep the portal and companion open.`;
+  else if (handoff.status === 'unavailable') message = 'EEV Desktop could not connect right now. You can use the portal, but clock-in needs EEV Desktop connected. Keep it open and try Connect again in a minute.';
+  if (cooldownSeconds > 0) message = `Too many connect tries in a short time. Please wait ${cooldownSeconds} seconds — it will retry on its own. Keep the portal and EEV Desktop open.`;
   return <section className="desktop-handoff" aria-label="Desktop companion status">
     <div><strong>Desktop companion</strong><p role="status">{message}</p></div>
     {canPair && !connecting && <button type="button" className="primary-button" disabled={cooldownSeconds > 0 || handoff.status === 'checking'} onClick={() => onConnect(allowConnectWithoutDevice ? undefined : selectedDeviceId)}>{cooldownSeconds > 0 ? `Retry in ${cooldownSeconds}s` : handoff.status === 'checking' ? 'Checking…' : readinessState === 'another_device_connected' ? 'Pair this device' : 'Connect EEV Desktop'}</button>}
     {canPair && connecting && <><button type="button" className="primary-button" disabled>Connecting…</button>{onCancelConnect && <button type="button" className="text-button" onClick={onCancelConnect}>Cancel</button>}</>}
-    {!canPair && <p className="status">Desktop pairing needs the manage-own-devices permission for this workspace.</p>}
+    {!canPair && <p className="status">Your account does not have permission to connect EEV Desktop in this workspace. Ask Admin/HR to enable it for you.</p>}
     {connectError && !connecting && <p className="inline-error" role="alert">{connectError}</p>}
     {copyLaunchUrl && (connecting || connectStatus === 'failed') && <div className="desktop-actions"><button type="button" className="text-button" onClick={() => void copyLink(copyLaunchUrl, 'Desktop link')}>Link not opening? Copy it</button></div>}
     {!allowConnectWithoutDevice && (availableDevices.length > 1 || needsDeviceSelection) && selectableDevices.length > 0 && <div className="desktop-actions">
@@ -1038,7 +1042,7 @@ export function App() {
     <button className="primary-button" onClick={() => void onboardingQuery.refetch()}>Retry verification</button><button className="text-button" type="button" disabled={logoutPending} aria-busy={logoutPending} onClick={() => void signOut()}>{logoutPending ? 'Signing out…' : 'Sign out'}</button>{logoutError && <p className="inline-error" role="alert">{logoutError}</p>}
   </AuthPanel></div>;
   if (!onboardingAllowed) return <div className="auth-app onboarding-shell" style={style}>
-    <DesktopInstallerFallback userId={user.id} desktopConnected={desktopOnline} description="Download EEV Workforce Desktop. Attendance and tracked work require an active paired companion with a fresh heartbeat." />
+    <DesktopInstallerFallback userId={user.id} desktopConnected={desktopOnline} description={`Download EEV Workforce Desktop (version ${CURRENT_EEV_DESKTOP_VERSION}). Clock-in and tracked work need it installed, paired once, and open on this computer.`} />
     <header className="onboarding-topbar">
       <span className="onboarding-topbar-brand">EEV Workforce Portal</span>
       <button className="secondary-button signout-button" type="button" disabled={logoutPending} aria-busy={logoutPending} onClick={() => void signOut()}>{logoutPending ? 'Signing out…' : 'Sign out'}</button>
@@ -1257,7 +1261,7 @@ export function App() {
       {(switchError || logoutError) && <p className="inline-error" role="alert">{switchError || logoutError}</p>}
       <main className="content-panel">
         {effectiveMfaNagUrl && <MfaEnrolNag enrolUrl={effectiveMfaNagUrl} />}
-        <DesktopHandoffNotice handoff={desktopHandoff ?? restoredDesktopHandoff} availableDevices={activeDesktopDevices.map((device) => ({ id: device.id, name: `${device.device_name} (Device ${device.id})` }))} canPair={workspace!.permissions.includes('desktop.devices.manage-own')} desktopHeartbeatFresh={desktopHeartbeatFresh} readinessState={desktopReadiness.reason === 'another_device' ? 'another_device_connected' : connectedToDifferentDevice ? 'device_mismatch' : desktopReadiness.reason === 'heartbeat_stale' ? 'stale' : readinessData?.state ?? (desktopReadinessQuery.isPending ? 'checking' : undefined)} handoffError={desktopHandoffError} retryAt={desktopHandoffRetryAt} connectStatus={desktopConnect.status} connectError={desktopConnect.error} connectLaunchUrl={desktopConnect.launchUrl} allowConnectWithoutDevice={desktopAbandoned || desktopReadiness.reason === 'another_device'} preferredDeviceId={preferredDesktopDeviceId} onConnect={handleDesktopConnect} onCancelConnect={desktopConnect.cancel} />
+        <DesktopHandoffNotice handoff={desktopHandoff ?? restoredDesktopHandoff} availableDevices={activeDesktopDevices.map((device) => ({ id: device.id, name: `${device.device_name} (Device ${device.id})` }))} canPair={workspace!.permissions.includes('desktop.devices.manage-own')} desktopHeartbeatFresh={desktopHeartbeatFresh} readinessState={desktopReadiness.reason === 'another_device' ? 'another_device_connected' : connectedToDifferentDevice ? 'device_mismatch' : desktopReadiness.reason === 'heartbeat_stale' ? 'stale' : readinessData?.state ?? (desktopReadinessQuery.isPending ? 'checking' : undefined)} handoffError={desktopHandoffError} retryAt={desktopHandoffRetryAt} connectStatus={desktopConnect.status} connectError={desktopConnect.error} connectLaunchUrl={desktopConnect.launchUrl} allowConnectWithoutDevice={desktopAbandoned || desktopReadiness.reason === 'another_device'} preferredDeviceId={preferredDesktopDeviceId} desktopAppVersion={desktopReadiness.appVersion} onConnect={handleDesktopConnect} onCancelConnect={desktopConnect.cancel} />
         <ErrorBoundary key={location.pathname} label="This page">
         <Suspense fallback={<p role="status" className="dashboard-empty">Loading workspace page…</p>}>
           <div key={location.pathname} className="anim-page">

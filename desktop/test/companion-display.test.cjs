@@ -5,7 +5,7 @@ const { connectionPresentation, idleTelemetryPresentation } = require('../src/co
 test('paired device without a browser session explains that portal connection is automatic', () => {
   assert.deepEqual(connectionPresentation({ paired: true, sessionBound: false, networkState: 'offline' }), {
     heading: 'EEV connection lost · retrying',
-    detail: 'EEV could not reach the server. Connection checks will retry automatically; tracking starts once System Work is authorized.',
+    detail: 'EEV could not reach the server. Connection checks retry automatically and saved activity stays on this computer; tracking starts once System Work is authorized.',
     pill: 'Reconnecting',
     activityHint: 'Waiting for HRMS connection',
     syncHint: 'No server connection; tracking has not started.',
@@ -25,8 +25,8 @@ test('a reachable HRMS with a pending handoff retry does not tell an already-sig
   const view = connectionPresentation({ paired: true, sessionBound: false, networkState: 'online', handoffRetrying: true });
   assert.equal(view.heading, 'Portal link retrying');
   assert.equal(view.pill, 'Link retrying');
-  assert.match(view.detail, /retry automatically/);
-  assert.match(view.detail, /Work time starts only after/);
+  assert.match(view.detail, /retries on its own/);
+  assert.match(view.detail, /Tracking starts after the connection finishes/);
 });
 
 test('locally detected idle is visible without claiming recorded work time', () => {
@@ -62,14 +62,14 @@ test('every paused state names the exact reason and next action', () => {
   assert.match(paused.detail, /Resume collection/);
 
   const lease = connectionPresentation({ ...base, serverWorkState: 'system_work' });
-  assert.equal(lease.heading, 'System Work · waiting for server permission');
-  assert.match(lease.detail, /retries every 5 seconds/);
-  assert.match(lease.detail, /WFH approval covers right now/);
+  assert.equal(lease.heading, 'System Work · tracking not started yet');
+  assert.match(lease.detail, /keeps checking every few seconds/);
+  assert.match(lease.detail, /WFH approval covers today/);
   assert.doesNotMatch(lease.detail, /has not authorized System Work collection/);
 
   const location = connectionPresentation({ ...base, serverWorkState: 'system_work', locationSampleRequired: true });
   assert.equal(location.heading, 'System Work · office location needed');
-  assert.match(location.detail, /office geofence/);
+  assert.match(location.detail, /inside the office area/);
 });
 
 test('tracking and system security states take precedence over connection guidance', () => {
@@ -95,6 +95,6 @@ test('offline continuation says recording continues locally and will sync', () =
     paired: true, sessionBound: true, tracking: true, eligible: true,
     state: 'active', networkState: 'offline', offlineContinuation: true,
   });
-  assert.equal(view.detail, 'Offline — recording locally; will sync automatically when the connection returns.');
+  assert.equal(view.detail, 'You are offline. EEV is recording on this computer and will sync automatically when the internet returns. Keep EEV open and clock out from the portal as usual.');
   assert.equal(view.syncHint, 'Offline / queued safely');
 });

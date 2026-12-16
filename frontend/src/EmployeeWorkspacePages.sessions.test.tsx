@@ -61,7 +61,7 @@ describe('EmployeeWorkspacePage /sessions', () => {
     await waitFor(() => expect(screen.getByText(/Chrome on Windows/)).toBeTruthy());
     expect(screen.getByText(/EEV Workforce Windows Desktop/)).toBeTruthy();
     // The employee can revoke their own desktop device from this page.
-    expect(screen.getByRole('button', { name: 'Revoke device' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Disconnect this computer' })).toBeTruthy();
     expect(screen.queryByText('No records are available for this section.')).toBeNull();
   });
 
@@ -88,7 +88,7 @@ describe('EmployeeWorkspacePage /sessions', () => {
 
     renderSessionsPage();
 
-    const revoke = await screen.findByRole('button', { name: 'Revoke device' });
+    const revoke = await screen.findByRole('button', { name: 'Disconnect this computer' });
     fireEvent.click(revoke);
     // Two-step confirm before anything is revoked.
     expect(fetchMock.mock.calls.some((call) => String(call[0]).includes('/revoke'))).toBe(false);

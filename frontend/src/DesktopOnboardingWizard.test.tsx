@@ -2,7 +2,6 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  DESKTOP_ONBOARDING_RELEASES_URL,
   DESKTOP_ONBOARDING_SKIPPED_KEY,
   DesktopOnboardingWizard,
 } from './DesktopOnboardingWizard';
@@ -125,14 +124,13 @@ describe('DesktopOnboardingWizard', () => {
     expect(onRequestDownload).not.toHaveBeenCalled();
   });
 
-  it('shows the GitHub releases fallback on step 1 when no download URL is configured', () => {
+  it('shows the Admin/HR fallback on step 1 when no download URL is configured', () => {
     renderWizard({ downloadUrl: null });
 
     expect(screen.queryByRole('link', { name: /Download installer/i })).toBeNull();
-    const releasesLink = screen.getByRole('link', { name: /HRMS-EEV GitHub releases page/i });
-    expect(releasesLink.getAttribute('href')).toBe(DESKTOP_ONBOARDING_RELEASES_URL);
+    expect(screen.getByText(/Ask Admin\/HR/)).toBeTruthy();
     expect(screen.getByText(/EEV-Workforce-Setup.exe/)).toBeTruthy();
-    expect(screen.getByText(/latest release/i)).toBeTruthy();
+    expect(screen.getByText(/0\.1\.24/)).toBeTruthy();
     // No download button exists in the fallback, so the "use the button
     // above" hint must not appear either.
     expect(screen.queryByText(/use the button above/i)).toBeNull();

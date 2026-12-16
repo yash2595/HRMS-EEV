@@ -1,12 +1,17 @@
 # Hostinger production deploy runbook — EEV Workforce (HRMS)
 
-Final production target: **Hostinger VPS** (deployed by the senior from the
-code ZIP). Render (`https://hrms-eev.onrender.com`) is **temporary testing
-only** — do not treat it as production, and do not copy its live dashboard
-env blindly (it ran `SESSION_DRIVER=file` / `CACHE_STORE=file`, which wiped
+Final production target: **Hostinger VPS at https://hrms.e2vllp.com**
+(domain decided by Yash 2026-12-16; deployed by the senior from the code
+ZIP, with its own MySQL database on the VPS). The domain was **not live
+yet** at the 2026-12-16 check (no DNS/TLS yet) — section 12 is the
+copy-paste path from zero to `https://hrms.e2vllp.com/up` returning 200.
+Render (`https://hrms-eev.onrender.com`) is **temporary testing only** —
+do not treat it as production, and do not copy its live dashboard env
+blindly (it ran `SESSION_DRIVER=file` / `CACHE_STORE=file`, which wiped
 login sessions on every deploy; the fixed values are below).
 
-Stack: Laravel 11 API + React 19 SPA served from the **same origin**
+Stack: Laravel 13 API (`laravel/framework ^13.0`, `php ^8.3` in
+`composer.json`) + React 19 SPA served from the **same origin**
 (Fortify/Sanctum session cookies + CSRF depend on it) + Electron Windows
 desktop companion + MySQL 8. PHP 8.3, Node 22 (build only), Composer 2.
 
@@ -17,25 +22,43 @@ desktop companion + MySQL 8. PHP 8.3, Node 22 (build only), Composer 2.
 
 ## 1. Server prerequisites
 
-- PHP 8.3 with extensions (mirrors `Dockerfile`): `bcmath gd mbstring
-  opcache pdo_mysql xml zip` (+ the usual `curl dom fileinfo json openssl
-  tokenizer ctype`). `gd` + `zip` are required by phpspreadsheet — do not
-  drop them.
+- PHP 8.3 with extensions (mirrors `Dockerfile`, verified loaded in the
+  2026-12-16 fresh-install proof): `bcmath curl ctype dom exif fileinfo gd
+  intl json mbstring openssl pdo_mysql tokenizer xml zip` + `opcache`.
+  `composer.json` declares only `ext-bcmath`, so do NOT rely on Composer to
+  catch the rest: `pdo_mysql` (database), `gd` + `zip` (phpspreadsheet),
+  `dom`/`mbstring` (dompdf), `intl` (formatting) must be checked by hand:
+  `php -m` on the VPS and compare against this list before migrating.
 - Composer 2, Node 22 + npm (frontend build; can build elsewhere and upload
   `frontend/dist` instead).
-- MySQL 8 database + user (Aiven or Hostinger MySQL). If Aiven: download the
-  Project CA (`ca.pem`) and reference it with an **absolute** path.
+- MySQL 8 database + user **on the same VPS** (co-located; section 11 —
+  app/DB RTT is the single biggest performance factor). `DB_HOST=127.0.0.1`,
+  `MYSQL_ATTR_SSL_CA` blank. Only if the DB ever moves to Aiven: download
+  the Project CA (`ca.pem`) and reference it with an **absolute** path.
 - A real TLS certificate for the production domain (Let's Encrypt via
   Hostinger/hPanel or certbot). Production requires HTTPS everywhere:
   session cookies are secure-only in production and desktop pairing rejects
   plain HTTP off loopback.
-- ClamAV installed with current signatures for employee-document scanning
-  (upload fails closed without it — see `EEV_SKIP_CLAMAV_SCAN` warning in
-  `.env.example`; never set it permanently in production).
+- **ClamAV decision (explicit, pick one before go-live):**
+  (a) **Install it (recommended):** `clamav` + `freshclam` with current
+  signatures, `EMPLOYEE_DOCUMENT_SCANNER_BINARY=/usr/bin/clamscan`,
+  `EMPLOYEE_DOCUMENT_SCANNER_DATABASE=/var/lib/clamav` (verify both paths
+  on the VPS), `EEV_SKIP_CLAMAV_SCAN=false`. Employee-document upload
+  **fails closed** without a working scanner — that is deliberate.
+  (b) **Degraded mode (recorded decision only):** `EEV_SKIP_CLAMAV_SCAN=true`
+  disables malware scanning of uploaded employee documents entirely.
+  Temporary only, with an owner + date to install ClamAV; never a silent
+  permanent setting. Either way, test one document upload in section 8.
 
 ## 2. Environment (`.env` on the server)
 
-Copy `.env.example` to `.env`, then set at minimum:
+Copy **`.env.production.example`** (shipped in the ZIP, already wired for
+`https://hrms.e2vllp.com`: `APP_URL`, Sanctum stateful domain, CORS origin,
+secure session cookie, debug off, loopback pairing off, blank Aiven CA) to
+`.env` on the server, fill every blank/`CHANGE_ME`, `chmod 600`. Do **not**
+start from `.env.example` — that is the local-dev template
+(`APP_DEBUG=true`, loopback pairing on, localhost Sanctum/CORS, log mail).
+The table below is the checklist the template already implements:
 
 | Variable | Production value / notes |
 |---|---|
@@ -43,17 +66,17 @@ Copy `.env.example` to `.env`, then set at minimum:
 | `APP_ENV` | `production` |
 | `APP_DEBUG` | `false` (never true in production — stack traces leak) |
 | `APP_KEY` | Generate once: `php artisan key:generate`. Keep secret; rotating it invalidates encrypted session data and (if `JWT_SECRET` is blank) issued JWTs. |
-| `APP_URL` | `https://<production-domain>` — exact public origin, no trailing path |
+| `APP_URL` | `https://hrms.e2vllp.com` — exact public origin, no trailing path |
 | `LOG_CHANNEL` / `LOG_LEVEL` | `stack` / `warning` (or `stderr` under Docker) |
 | `DB_CONNECTION` | `mysql` (SQLite is rejected for production) |
 | `DB_HOST` `DB_PORT` `DB_DATABASE` `DB_USERNAME` `DB_PASSWORD` | Production MySQL. **Never** point a rehearsal/demo run at the live database, and never migrate/seed a live DB by hand without a backup first (§7). |
-| `MYSQL_ATTR_SSL_CA` | Absolute path to the Aiven CA cert when using Aiven (e.g. `/etc/eev/aiven-ca.pem`), readable by the PHP user. Omit only for a local Hostinger MySQL that does not require TLS. |
+| `MYSQL_ATTR_SSL_CA` | **Blank** for Hostinger-local MySQL on the VPS (the template default). Absolute path to the Aiven CA cert only when using Aiven (e.g. `/etc/eev/aiven-ca.pem`), readable by the PHP user. A stale relative Aiven path on local MySQL can break PDO. |
 | `SESSION_DRIVER` | **`database`** — `file` loses every login on redeploy/restart on ephemeral/multi-instance hosts (the entrypoint now warns loudly). `file` is only acceptable on a single host with a persistent disk. |
 | `SESSION_LIFETIME` | **`480`** (minutes idle). Yash production decision 2026-12-14; also the `config/session.php` default. Blank = unset = 480. |
 | `SESSION_EXPIRE_ON_CLOSE` | **`false`** — login survives browser close (same decision). Opt-out is `true`. Blank = unset = `false`. |
 | `SESSION_ENCRYPT` | `true` |
 | `SESSION_SECURE_COOKIE` | blank (production already forces secure cookies) or `true`. Never `true` on a plain-HTTP rehearsal run. |
-| `SESSION_PATH` / `SESSION_DOMAIN` / `SESSION_SAME_SITE` | `/` / blank (host-only) / `lax`. There is **no** `SESSION_HTTP_ONLY` knob — `http_only=true` is hard-coded. |
+| `SESSION_PATH` / `SESSION_DOMAIN` / `SESSION_SAME_SITE` | `/` / blank (host-only `hrms.e2vllp.com` — correct for the single-origin SPA; do not set `.e2vllp.com` unless a second subdomain must share the login) / `lax`. There is **no** `SESSION_HTTP_ONLY` knob — `http_only=true` is hard-coded. |
 | `CACHE_STORE` | **`database`** (same reason as sessions; `file` cache is lost per deploy and not shared) |
 | `QUEUE_CONNECTION` | `database` — requires the queue worker in §6, otherwise queued mail/jobs never run |
 | `MAIL_MAILER` | See §2.1: `smtp` on the Hostinger VPS, `hostinger` (Mail API) where SMTP ports are blocked (Render free) |
@@ -63,10 +86,10 @@ Copy `.env.example` to `.env`, then set at minimum:
 | `HOSTINGER_MAILBOX_RESOURCE_ID` | Mail-API only, optional: set when the token manages several mailboxes; blank = match by `MAIL_FROM_ADDRESS` |
 | `MAIL_FROM_ADDRESS` / `MAIL_FROM_NAME` | The managed mailbox address / `EEV Workforce` |
 | `INVITATION_URL` / `PASSWORD_RECOVERY_URL` | **Optional.** Blank derives from `APP_URL` (`/activate-invitation`, `/reset-password`). Set only for a different trusted HTTPS origin. |
-| `SANCTUM_STATEFUL_DOMAINS` | Production host only, e.g. `<production-domain>` (add `,<production-domain>:443` only if needed). No localhost entries in production. |
-| `CORS_ALLOWED_ORIGINS` | `https://<production-domain>` (same origin; no `*`, no localhost in production) |
+| `SANCTUM_STATEFUL_DOMAINS` | `hrms.e2vllp.com` only. No localhost entries in production. |
+| `CORS_ALLOWED_ORIGINS` | `https://hrms.e2vllp.com` (same origin; no `*`, no localhost in production) |
 | `TRUSTED_PROXIES` | **Never `*`** — that makes `X-Forwarded-For` client-controlled and resets login throttling per spoofed IP. Blank/loopback (`127.0.0.1,::1`) when PHP is reached directly or via a same-host reverse proxy; otherwise list only the real proxy IPs/CIDRs. Loopback is always merged in by `bootstrap/app.php`. |
-| `VITE_EEV_DESKTOP_DOWNLOAD_URL` | **Build-time only.** Vite embeds the Windows installer URL into the SPA bundle; changing it needs a frontend rebuild + redeploy (§4), not just an env edit. Blank = built-in default in `frontend/src/App.tsx`. Update + rebuild when the installer is re-hosted, and publish the new SHA-256 (§5). |
+| `VITE_EEV_DESKTOP_DOWNLOAD_URL` | **Build-time only.** Production value: `/downloads/EEV-Workforce-Setup.exe` (same-origin; the portal validator only accepts that exact same-origin path or an approved HTTPS/Drive URL). Host the rebuilt installer at `public/downloads/EEV-Workforce-Setup.exe` so it serves from `https://hrms.e2vllp.com/downloads/EEV-Workforce-Setup.exe`. Changing it needs a frontend rebuild + redeploy (§4), not just an env edit. Blank = built-in same-origin default `/downloads/EEV-Workforce-Setup.exe` in `frontend/src/App.tsx`. Publish the new SHA-256 (§5). |
 | `EEV_DESKTOP_ALLOW_LOOPBACK_HTTP` | `false` in production (plain-HTTP desktop pairing is a local-rehearsal allowance only) |
 | `JWT_SECRET` | Optional dedicated JWT signing key. Blank = HMAC-derived from `APP_KEY` (rotating `APP_KEY` then invalidates JWTs). Changing either invalidates existing JWTs. |
 | `AUTH_MFA_ENFORCE` / `AUTH_MFA_REQUIRED_ROLES` | Start `false` / `Admin,HR`; enrol-then-enforce per §9. |
@@ -95,7 +118,7 @@ Copy `.env.example` to `.env`, then set at minimum:
 On a **fresh, empty** production database, in this order:
 
 ```sh
-php artisan migrate --force          # schema (111 migration files at HEAD)
+php artisan migrate --force          # schema (120 migration files at HEAD, 2026-12-16)
 php artisan db:seed --force          # roles + permissions (DatabaseSeeder)
 php artisan eev:bootstrap-admin      # first Admin from EEV_BOOTSTRAP_ADMIN_*
 php artisan audit:verify-hash-chain --backfill   # once, chains legacy audit rows
@@ -114,7 +137,7 @@ php artisan audit:verify-hash-chain --backfill   # once, chains legacy audit row
 ```sh
 cd frontend
 npm ci
-VITE_EEV_DESKTOP_DOWNLOAD_URL='https://<installer-host>/EEV-Workforce-Setup.exe' npm run build
+VITE_EEV_DESKTOP_DOWNLOAD_URL='/downloads/EEV-Workforce-Setup.exe' npm run build
 cd ..
 ```
 
@@ -143,23 +166,37 @@ and `php artisan queue:restart` so workers pick up new code/config.
 
 - **Document root must be `public/`** — never the repo root (`.env`,
   `storage/`, `vendor/` must not be web-reachable).
-- **SPA fallback + API routing:** the shipped `docker/apache-hrms.conf` is
-  the reference behaviour — `/api/*`, `/sanctum/*`, `/up`, `/iclock/*` and
-  POST `login|logout|two-factor-challenge|forgot-password|reset-password`
-  go to `index.php`; `/assets/*` served directly with long immutable
-  caching; `index.html` served `no-cache`; everything else falls back to
-  `index.html` (React Router). On Apache with `AllowOverride` enabled,
-  `public/.htaccess` covers the Laravel front-controller part — verify the
-  SPA fallback explicitly after deploy (deep-link refresh must not 404).
-  On Nginx, replicate with `try_files` + a `location` split for the API
-  prefixes above; do not send API POSTs to `index.html`.
+- **SPA fallback + API routing (all three shipped configs implement the
+  same contract — use exactly one):** `/api/*`, `/sanctum/*`, `/up`,
+  `/iclock/*` and POST `login|logout|two-factor-challenge|forgot-password|
+  reset-password|auth/login-requirements` go to `index.php`; `/assets/*`
+  served directly with long immutable caching; `index.html` served
+  `no-cache`; existing files served directly; everything else falls back
+  to `index.html` (React Router). POST `/auth/login-requirements` MUST
+  reach Laravel and return JSON — sending it to the SPA shell was the
+  2026-12-15 login outage; verify it explicitly after deploy (§8).
+  - Apache vhost you control: adapt `docker/apache-hrms.conf`
+    (`AllowOverride None`, docroot `public/`).
+  - Apache without vhost access: the shipped `public/.htaccess` mirrors
+    the vhost rules (needs `AllowOverride All`/`FileInfo`, `mod_rewrite`,
+    `mod_headers`, `mod_deflate`, `mod_setenvif`, Apache 2.4).
+  - Nginx + PHP-FPM: install the shipped `deploy/nginx-eev.conf`
+    (`server_name hrms.e2vllp.com`, HTTP→HTTPS redirect, docroot
+    `public/`; adjust app root / FPM socket / cert paths marked CHANGE).
+  Deep-link refresh on a portal route must not 404, and a missing
+  `/assets/*` file must 404 (not return the SPA shell).
 - **php.ini limits** (mirrors `Dockerfile`): `upload_max_filesize=100M`,
   `post_max_size=110M`, `max_execution_time=120`, `max_input_time=120`,
   opcache enabled. Also raise the web-server body limit to match
-  (Nginx `client_max_body_size 110m;`).
-- **TLS:** valid certificate for the exact `APP_URL` host, HTTP→HTTPS
-  redirect, HSTS once HTTPS is proven. Desktop pairing and secure session
-  cookies require it.
+  (already `client_max_body_size 110m;` in `deploy/nginx-eev.conf`).
+- **TLS:** valid certificate for `hrms.e2vllp.com`, HTTP→HTTPS redirect
+  (in `deploy/nginx-eev.conf`; on Apache do it at vhost/panel level, not
+  blindly in `.htaccess` — behind a TLS-terminating proxy that loops),
+  HSTS once HTTPS is proven. Desktop pairing and secure session cookies
+  require it. Force-HTTPS is therefore: canonical `APP_URL=https://…` +
+  web-server redirect + `SESSION_SECURE_COOKIE=true`; `TRUSTED_PROXIES`
+  stays blank (loopback only) when Nginx/Apache and PHP-FPM are on the
+  same VPS — never `*`.
 - Writable by the PHP user: `storage/` (incl. `storage/app/employee-documents`,
   `storage/app/private`, `storage/framework/*`, `storage/logs`) and
   `bootstrap/cache/`. Everything else read-only where possible.
@@ -171,14 +208,61 @@ The Windows companion has its API origin **baked in at build time**
 hosted installer points at the Render testing origin. For Hostinger
 production you must:
 
-1. Rebuild the installer with `EEV_API_BASE_URL=https://<production-domain>`
-   (production mode also requires the signing certificate + publisher name;
-   see `.github/workflows/desktop-windows-release.yml`, which now targets
-   `https://hrms-eev.onrender.com` + repo `yash2595/HRMS-EEV` for testing
-   builds — change the origin again for the Hostinger build).
-2. Re-host the new installer at a stable public HTTPS URL.
-3. Set `VITE_EEV_DESKTOP_DOWNLOAD_URL` to that URL and **rebuild the
-   frontend** (§4) so the portal offers the new installer.
+1. Rebuild the installer on Windows from `desktop/` with the exact origin
+   `EEV_API_BASE_URL=https://hrms.e2vllp.com` (verified 2026-12-16 against
+   `desktop/src/release-config.cjs`: the override is baked into
+   `extraMetadata.eevApiBaseUrl`; the pairing deep-link scheme
+   `eevworkforce://device/pair?…` is unchanged — only the API origin the
+   companion talks to changes, so existing Render pairings do not carry
+   over and every companion must re-pair, §7).
+   - **Signed production build (preferred):**
+     ```powershell
+     cd desktop
+     npm ci
+     $env:EEV_DESKTOP_BUILD_MODE = 'production'
+     $env:EEV_API_BASE_URL = 'https://hrms.e2vllp.com'
+     $env:EEV_DESKTOP_PUBLISHER_NAME = '<certificate subject>'
+     $env:CSC_LINK = '<path-or-url-to-signing-cert>'  # secret, never in repo
+     npm run dist:win
+     ```
+     Production mode refuses to build unsigned (no publisher/cert = hard
+     error). Artifact: `desktop/dist/EEV-Workforce-Setup.exe`.
+     Note: `desktop/src/release-config.cjs` still defaults
+     `PRODUCTION_API_ORIGIN` to the Render testing origin and the GitHub
+     workflow `.github/workflows/desktop-windows-release.yml` still sets
+     `EEV_API_BASE_URL=https://hrms-eev.onrender.com` — the explicit env
+     above overrides both; flip those defaults only as a deliberate
+     code change with its desktop tests.
+   - **Unsigned interim build (only on Yash's explicit decision, as with
+     the current employee installer):**
+     ```powershell
+     cd desktop
+     npm ci
+     $env:EEV_DESKTOP_BUILD_MODE = 'review'
+     $env:EEV_API_BASE_URL = 'https://hrms.e2vllp.com'
+     npm run dist:win
+     ```
+     Artifact: `desktop/dist/EEV-Workforce-Setup-LOCAL-REVIEW-UNSIGNED.exe`
+     with a **separate app identity** (`com.eev.workforce.companion.review`,
+     "EEV Workforce Local Review") — employees must uninstall/re-pair;
+     pairing credentials do not migrate between identities. SmartScreen
+     "More info → Run anyway" applies. (`cloud-review` mode is pinned to
+     the Render origin in code and must NOT be used for Hostinger.)
+   > **Installer artifact (built 2026-12-16 for hrms.e2vllp.com):**
+   > file name: `EEV-Workforce-Setup-hrms-e2vllp-0.1.24.exe`, version
+   > 0.1.24, size: 158,524,167 bytes,
+   > SHA-256: `198667cd59aaa8117ed07398f602ea6464ede304e16cc4c3c9944b83d091ea9e`.
+   > Baked API origin verified in packaged app: `https://hrms.e2vllp.com`
+   > (zero Render origin). Copy this file to
+   > `public/downloads/EEV-Workforce-Setup.exe` on the VPS; employees/IT
+   > verify SHA-256 against this slot before publishing.
+2. Re-host the new installer at
+   `https://hrms.e2vllp.com/downloads/EEV-Workforce-Setup.exe`
+   (copy the artifact to `public/downloads/EEV-Workforce-Setup.exe` on the
+   VPS; that exact same-origin path is what the portal validator accepts).
+3. Build the frontend with
+   `VITE_EEV_DESKTOP_DOWNLOAD_URL='/downloads/EEV-Workforce-Setup.exe'`
+   and **rebuild/redeploy** (§4) so the portal offers the new installer.
 4. Publish the installer's **SHA-256** next to the download link so
    employees/IT can verify the file.
 5. **SmartScreen / signing:** an unsigned installer triggers Windows
@@ -224,6 +308,23 @@ worker reloads code. Monitor `failed_jobs` — a growing count is an
 incident, not noise (`php artisan hrms:production-check` reports it).
 
 ## 7. Backups, restore, rollback
+
+### Data decision: import the live dump vs fresh seed
+
+Recommended for the `hrms.e2vllp.com` cutover: **import the restore-tested
+live dump** (config, office/geofence row, settings and onboarding already
+done; only a handful of users) into the VPS MySQL, then
+`php artisan migrate --force`. Fresh seed (§3) is the fallback if Yash
+wants a clean start. Either way, after import/seed verify before inviting
+anyone: Admin login on `https://hrms.e2vllp.com`, office row + 250m
+geofence + office hours (Admin settings), activation OTP still OFF
+(`GET /api/v1/invitations/activation-config` → `{"otp_required":false}`),
+roles/reporting lines intact. Sessions from Render are invalid on the new
+origin (everyone logs in again) and **desktop pairings point at the Render
+origin — every companion must install the new-domain installer and
+re-pair**; clock-in stays blocked with its exact reason until then.
+Import with the provided scripts only (Aiven `ANSI_QUOTES` makes naive
+dumps unrestorable, §11) and restore-test into a scratch database first.
 
 ### Backup regime
 
@@ -285,7 +386,12 @@ Run all of these on the production host after every deploy:
 ```sh
 php artisan hrms:production-check     # exit 0 = no FAIL; read every WARN
 php artisan audit:verify-hash-chain   # tamper-evident audit trail intact
-curl -s -o /dev/null -w '%{http_code}\n' https://<production-domain>/up   # 200
+curl -s -o /dev/null -w '%{http_code}\n' https://hrms.e2vllp.com/up   # 200
+curl -s https://hrms.e2vllp.com/api/v1/invitations/activation-config  # {"otp_required":false}
+# POST login-requirements must return JSON (419 without a pending token),
+# never the SPA index.html:
+curl -s -i -X POST https://hrms.e2vllp.com/auth/login-requirements \
+  -H 'Content-Type: application/json' -d '{"requirements_token":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}' | head
 ```
 
 Then by hand, with a real browser + a real Windows laptop:
@@ -328,8 +434,10 @@ Code/config done in repo (verify, don't redo):
 
 Yash / senior actions (cannot be done from the repo):
 
-- [ ] Hostinger VPS provisioned, domain + TLS, docroot `public/`, php.ini (§5).
-- [ ] Production `.env` filled per §2 (secrets in panel/server only).
+- [ ] Hostinger VPS provisioned; DNS `A` record `hrms` → VPS IP; TLS for
+      `hrms.e2vllp.com`; docroot `public/`; php.ini (§5, §12).
+- [ ] Production `.env` from `.env.production.example` filled per §2
+      (secrets in panel/server only, `chmod 600`).
 - [ ] Fresh DB migrate → seed → bootstrap-admin (§3), or backup-then-migrate.
 - [ ] Queue worker + scheduler running (§6); `queue:restart` after deploy.
 - [ ] Backups on (DB + `storage/app`, offsite, retention) + restore tested;
@@ -382,3 +490,181 @@ Measured facts, not estimates:
 - Scheduler cron (every minute) + queue worker (§6) are not optional:
   without them leave accrual, reminders, idle evaluation, pruning and
   queued mail silently never run.
+- Starting-point VPS sizing (validate against real PHP child RSS after
+  deploy; arithmetic above still governs): **4GB RAM** — Apache/php-fpm
+  24-32 workers, queue 2 workers, MySQL `max_connections=100`,
+  `innodb_buffer_pool_size=1-1.5GB`; **8GB RAM** — 48-64 workers, queue
+  2-4, `max_connections=150`, buffer pool 3-4GB. Disk: budget the
+  interval+decision row growth in the table above (~5GB/month at 100
+  employees) plus backups (§7) on top of the OS/app.
+
+## 12. Senior copy-paste checklist — hrms.e2vllp.com from zero
+
+Domain: `hrms.e2vllp.com` (decided 2026-12-16; not live yet at that
+check). Work top to bottom; do not skip the verification curls.
+
+```text
+[ ] 1. DNS: in the e2vllp.com DNS panel add A record  hrms -> <VPS IP>
+       (TTL 300 while setting up). Wait until:  dig +short hrms.e2vllp.com
+       returns the VPS IP. Do not request the certificate before this.
+[ ] 2. VPS: PHP 8.3 + extensions (section 1 list, verify with php -m),
+       Composer 2, Node 22, MySQL 8, Nginx+php-fpm OR Apache, ClamAV
+       decision made (section 1: install, or recorded degraded mode).
+[ ] 3. Unzip the senior ZIP to the app dir (e.g. /var/www/html). Verify
+       the ZIP SHA-256 published with it before unzipping.
+[ ] 4. MySQL: create database + user for the app (own DB on this VPS).
+       Record credentials only in the server .env (next step).
+[ ] 5. cp .env.production.example .env ; fill DB_*, MAIL_USERNAME/
+       MAIL_PASSWORD (Hostinger mailbox), EEV_BOOTSTRAP_ADMIN_* for a
+       fresh DB (skip bootstrap values if importing the live dump, section 7);
+       chmod 600 .env. APP_URL/Sanctum/CORS are already hrms.e2vllp.com.
+[ ] 6. composer install --no-dev --no-interaction --prefer-dist
+       --optimize-autoloader
+       php artisan key:generate        (fresh install only; importing
+       the live dump: keep the existing APP_KEY or sessions/JWTs break)
+[ ] 7. Database, ONE of:
+       fresh:  php artisan migrate --force && php artisan db:seed --force
+               && php artisan eev:bootstrap-admin
+       import: restore the live dump with scripts/restore-database.sh
+               into a scratch DB first, verify, then into the app DB;
+               php artisan migrate --force
+       php artisan audit:verify-hash-chain --backfill   (once)
+[ ] 8. Frontend: cd frontend && npm ci &&
+       VITE_EEV_DESKTOP_DOWNLOAD_URL='/downloads/EEV-Workforce-Setup.exe'
+       npm run build && cd .. && cp -a frontend/dist/. public/
+       ls public/index.php public/.htaccess public/index.html
+[ ] 9. Web server, ONE of:
+       Nginx: install deploy/nginx-eev.conf (fix CHANGE paths),
+              nginx -t, reload.
+       Apache vhost: adapt docker/apache-hrms.conf, docroot public/.
+       Apache no vhost: shipped public/.htaccess (AllowOverride on).
+       php.ini limits per section 5. Writable: storage/, bootstrap/cache/.
+[ ] 10. TLS: certbot --nginx -d hrms.e2vllp.com   (or Hostinger panel
+        certificate). HTTP must 301 to https://hrms.e2vllp.com.
+[ ] 11. php artisan config:cache && php artisan route:cache &&
+        php artisan view:cache ; php artisan storage:link (if used)
+[ ] 12. Queue worker (deploy/eev-queue.service OR supervisor conf) +
+        scheduler/backup cron (deploy/eev-scheduler.cron) enabled;
+        confirm storage/logs/scheduler.log advances every minute.
+[ ] 13. Installer: use the actual hrms.e2vllp.com build (name/size/
+        SHA-256 in the section 5 slot; rebuild commands there if
+        rebuilding), copy to public/downloads/EEV-Workforce-Setup.exe,
+        publish its SHA-256 next to the portal download.
+[ ] 14. Verify (all must pass before inviting employees):
+        curl -s -o /dev/null -w '%{http_code}' https://hrms.e2vllp.com/up
+          -> 200
+        curl -s https://hrms.e2vllp.com/api/v1/invitations/activation-config
+          -> {"otp_required":false}
+        POST /auth/login-requirements -> JSON, never index.html (section 8)
+        Browser: Admin login (location Allow in office hours), deep-link
+        refresh, session survives browser restart.
+        Mail: forgot-password + invitation to your own inbox arrive.
+        Companion: install new installer, pair, clock in inside office,
+        companion == dashboard numbers; clock-out needs no location.
+        One document upload + download (ClamAV path, section 1).
+        php artisan hrms:production-check -> exit 0, read every WARN.
+[ ] 15. Backups on (DB + storage/app, offsite, retention, section 7) and one
+        restore test into a scratch database done. Previous release
+        ZIP kept on the server; rollback owner named (section 7).
+[ ] 16. Onboard in order: Manager/TL/HR + reporting first, then
+        employees in small batches. Everyone re-pairs the companion
+        with the new-domain installer; Render sessions do not carry over.
+```
+
+**Rollback (summary; full procedure §7):** keep the previous release
+directory/ZIP + pre-deploy DB and `storage/app` backups. Rollback =
+redeploy the previous code version, `*:cache`, `php artisan
+queue:restart`, re-run step 14 verification. Never blind
+`migrate:rollback`; a bad migration means restore the pre-deploy backup
+into an isolated database first, verify, then plan cutover. Installer
+rollback = re-host the previous installer at
+`/downloads/EEV-Workforce-Setup.exe`, republish its SHA-256, employees
+reinstall manually (unsigned installs cannot be force-downgraded).
+
+## 13. Master Drive sync (Admin only, append-only) — setup checklist
+
+Every employee's documents + details auto-save into ONE master Google
+Drive folder, one folder per employee (`<EmployeeCode> - <Full Name>` with
+`Documents/ Attendance/ TCR/ Orientation/ Tasks/`). Document uploads,
+details snapshots (new versioned file on profile change), monthly TCR
+Excel/PDF on submit, and orientation acknowledgements are copied by
+queued jobs; HRMS DB/private storage stays the source of truth and a
+Drive failure never blocks upload/onboarding/submit.
+
+**Hard rules (do not weaken):**
+
+- **Admin ONLY.** Master link/mail, employee folder links and sync
+  status are visible to Admin only (UI + API). HR/Manager/TL/Employee
+  have no Drive visibility at all.
+- **Append-only.** HRMS only adds Drive folders/files. It never deletes,
+  trashes, moves or overwrites; a re-upload is a new versioned file and
+  the old file remains. Deleting in HRMS never deletes the Drive copy.
+  Partial/corrupt uploads are kept, flagged in Admin sync status, and a
+  new versioned copy is added — never blindly deleted.
+- **Restricted sharing.** Folders are never public ("anyone with the
+  link" is never set). New employee folders are shared only with the
+  Master Drive admin email (writer).
+- Changing the master email/folder affects NEW saves only. Old folders
+  stay in the old master, untouched; copy manually in Drive if needed.
+
+**1-minute Admin setup (after deploy + migrate):**
+
+1. In Google Drive (Master Drive admin account), create the master
+   folder, e.g. `EEV Employee Records`. Do NOT share it publicly.
+2. HRMS → Policy Management → **Master Drive (Admin only)**: enter the
+   Master Drive admin email, paste the master folder link, keep
+   auto-save Off for now, Save.
+3. Connect Google (pick ONE):
+   - **Preferred — OAuth sign-in:** developer first creates a Google
+     Cloud OAuth client (Web application) with redirect URI
+     `https://hrms.e2vllp.com/api/v1/admin/drive-sync/oauth/callback`
+     and sets `GOOGLE_DRIVE_OAUTH_CLIENT_ID/SECRET` (+
+     `GOOGLE_DRIVE_OAUTH_REDIRECT_URI`) in server `.env`. Then Admin
+     clicks **Connect Google Drive** and signs in with the Master Drive
+     admin account. No keys in chat; the refresh token is stored
+     encrypted in the DB and never shown.
+   - **Alternative — service account:** developer creates a Google Cloud
+     service account + JSON key, puts the key file OUTSIDE the web root
+     on the server, sets `GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON_PATH` in
+     `.env`, and shares the master folder with the service-account email
+     (shown in the Master Drive section) as **Editor**. Also share the
+     master folder with the Master Drive admin email if it is not the
+     owner.
+4. Click **Test connection** — every check must pass with the exact
+   result shown. Fix sharing before enabling.
+5. Turn **Auto-save On**, Save. Queue worker MUST be running (section 6)
+   or sync items stay `pending`.
+6. Existing employees: `php artisan drive-sync:backfill` (idempotent;
+   `--employee=<id>` for one). New employees are provisioned on
+   onboarding/activation automatically.
+
+**Security checklist for the Master Drive account:**
+
+- [ ] **2-step verification ON** for the Master Drive admin Google
+      account (and recovery options set). This account holds every
+      employee's documents.
+- [ ] Master folder sharing = restricted: only the Master Drive admin
+      (+ service account as Editor if used). Never "anyone with link".
+- [ ] Periodically (monthly) Admin reviews: Drive sharing list, trash
+      (HRMS never trashes — anything there was manual), version history
+      on snapshot/TCR files, and HRMS Admin sync status for
+      `failed`/partial notes; use Retry there, never delete in Drive.
+- [ ] Optional Google Workspace: retention/Vault rules for the master
+      folder, DLP/alerts on external sharing, shared-drive ownership so
+      files survive an individual's account closure. If a Shared Drive
+      is used, add the service account / master admin as Content
+      manager and re-run Test connection.
+- [ ] OAuth client secret / service-account key live only in server
+      `.env`/key file — never git, ZIP, chat or screenshots. Rotate by
+      reconnecting (OAuth) or replacing the key file + `config:cache`.
+
+Env fallbacks (Admin settings override email/folder/toggle):
+`GOOGLE_DRIVE_SYNC_ENABLED=false`, `GOOGLE_DRIVE_DRIVER=google`,
+`GOOGLE_DRIVE_MASTER_ADMIN_EMAIL`, `GOOGLE_DRIVE_MASTER_FOLDER_ID`,
+`GOOGLE_DRIVE_MASTER_FOLDER_LINK`, `GOOGLE_DRIVE_OAUTH_CLIENT_ID`,
+`GOOGLE_DRIVE_OAUTH_CLIENT_SECRET`, `GOOGLE_DRIVE_OAUTH_REDIRECT_URI`,
+`GOOGLE_DRIVE_OAUTH_REFRESH_TOKEN`,
+`GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON_PATH`,
+`GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON`. Migration
+`2026_12_16_120000_create_employee_drive_sync_tables` is additive and
+inert while auto-save is off.

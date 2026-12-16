@@ -25,6 +25,8 @@ import { LAST_DESKTOP_DEVICE_ID_KEY } from './desktopHandoffRecovery';
 
 export type DesktopStatusData = {
   connected?: boolean;
+  /** Companion version reported by the server (desktop_devices.app_version). */
+  app_version?: string | null;
   state?: string;
   code?: string | null;
   message?: string;
@@ -55,6 +57,15 @@ export type DesktopReadiness = {
   deviceId: number | null;
   heartbeatAgeSeconds: number | null;
   maxAgeSeconds: number;
+  /** Companion version from the status payload, when the server sent one. */
+  appVersion: string | null;
+  /**
+   * True only for a verified-connected companion whose reported version
+   * is parseable and older than CURRENT_EEV_DESKTOP_VERSION. Unknown /
+   * missing / unparseable versions never prompt (no false alarm), and a
+   * disconnected companion gets the connect prompts instead.
+   */
+  outdated: boolean;
 };
 
 /**
@@ -67,6 +78,63 @@ export const DESKTOP_STATUS_MAX_DATA_AGE_MS = 30_000;
 export const DESKTOP_DEFAULT_MAX_AGE_SECONDS = 90;
 /** Tolerated clock skew for a heartbeat stamped slightly in the future. */
 const HEARTBEAT_FUTURE_SKEW_SECONDS = 30;
+
+/**
+ * Current EEV Desktop release employees should be on. One shared
+ * constant for every surface (banner, clock-in area, wizard, installer
+ * copy); a release bump can override it at build time with
+ * VITE_EEV_DESKTOP_CURRENT_VERSION (rebuild required, like the download
+ * URL). An unparseable override falls back to the built-in release so a
+ * bad env value can never nag every employee to "update".
+ */
+export const CURRENT_EEV_DESKTOP_VERSION: string =
+  parseDesktopVersion(import.meta.env.VITE_EEV_DESKTOP_CURRENT_VERSION)?.raw ?? '0.1.24';
+
+/** Same-origin installer path on hrms.e2vllp.com (never a foreign host). */
+export const EEV_DESKTOP_DOWNLOAD_PATH = '/downloads/EEV-Workforce-Setup.exe';
+
+export type ParsedDesktopVersion = {
+  parts: [number, number, number];
+  prerelease: boolean;
+  raw: string;
+};
+
+/**
+ * Strict semver-ish parse: optional leading v, exactly three numeric
+ * parts, optional -prerelease/+build suffix. Anything else (missing,
+ * 'test', '0.1', 'latest') is unknown -> null, and unknown never
+ * prompts. Build metadata (+...) does not affect ordering; a
+ * prerelease of the same core version is older than the release.
+ */
+export function parseDesktopVersion(value: unknown): ParsedDesktopVersion | null {
+  if (typeof value !== 'string') return null;
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(value.trim());
+  if (!match) return null;
+  const parts: [number, number, number] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  if (!parts.every((part) => Number.isSafeInteger(part))) return null;
+  return { parts, prerelease: Boolean(match[4]), raw: parts.join('.') };
+}
+
+/** True only when both versions parse and `appVersion` is older. */
+export function isOutdatedDesktopVersion(
+  appVersion: unknown,
+  currentVersion: string = CURRENT_EEV_DESKTOP_VERSION,
+): boolean {
+  const app = parseDesktopVersion(appVersion);
+  const current = parseDesktopVersion(currentVersion);
+  if (!app || !current) return false;
+  for (let i = 0; i < 3; i += 1) {
+    if (app.parts[i] !== current.parts[i]) return app.parts[i] < current.parts[i];
+  }
+  return app.prerelease && !current.prerelease;
+}
+
+/** Exact plain-language update prompt shown in banner + clock-in area. */
+export function outdatedDesktopMessage(
+  currentVersion: string = CURRENT_EEV_DESKTOP_VERSION,
+): string {
+  return `Your EEV Desktop is an older version. Download the latest (${currentVersion}) and install it over the old one — your pairing and saved time stay.`;
+}
 
 export function rememberedDesktopDeviceId(): number | undefined {
   try {
@@ -96,6 +164,10 @@ export function resolveDesktopReadiness(input: {
     message: data?.message,
     deviceId: typeof data?.device_id === 'number' ? data.device_id : null,
     maxAgeSeconds,
+    appVersion: typeof data?.app_version === 'string' && data.app_version.trim() !== ''
+      ? data.app_version.trim()
+      : null,
+    outdated: false,
   };
   if (input.isError) {
     return { ...base, connected: false, reason: 'status_error', heartbeatAgeSeconds: null };
@@ -132,7 +204,13 @@ export function resolveDesktopReadiness(input: {
   if (heartbeatAgeSeconds > maxAgeSeconds || heartbeatAgeSeconds < -HEARTBEAT_FUTURE_SKEW_SECONDS) {
     return { ...base, connected: false, reason: 'heartbeat_stale', heartbeatAgeSeconds };
   }
-  return { ...base, connected: true, reason: 'connected', heartbeatAgeSeconds };
+  return {
+    ...base,
+    connected: true,
+    reason: 'connected',
+    heartbeatAgeSeconds,
+    outdated: isOutdatedDesktopVersion(base.appVersion),
+  };
 }
 
 /**

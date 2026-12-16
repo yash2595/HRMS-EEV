@@ -87,7 +87,7 @@ class StoreProvisionedEmployeeRequest extends FormRequest
             'joining_date' => ['required', 'date_format:Y-m-d'],
             'pre_onboarding_date' => ['required', 'date_format:Y-m-d', 'before_or_equal:joining_date'],
             'employment_type' => ['required', 'string', 'max:32', 'regex:/^[A-Za-z][A-Za-z0-9 _-]{0,31}$/'],
-            'role' => ['sometimes', 'required', Rule::in(['Employee', 'HR'])],
+            'role' => ['sometimes', 'required', Rule::in(['Employee', 'HR', 'Manager'])],
         ];
     }
 

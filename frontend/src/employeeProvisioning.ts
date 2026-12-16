@@ -44,7 +44,7 @@ export function activationCodeSuccessNotice(email?: string, location: 'below' | 
     : `Activation code created successfully. ${suffix}`;
 }
 
-export function buildEmployeeProvisioningPayload(form: Record<string, string>, role: 'Employee' | 'HR' = 'Employee') {
+export function buildEmployeeProvisioningPayload(form: Record<string, string>, role: 'Employee' | 'HR' | 'Manager' = 'Employee') {
   return {
     ...form,
     role,

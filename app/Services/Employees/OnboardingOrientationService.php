@@ -684,7 +684,7 @@ class OnboardingOrientationService
         $this->assertSequenceReady($employee);
         $config = $this->configuration();
 
-        return DB::transaction(function () use ($actor, $employee, $config): array {
+        $result = DB::transaction(function () use ($actor, $employee, $config): array {
             $user = User::query()->whereKey($actor->id)->lockForUpdate()->firstOrFail();
             $record = DB::table('orientation_completion_records')
                 ->where('employee_id', $employee->id)
@@ -757,6 +757,13 @@ class OnboardingOrientationService
                 'already_acknowledged' => false,
             ];
         }, 3);
+
+        // Master Drive copy of the acknowledgement record (Admin-only,
+        // append-only, queued, idempotent). No-op while disabled.
+        app(\App\Services\Drive\EmployeeDriveSyncService::class)
+            ->queueOrientationAcknowledgement($employee, $actor);
+
+        return $result;
     }
 
     /** @param array<string, mixed> $input */

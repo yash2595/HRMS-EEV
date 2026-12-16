@@ -118,7 +118,7 @@ test('317s no-input while paused shows idle not counted with reason, not Idle 0 
   assert.match(view.idleHint, /click Clock in/);
   assert.match(view.detail, /not counted, collection paused/);
   assert.match(view.detail, /Idle is counted only inside a System Work session/);
-  assert.match(view.syncHint, /4 rejected by server \(2m 44s excluded from companion and dashboard totals/);
+  assert.match(view.syncHint, /4 record\(s\) were not accepted \(2m 44s is not counted in your totals\)/);
 });
 
 test('paused + idle + rejected sequence reconciles companion totals with server summary totals', () => {

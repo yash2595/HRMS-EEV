@@ -67,6 +67,16 @@ class Employee extends Model
         return $this->hasMany(EmployeeDocument::class);
     }
 
+    public function driveFolder(): HasOne
+    {
+        return $this->hasOne(EmployeeDriveFolder::class);
+    }
+
+    public function driveSyncItems(): HasMany
+    {
+        return $this->hasMany(EmployeeDriveSyncItem::class);
+    }
+
     public function payrollBankDetail(): HasOne
     {
         return $this->hasOne(EmployeePayrollBankDetail::class);

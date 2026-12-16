@@ -211,8 +211,14 @@ class AttendanceAlertServiceTest extends TestCase
         self::assertSame(0, app(AttendanceAlertService::class)->evaluateIdleForEmployee((int) $emp['employee_id']));
         self::assertSame(0, DB::table('notifications')->where('data->event_key', AttendanceAlertService::EVENT_IDLE)->count());
 
-        // One more contiguous 2s slice crosses to 301s: now it fires.
-        $this->seedActivityInterval((int) $emp['employee_id'], $sessionId, $dayId, $modeId, 'system_idle', '2026-12-11 09:04:59', '2026-12-11 09:05:01');
+        // Exactly 300s is still not idle (retroactive rule: idle only
+        // after 301s at the 300s threshold): no alert yet.
+        $this->seedActivityInterval((int) $emp['employee_id'], $sessionId, $dayId, $modeId, 'system_idle', '2026-12-11 09:04:59', '2026-12-11 09:05:00');
+        self::assertSame(0, app(AttendanceAlertService::class)->evaluateIdleForEmployee((int) $emp['employee_id']));
+        self::assertSame(0, DB::table('notifications')->where('data->event_key', AttendanceAlertService::EVENT_IDLE)->count());
+
+        // One more contiguous 1s slice crosses to 301s: now it fires.
+        $this->seedActivityInterval((int) $emp['employee_id'], $sessionId, $dayId, $modeId, 'system_idle', '2026-12-11 09:05:00', '2026-12-11 09:05:01');
         self::assertSame(1, app(AttendanceAlertService::class)->evaluateIdleForEmployee((int) $emp['employee_id']));
         self::assertSame(1, DB::table('notifications')->where('data->event_key', AttendanceAlertService::EVENT_IDLE)->count());
     }

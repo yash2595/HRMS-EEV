@@ -59,8 +59,28 @@ class DesktopAutoPairTest extends TestCase
         $this->authenticate($user);
 
         $this->postJson('/api/v1/desktop/enrollments/auto-pair', [])->assertCreated();
-        $this->postJson('/api/v1/desktop/enrollments/auto-pair', [])->assertStatus(409);
+        // Plain employee language (Worker H): no enrolled/revoke/pending
+        // jargon; status code unchanged.
+        $this->postJson('/api/v1/desktop/enrollments/auto-pair', [])
+            ->assertStatus(409)
+            ->assertJsonPath('message', 'Connecting another computer has already started and has not finished yet. Finish that first, or wait a few minutes for it to expire, then click Connect again.');
         self::assertSame(1, DB::table('desktop_devices')->count());
+    }
+
+    public function test_invalid_connect_link_is_422_with_plain_message_and_same_field(): void
+    {
+        [$user] = $this->makeEmployee('autopair-link@example.test', 'EEV-AP-05', true);
+        $this->authenticate($user);
+
+        $this->postJson('/api/v1/desktop/enrollments/consume', [
+            'pairing_code' => str_repeat('a', 64),
+            'client_device_uuid' => '123e4567-e89b-42d3-a456-426614174000',
+        ])->assertUnprocessable()
+            ->assertJsonValidationErrors('pairing_code')
+            ->assertJsonPath(
+                'errors.pairing_code.0',
+                'This connect link is no longer valid. Click Connect EEV Desktop in the portal again — a fresh link is created automatically.',
+            );
     }
 
     public function test_auto_pair_validation_failures_are_422(): void

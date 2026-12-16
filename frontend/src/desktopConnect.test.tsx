@@ -99,12 +99,12 @@ describe('useDesktopConnect', () => {
 
     expect(navigate).not.toHaveBeenCalled();
     expect(result.current.status).toBe('failed');
-    expect(result.current.error).toMatch(/did not return a desktop link/i);
+    expect(result.current.error).toMatch(/Connecting did not start/i);
   });
 
   it('fails with the server message when a fresh device is already paired (409)', async () => {
     installFetchMock({
-      autoPair: () => jsonResponse({ message: 'This account or computer already has an active or pending EEV pairing.' }, 409),
+      autoPair: () => jsonResponse({ message: 'Your account or this computer is already connected or connecting. Wait a few seconds and click Connect again; if it keeps happening, disconnect the old computer in Sessions & devices or ask Admin/HR for help.' }, 409),
     });
     const navigate = vi.fn();
     const { result } = renderHook(() => useDesktopConnect({ pollIntervalMs: 10, navigate }));
@@ -115,12 +115,12 @@ describe('useDesktopConnect', () => {
 
     expect(navigate).not.toHaveBeenCalled();
     expect(result.current.status).toBe('failed');
-    expect(result.current.error).toMatch(/already has an active or pending EEV pairing/i);
+    expect(result.current.error).toMatch(/already connected or connecting/i);
   });
 
   it('clears a failed connect error when clearError is called (stale errors must not stick)', async () => {
     installFetchMock({
-      autoPair: () => jsonResponse({ message: 'This account or computer already has an active or pending EEV pairing.' }, 409),
+      autoPair: () => jsonResponse({ message: 'Your account or this computer is already connected or connecting. Wait a few seconds and click Connect again; if it keeps happening, disconnect the old computer in Sessions & devices or ask Admin/HR for help.' }, 409),
     });
     const navigate = vi.fn();
     const { result } = renderHook(() => useDesktopConnect({ pollIntervalMs: 10, navigate }));
@@ -129,7 +129,7 @@ describe('useDesktopConnect', () => {
       await result.current.connect();
     });
     expect(result.current.status).toBe('failed');
-    expect(result.current.error).toMatch(/already has an active or pending EEV pairing/i);
+    expect(result.current.error).toMatch(/already connected or connecting/i);
 
     act(() => {
       result.current.clearError();
@@ -198,9 +198,9 @@ describe('desktopConnectErrorMessage', () => {
   });
 
   it('surfaces the server message for a 409 instead of a generic already-paired line', () => {
-    expect(desktopConnectErrorMessage(new ApiError(409, 'This account already has a pending desktop pairing. Finish or cancel it before starting another.')))
-      .toMatch(/pending desktop pairing/i);
-    expect(desktopConnectErrorMessage(new ApiError(409, 'This account already has a pending desktop pairing. Finish or cancel it before starting another.')))
+    expect(desktopConnectErrorMessage(new ApiError(409, 'Connecting another computer has already started and has not finished yet. Finish that first, or wait a few minutes for it to expire, then click Connect again.')))
+      .toMatch(/Connecting another computer has already started/i);
+    expect(desktopConnectErrorMessage(new ApiError(409, 'Connecting another computer has already started and has not finished yet. Finish that first, or wait a few minutes for it to expire, then click Connect again.')))
       .not.toMatch(/already paired to this account/i);
   });
 });

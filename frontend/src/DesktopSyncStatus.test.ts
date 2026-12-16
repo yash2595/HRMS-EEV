@@ -6,7 +6,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   autoReconnectKey,
+  CURRENT_EEV_DESKTOP_VERSION,
   decideAutoReconnect,
+  EEV_DESKTOP_DOWNLOAD_PATH,
+  isOutdatedDesktopVersion,
+  outdatedDesktopMessage,
+  parseDesktopVersion,
   presenceRowForReadiness,
   resolveDesktopReadiness,
   type DesktopStatusData,
@@ -206,5 +211,73 @@ describe('decideAutoReconnect — retrigger states', () => {
       .not.toBe(autoReconnectKey({ ...base, userId: 8, state: 'not_connected', deviceId: 24 }));
     expect(autoReconnectKey({ ...base, state: 'not_connected', deviceId: 24 }))
       .toBe(autoReconnectKey({ ...base, state: 'not_connected', deviceId: 24 }));
+  });
+});
+
+describe('outdated companion detection (app_version in status payload)', () => {
+  it('pins the current release + same-origin download path', () => {
+    expect(CURRENT_EEV_DESKTOP_VERSION).toBe('0.1.24');
+    expect(EEV_DESKTOP_DOWNLOAD_PATH).toBe('/downloads/EEV-Workforce-Setup.exe');
+    expect(outdatedDesktopMessage()).toBe(
+      'Your EEV Desktop is an older version. Download the latest (0.1.24) and install it over the old one — your pairing and saved time stay.',
+    );
+  });
+
+  it('compares versions numerically, not as strings', () => {
+    expect(isOutdatedDesktopVersion('0.1.9')).toBe(true);
+    expect(isOutdatedDesktopVersion('0.1.23')).toBe(true);
+    expect(isOutdatedDesktopVersion('v0.1.23')).toBe(true);
+    expect(isOutdatedDesktopVersion('0.0.99')).toBe(true);
+    expect(isOutdatedDesktopVersion('0.1.24')).toBe(false);
+    expect(isOutdatedDesktopVersion('0.1.25')).toBe(false);
+    expect(isOutdatedDesktopVersion('0.2.0')).toBe(false);
+    expect(isOutdatedDesktopVersion('1.0.0')).toBe(false);
+    // Prerelease of the current core is older; build metadata is not.
+    expect(isOutdatedDesktopVersion('0.1.24-beta.1')).toBe(true);
+    expect(isOutdatedDesktopVersion('0.1.24+build5')).toBe(false);
+    // Configurable current version.
+    expect(isOutdatedDesktopVersion('0.1.24', '0.2.0')).toBe(true);
+    expect(isOutdatedDesktopVersion('0.1.24', 'not-a-version')).toBe(false);
+  });
+
+  it('treats missing/unparseable versions as unknown: never outdated', () => {
+    for (const value of [undefined, null, '', '  ', 'test', 'test-1', '0.1', '0.1.x', 'latest', 124]) {
+      expect(parseDesktopVersion(value)).toBeNull();
+      expect(isOutdatedDesktopVersion(value)).toBe(false);
+    }
+  });
+
+  it('flags outdated only on a verified-connected readiness (clock-in stays allowed)', () => {
+    const old = resolveDesktopReadiness({
+      data: connectedStatus({ app_version: '0.1.23' }),
+      dataUpdatedAt: NOW, nowMs: NOW, boundDeviceId: 24,
+    });
+    expect(old.connected).toBe(true);
+    expect(old.appVersion).toBe('0.1.23');
+    expect(old.outdated).toBe(true);
+
+    for (const app_version of ['0.1.24', '0.2.0', null, undefined, 'test']) {
+      const readiness = resolveDesktopReadiness({
+        data: connectedStatus({ app_version }),
+        dataUpdatedAt: NOW, nowMs: NOW, boundDeviceId: 24,
+      });
+      expect(readiness.connected).toBe(true);
+      expect(readiness.outdated).toBe(false);
+    }
+
+    // Disconnected / stale / mismatched old companions: no update prompt,
+    // the connect/block prompts own those states.
+    const disconnected = resolveDesktopReadiness({
+      data: { connected: false, state: 'not_connected', app_version: '0.1.1' },
+      dataUpdatedAt: NOW, nowMs: NOW,
+    });
+    expect(disconnected.outdated).toBe(false);
+    expect(disconnected.appVersion).toBe('0.1.1');
+    const stale = resolveDesktopReadiness({
+      data: connectedStatus({ app_version: '0.1.1', last_heartbeat_at_utc: new Date(NOW - 91_000).toISOString() }),
+      dataUpdatedAt: NOW, nowMs: NOW, boundDeviceId: 24,
+    });
+    expect(stale.connected).toBe(false);
+    expect(stale.outdated).toBe(false);
   });
 });

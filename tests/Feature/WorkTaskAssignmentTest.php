@@ -96,6 +96,48 @@ class WorkTaskAssignmentTest extends TestCase
             ->assertJsonPath('data.decline_reason', 'Sprint is full this week');
 
         $this->assertSame(1, $this->notificationCount('empB', 'work_task.declined'));
+        // Worker D E2E 2026-12-16: assignee's TL is notified of the
+        // decline itself, not only at assignment time.
+        $this->assertSame(1, $this->notificationCount('tlA', 'work_task.declined_by_report'));
+    }
+
+    public function test_senior_cross_team_assign_is_declineable_and_inbox_counts_and_mark_read(): void
+    {
+        // Senior (Manager of another team, not in assignee's chain)
+        // assigning to a junior: anyone-to-anyone, declineable.
+        $this->authenticateAs('mgrB');
+        $task = $this->postJson('/api/v1/work-tasks', [
+            'title' => 'Cross-team senior task',
+            'assignee_employee_id' => $this->employeeId('empA'),
+            'due_date' => $this->date(3),
+            'priority' => 'medium',
+        ])->assertCreated()->assertJsonPath('data.can_decline', true)->json('data');
+
+        // Assignee cannot edit details or delete; only assigner/TL can.
+        $this->authenticateAs('empA');
+        $this->patchJson('/api/v1/work-tasks/'.$task['id'].'/details', ['title' => 'Hijack'])
+            ->assertForbidden();
+        $this->deleteJson('/api/v1/work-tasks/'.$task['id'])->assertForbidden();
+
+        // Inbox: unread count, mark read, other user cannot mark it.
+        $this->getJson('/api/v1/notifications/counts')->assertOk()
+            ->assertJsonPath('data.unread', 1);
+        $notificationId = DB::table('notifications')
+            ->where('notifiable_id', $this->userId('empA'))->value('id');
+        $this->assertNotEmpty($notificationId);
+
+        $this->authenticateAs('empB');
+        $this->postJson('/api/v1/notifications/'.$notificationId.'/read')->assertNotFound();
+        $this->getJson('/api/v1/notifications/counts')->assertOk()
+            ->assertJsonPath('data.unread', 0);
+
+        $this->authenticateAs('empA');
+        $this->postJson('/api/v1/notifications/'.$notificationId.'/read')->assertOk()
+            ->assertJsonPath('data.read', true);
+        $this->getJson('/api/v1/notifications/counts')->assertOk()
+            ->assertJsonPath('data.unread', 0);
+        $this->getJson('/api/v1/notifications?state=read')->assertOk()
+            ->assertJsonCount(1, 'data');
     }
 
     public function test_reporting_chain_assignment_cannot_be_declined(): void

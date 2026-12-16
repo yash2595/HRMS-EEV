@@ -68,8 +68,12 @@ class EmployeeProvisioningService
                 $provisioner = User::query()->whereKey($actor->getKey())->lockForUpdate()->firstOrFail();
                 $this->authorizeProvisioner($provisioner);
                 $roleName = $data['role'] ?? 'Employee';
-                if ($roleName === 'HR' && $this->workspaces->activeRoleName($provisioner) !== 'Admin') {
-                    throw new AuthorizationException('Only the active Admin workspace may provision HR accounts.');
+                // HR and Manager are privileged workspaces: only the
+                // active Admin workspace may provision them (Manager
+                // onboarding must not need a manual DB role grant;
+                // User::assignRole adds Team Leader + Employee).
+                if (in_array($roleName, ['HR', 'Manager'], true) && $this->workspaces->activeRoleName($provisioner) !== 'Admin') {
+                    throw new AuthorizationException('Only the active Admin workspace may provision HR or Manager accounts.');
                 }
                 $this->assertReferencesAreCurrent($data);
 
@@ -220,6 +224,10 @@ class EmployeeProvisioningService
             // sees it in the pending-invitations list later.
             $this->invitationDelivery->recordOutcome($result['invitation'], 'not_configured', 'mail_not_configured');
         }
+        // Master Drive folder + details snapshot (Admin-only, append-only,
+        // queued). No-op while disabled; never blocks provisioning.
+        app(\App\Services\Drive\EmployeeDriveSyncService::class)
+            ->provisionEmployee($result['employee'], $actor);
         $result['activation_code'] = (string) $invitationToken;
         $result['delivery_status'] = $deliveryStatus;
         $otp = app(\App\Services\Auth\FirstLoginOtpService::class)
@@ -328,7 +336,7 @@ class EmployeeProvisioningService
             'joining_date' => ['required', 'date_format:Y-m-d'],
             'pre_onboarding_date' => ['required', 'date_format:Y-m-d', 'before_or_equal:joining_date'],
             'employment_type' => ['required', 'string', 'max:32', 'regex:/^[A-Za-z][A-Za-z0-9 _-]{0,31}$/'],
-            'role' => ['sometimes', 'required', 'in:Employee,HR'],
+            'role' => ['sometimes', 'required', 'in:Employee,HR,Manager'],
         ];
         $unexpectedFields = array_diff(array_keys($data), array_keys($rules));
 

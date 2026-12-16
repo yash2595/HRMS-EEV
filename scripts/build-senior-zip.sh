@@ -11,6 +11,8 @@
 #     (in particular desktop/dist-backup-*/ can never leak in).
 #   - Plus HOSTINGER-DEPLOY-NOTES.md from the repo root even before it
 #     is committed (it is the deploy runbook the senior needs).
+#   - .env.example AND .env.production.example (templates, no secrets)
+#     are the only .env* files allowed in; every other .env* is excluded.
 # What is excluded even if tracked:
 #   - .env* (except .env.example), *.pem, *.key, node_modules/,
 #     vendor/, dist/ (any level), backups/ and *dist-backup*/,
@@ -70,7 +72,7 @@ EXCLUDE = [
 ]
 
 def excluded(path):
-    if path == ".env.example":
+    if path in (".env.example", ".env.production.example"):
         return False
     return any(p.search(path) for p in EXCLUDE)
 
@@ -115,7 +117,9 @@ os.replace(tmp, out)
 with zipfile.ZipFile(out) as zf:
     names = zf.namelist()
     bad = [n for n in names if excluded(n)]
-    required = ["HOSTINGER-DEPLOY-NOTES.md", ".env.example", "render.yaml",
+    required = ["HOSTINGER-DEPLOY-NOTES.md", ".env.example",
+                ".env.production.example", "public/.htaccess",
+                "deploy/nginx-eev.conf", "render.yaml",
                 "Dockerfile", "config/session.php", "docker/entrypoint.sh"]
     missing = [r for r in required if r not in names]
     corrupt = zf.testzip()

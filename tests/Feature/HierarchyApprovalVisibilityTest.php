@@ -639,6 +639,93 @@ class HierarchyApprovalVisibilityTest extends TestCase
     }
 
 
+    public function test_attendance_correction_approve_applies_exactly_and_reject_leaves_session_unchanged(): void
+    {
+        // E2E 2026-12-16 (Worker C): approve/reject application previously
+        // only executed in the MySQL-only AttendanceFoundation suite.
+        if (! Schema::hasTable('biometric_attendance_punches')) {
+            Schema::create('biometric_attendance_punches', function (Blueprint $table): void {
+                $table->id();
+                $table->unsignedBigInteger('employee_id')->nullable();
+                $table->timestamp('occurred_at_utc')->nullable();
+            });
+        }
+        if (! Schema::hasTable('attendance_reconciliations')) {
+            Schema::create('attendance_reconciliations', function (Blueprint $table): void {
+                $table->id();
+                $table->unsignedBigInteger('attendance_day_id')->unique();
+                $table->unsignedBigInteger('employee_id')->nullable();
+                $table->unsignedBigInteger('daily_tcr_report_id')->nullable();
+                foreach (['biometric_status', 'system_session_status', 'tcr_status', 'result_status', 'system_status', 'final_status'] as $col) {
+                    $table->string($col)->nullable();
+                }
+                $table->json('context_flags')->nullable();
+                $table->text('final_reason')->nullable();
+                $table->unsignedBigInteger('finalized_by_user_id')->nullable();
+                $table->dateTime('finalized_at_utc')->nullable();
+                $table->unsignedBigInteger('locked_by_user_id')->nullable();
+                $table->dateTime('locked_at_utc')->nullable();
+                $table->unsignedSmallInteger('decision_version')->default(0);
+                $table->unsignedInteger('rules_version')->default(1);
+                $table->timestamp('reconciled_at_utc')->nullable();
+                $table->timestamps();
+            });
+            Schema::create('attendance_reconciliation_rule_sets', function (Blueprint $table): void {
+                $table->id();
+                $table->unsignedSmallInteger('version')->unique();
+                $table->json('rules')->nullable();
+                $table->unsignedSmallInteger('tcr_late_grace_minutes')->default(30);
+                $table->string('status')->default('draft');
+            });
+            Schema::create('attendance_exceptions', function (Blueprint $table): void {
+                $table->id();
+                $table->unsignedBigInteger('attendance_reconciliation_id')->nullable();
+                $table->unsignedBigInteger('attendance_day_id')->nullable();
+                $table->unsignedBigInteger('employee_id')->nullable();
+                $table->string('exception_code')->nullable();
+                $table->string('source')->nullable();
+                $table->string('severity')->default('warning');
+                $table->string('status')->default('open');
+                $table->text('description')->nullable();
+                $table->timestamp('raised_at_utc')->nullable();
+                $table->unsignedBigInteger('resolved_by_user_id')->nullable();
+                $table->unsignedBigInteger('assigned_to_user_id')->nullable();
+                $table->timestamp('resolved_at_utc')->nullable();
+                $table->text('resolution_notes')->nullable();
+                $table->timestamps();
+            });
+        }
+        $approveId = $this->insertCorrection('empA');
+        $row = DB::table('attendance_correction_requests')->where('id', $approveId)->first();
+        $sessionId = (int) $row->attendance_session_id;
+        self::assertSame('2026-12-08 12:30:00', (string) DB::table('attendance_sessions')
+            ->where('id', $sessionId)->value('check_out_at_utc'));
+
+        // Self-approval denied even though empA is the requester.
+        try {
+            app(AttendanceCorrectionService::class)->review($this->act('empA'), $approveId, 'approved');
+            self::fail('Self-approval must be denied.');
+        } catch (HttpException $e) {
+            self::assertSame(403, $e->getStatusCode());
+        }
+
+        $decided = app(AttendanceCorrectionService::class)
+            ->review($this->act('tlA'), $approveId, 'approved', 'Verified with employee.');
+        self::assertSame('approved', $decided->status);
+        // Proposed 13:30 UTC applied exactly (+3600s vs original 12:30).
+        self::assertSame('2026-12-08 13:30:00', substr((string) DB::table('attendance_sessions')
+            ->where('id', $sessionId)->value('check_out_at_utc'), 0, 19));
+
+        // Reject path: session value byte-identical afterwards.
+        $rejectId = $this->insertCorrection('empA');
+        $rejectRow = DB::table('attendance_correction_requests')->where('id', $rejectId)->first();
+        $rejected = app(AttendanceCorrectionService::class)
+            ->review($this->act('tlA'), $rejectId, 'rejected', 'No evidence.');
+        self::assertSame('rejected', $rejected->status);
+        self::assertSame('2026-12-08 12:30:00', (string) DB::table('attendance_sessions')
+            ->where('id', (int) $rejectRow->attendance_session_id)->value('check_out_at_utc'));
+    }
+
     /** Session on a 09:00-18:00 IST shift day; returns [dayId, sessionId]. */
     private function overtimeSession(string $key, string $workDate, string $inUtc, string $outUtc): array
     {

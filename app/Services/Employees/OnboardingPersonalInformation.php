@@ -60,7 +60,7 @@ class OnboardingPersonalInformation
         }
         $data = Validator::make($input, $rules)->validate();
 
-        return DB::transaction(function () use ($actor, $data): array {
+        $result = DB::transaction(function () use ($actor, $data): array {
             $employee = Employee::query()->where('user_id', $actor->id)->lockForUpdate()->firstOrFail();
             $user = User::query()->lockForUpdate()->findOrFail($actor->id);
             $this->assertEditable($user, $employee);
@@ -78,5 +78,15 @@ class OnboardingPersonalInformation
 
             return $this->show($user);
         });
+
+        // Master Drive details snapshot, new versioned file (Admin-only,
+        // append-only, queued). No-op while disabled/unchanged.
+        $updatedEmployee = Employee::query()->where('user_id', $actor->id)->first();
+        if ($updatedEmployee !== null) {
+            app(\App\Services\Drive\EmployeeDriveSyncService::class)
+                ->queueSnapshot($updatedEmployee, $actor);
+        }
+
+        return $result;
     }
 }

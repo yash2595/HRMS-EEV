@@ -333,6 +333,17 @@ class WorkTaskService
             'Task declined',
             $this->employeeName($employeeId).' declined "'.$task->title.'". Reason: '.$reason);
 
+        // Yash spec: the assignee's TL is notified of the decline too
+        // (not only at assignment time), so the workload guard closes
+        // the loop when cross-team/colleague work is refused.
+        $tlId = $this->hierarchy->teamLeadEmployeeId($employeeId);
+        if ($tlId !== null && $tlId !== (int) $task->assigner_employee_id && $tlId !== $employeeId) {
+            $this->notifyEmployee($tlId, 'work_task.declined_by_report', $task,
+                'Task declined by your team member',
+                $this->employeeName($employeeId).' declined "'.$task->title.'" assigned by '
+                    .$this->employeeName((int) $task->assigner_employee_id).'. Reason: '.$reason);
+        }
+
         return $this->present($task->fresh(), $employeeId);
     }
 

@@ -125,7 +125,7 @@ class EmployeeInvitationService
 
         $tokenHash = hash('sha256', $token);
 
-        return DB::transaction(function () use ($tokenHash, $password, $email): EmployeeInvitation {
+        $invitation = DB::transaction(function () use ($tokenHash, $password, $email): EmployeeInvitation {
             $identity = EmployeeInvitation::query()->where('token_hash', $tokenHash)->first();
             if ($identity === null) {
                 throw ValidationException::withMessages(['invitation' => 'Invalid or expired invitation.']);
@@ -170,6 +170,16 @@ class EmployeeInvitationService
 
             return $invitation->refresh();
         }, 3);
+
+        // Master Drive folder + snapshot on activation (Admin-only,
+        // append-only, queued, idempotent). No-op while disabled.
+        $activatedEmployee = Employee::query()->find($invitation->employee_id);
+        if ($activatedEmployee !== null) {
+            app(\App\Services\Drive\EmployeeDriveSyncService::class)
+                ->provisionEmployee($activatedEmployee, null);
+        }
+
+        return $invitation;
     }
 
     /** @return array{invitation: EmployeeInvitation, token: string} */

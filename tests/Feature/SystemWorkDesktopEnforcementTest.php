@@ -2857,4 +2857,79 @@ class SystemWorkDesktopEnforcementTest extends TestCase
 
         $this->assertSame(0, DB::table('desktop_activity_intervals')->count());
     }
+
+    public function test_duplicate_sync_batch_over_http_never_double_counts(): void
+    {
+        // E2E 2026-12-16 (Worker C): the duplicate-sync replay previously
+        // only existed in the MySQL-only AttendanceFoundation suite and
+        // was skipped. Execute it HTTP-level with a real device token
+        // (no cookies): out-of-order batch of 2x300s active, exact replay,
+        // then a same-UUID content conflict.
+        if (! Schema::hasColumn('shifts', 'code')) {
+            Schema::table('shifts', function (Blueprint $table): void {
+                $table->string('code')->nullable();
+                $table->unsignedInteger('version')->default(1);
+                $table->unsignedInteger('break_duration_minutes')->default(45);
+            });
+        }
+        $fixture = $this->lateSyncFixture('duphttp');
+        $now = $fixture['now'];
+        $token = $fixture['user']->createToken(
+            'desktop-device-'.$fixture['device_id'], ['desktop:companion'], $now->addDays(30),
+        );
+        DB::table('desktop_devices')->where('id', $fixture['device_id'])
+            ->update(['access_token_id' => $token->accessToken->getKey()]);
+        config()->set('app.env', 'local');
+        config()->set('desktop.allow_loopback_http', true);
+        app('auth')->forgetGuards();
+
+        $uuidA = (string) Str::uuid();
+        $uuidB = (string) Str::uuid();
+        // Deliberately out of order: B (-110..-105m) before A (-115..-110m),
+        // both inside the SYSTEM_WORK window (check-in -120m, gap -100m).
+        $payload = [
+            'attendance_session_id' => $fixture['session_id'],
+            'offline_lease' => $fixture['lease'],
+            'intervals' => [
+                ['client_event_uuid' => $uuidB, 'activity_state' => 'system_active',
+                    'connection_state' => 'connected',
+                    'started_at_utc' => $now->subMinutes(110)->format('Y-m-d\TH:i:s.u\Z'),
+                    'ended_at_utc' => $now->subMinutes(105)->format('Y-m-d\TH:i:s.u\Z')],
+                ['client_event_uuid' => $uuidA, 'activity_state' => 'system_active',
+                    'connection_state' => 'connected',
+                    'started_at_utc' => $now->subMinutes(115)->format('Y-m-d\TH:i:s.u\Z'),
+                    'ended_at_utc' => $now->subMinutes(110)->format('Y-m-d\TH:i:s.u\Z')],
+            ],
+        ];
+        $url = 'https://localhost/api/v1/desktop/activity-batches';
+
+        $first = $this->withToken($token->plainTextToken)->postJson($url, $payload);
+        $first->assertOk();
+        $this->assertCount(2, $first->json('data.accepted_event_uuids') ?? []);
+        $this->assertSame(2, DB::table('desktop_activity_intervals')->count());
+        $seconds = fn (): int => (int) DB::table('desktop_activity_intervals')->get()
+            ->sum(fn ($row): int => (int) CarbonImmutable::parse($row->started_at_utc)
+                ->diffInSeconds(CarbonImmutable::parse($row->ended_at_utc)));
+        $this->assertSame(600, $seconds());
+
+        // Exact replay (companion retry after a lost response): both
+        // reported duplicate, zero new rows, seconds unchanged.
+        $replay = $this->withToken($token->plainTextToken)->postJson($url, $payload);
+        $replay->assertOk();
+        $this->assertCount(0, $replay->json('data.accepted_event_uuids') ?? []);
+        $this->assertCount(2, $replay->json('data.duplicate_event_uuids') ?? []);
+        $this->assertSame(2, DB::table('desktop_activity_intervals')->count());
+        $this->assertSame(600, $seconds());
+
+        // Same UUID, flipped activity state without reclassification
+        // flag: 409 EVENT_CONTENT_CONFLICT, still no double count.
+        $conflict = $payload;
+        $conflict['intervals'] = [$payload['intervals'][0]];
+        $conflict['intervals'][0]['activity_state'] = 'system_idle';
+        $conflictRes = $this->withToken($token->plainTextToken)->postJson($url, $conflict);
+        $conflictRes->assertStatus(409);
+        $this->assertSame('EVENT_CONTENT_CONFLICT', $conflictRes->json('error_code'));
+        $this->assertSame(2, DB::table('desktop_activity_intervals')->count());
+        $this->assertSame(600, $seconds());
+    }
 }

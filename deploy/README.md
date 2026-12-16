@@ -14,6 +14,7 @@ cron services in `render.yaml`) or on the VPS with the files below.
 |---|---|---|
 | `eev-queue.service` | systemd unit for `queue:work` | `/etc/systemd/system/`, edit user/path, `systemctl enable --now eev-queue` |
 | `eev-queue.supervisor.conf` | Supervisor alternative (use one, not both) | `/etc/supervisor/conf.d/eev-queue.conf`, `supervisorctl reread && supervisorctl update` |
+| `nginx-eev.conf` | Nginx server block for `https://hrms.e2vllp.com` (HTTP→HTTPS, docroot `public/`, SPA/API routing mirroring `docker/apache-hrms.conf`) | `/etc/nginx/sites-available/hrms.e2vllp.com`, fix CHANGE paths, `nginx -t`, reload |
 | `eev-scheduler.cron` | every-minute `schedule:run` + daily DB backup | PHP user's crontab (adjust path) |
 | `../scripts/backup-database.sh` | mysqldump → gzip + SHA-256 + retention prune | run by the cron line above; credentials from env only |
 | `../scripts/restore-database.sh` | guarded restore into a pre-created database | manual, restore-test / disaster recovery only |

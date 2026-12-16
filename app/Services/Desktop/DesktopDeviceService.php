@@ -68,7 +68,7 @@ class DesktopDeviceService
             }
 
             if ($samePhysicalDevice !== null && (int) $samePhysicalDevice->employee_id !== (int) $employee->getKey()) {
-                throw new ConflictHttpException('This computer is already paired or reserved by another account. Revoke that pairing before using this account here.');
+                throw new ConflictHttpException('This computer is already set up for another account. Sign in with that account, or ask Admin/HR to disconnect it before using your account here.');
             }
 
             $existing = $samePhysicalDevice;
@@ -76,7 +76,7 @@ class DesktopDeviceService
 
             if ($existing?->status === 'active') {
                 if (! $replaceExisting) {
-                    throw new ConflictHttpException('This desktop is already enrolled. Revoke it before pairing again.');
+                    throw new ConflictHttpException('EEV Desktop is already set up on this computer. If it is not connecting, click Connect EEV Desktop in the portal banner; to set it up again, disconnect it first in Sessions & devices.');
                 }
                 // Explicit user-clicked Connect on a companion that shows
                 // unpaired while this (same-UUID) device row is still
@@ -93,7 +93,7 @@ class DesktopDeviceService
             }
 
             if ($existing !== null && $existing->enrollment_expires_at_utc?->greaterThan($now)) {
-                throw new ConflictHttpException('An unexpired pairing code already exists for this desktop.');
+                throw new ConflictHttpException('Connecting this computer has already started and has not finished yet. Keep EEV Desktop open and wait a few seconds; if it does not connect, wait a few minutes and click Connect again.');
             }
 
             $otherEmployeeDevice = DesktopDevice::query()
@@ -137,10 +137,10 @@ class DesktopDeviceService
                 }
             }
             if ($otherEmployeeDevice?->status === 'active') {
-                throw new ConflictHttpException('This account is already paired to another EEV desktop. Revoke that device before pairing a replacement.');
+                throw new ConflictHttpException('Your account is already set up on another computer. To use this computer instead, click Pair this device or Connect EEV Desktop in the portal banner, or disconnect the other computer in Sessions & devices.');
             }
             if ($otherEmployeeDevice?->enrollment_expires_at_utc?->greaterThan($now)) {
-                throw new ConflictHttpException('This account already has a pending desktop pairing. Finish or cancel it before starting another.');
+                throw new ConflictHttpException('Connecting another computer has already started and has not finished yet. Finish that first, or wait a few minutes for it to expire, then click Connect again.');
             }
             if ($otherEmployeeDevice !== null) {
                 $otherEmployeeDevice->forceFill([
@@ -210,7 +210,7 @@ class DesktopDeviceService
             $employeeDeviceClaimed = $employeeId !== null && DesktopDevice::query()
                 ->where('active_employee_id', $employeeId)->exists();
             if ($physicalDeviceClaimed || $employeeDeviceClaimed) {
-                throw new ConflictHttpException('This account or computer already has an active or pending EEV pairing. Revoke the existing pairing before retrying.');
+                throw new ConflictHttpException('Your account or this computer is already connected or connecting. Wait a few seconds and click Connect again; if it keeps happening, disconnect the old computer in Sessions & devices or ask Admin/HR for help.');
             }
             throw $exception;
         }
@@ -252,7 +252,7 @@ class DesktopDeviceService
         $tokenHash = hash('sha256', $pairingCode);
         $candidate = DesktopDevice::query()->where('enrollment_token_hash', $tokenHash)->first();
         if ($candidate === null) {
-            throw ValidationException::withMessages(['pairing_code' => 'The pairing code is invalid or expired.']);
+            throw ValidationException::withMessages(['pairing_code' => 'This connect link is no longer valid. Click Connect EEV Desktop in the portal again — a fresh link is created automatically.']);
         }
 
         return DB::transaction(function () use ($tokenHash, $candidate, $clientDeviceUuid): array {
@@ -270,7 +270,7 @@ class DesktopDeviceService
                 || $device->enrollment_expires_at_utc === null
                 || $device->enrollment_expires_at_utc->lessThanOrEqualTo($now)
             ) {
-                throw ValidationException::withMessages(['pairing_code' => 'The pairing code is invalid or expired.']);
+                throw ValidationException::withMessages(['pairing_code' => 'This connect link is no longer valid. Click Connect EEV Desktop in the portal again — a fresh link is created automatically.']);
             }
             $this->assertEligibleIdentity($user, $employee);
 

@@ -14,6 +14,7 @@ import {
 import { PerformanceRecordsWidget, UpcomingMeetingsWidget } from './EmployeeDashboardWidgets';
 import { useLiveUpdates } from './liveUpdates';
 import { presenceRowForReadiness, useDesktopReadiness, type DesktopReadiness } from './desktopReadiness';
+import { DesktopOutdatedNotice } from './DesktopOutdatedNotice';
 import { shiftTargetSeconds } from './workdayTimer';
 import {
   DonutChart,
@@ -95,13 +96,13 @@ function desktopClockInBlockHelp(code: string | null | undefined, readiness?: De
     case 'another_device':
       return { title: 'Another device is connected', next: 'This computer is not paired. Use “Pair this device” in the desktop banner to pair this computer, then clock in here.' };
     case 'device_mismatch':
-      return { title: 'A different desktop is connected', next: 'The connected EEV desktop is not the one bound to this browser. Use “Connect EEV Desktop” in the desktop banner to link this device, then clock in.' };
+      return { title: 'EEV Desktop is connected on another computer', next: 'Click “Connect EEV Desktop” in the banner above to use this computer, then clock in.' };
     case 'heartbeat_stale':
-      return { title: 'Desktop heartbeat is stale', next: 'Keep EEV Workforce Desktop open and wait a few seconds for a fresh heartbeat, then clock in.' };
+      return { title: 'EEV Desktop has not responded for a while', next: 'Open EEV Workforce Desktop on this computer and wait a few seconds, then clock in. If it stays like this, click “Connect EEV Desktop” in the banner above.' };
     case 'stale_data':
-      return { title: 'Desktop status is stale', next: 'The last desktop status check is too old to trust. Wait for it to refresh (or reload the page), then clock in.' };
+      return { title: 'Desktop connection check is old', next: 'Wait a few seconds for it to refresh (or reload the page), then clock in.' };
     case 'status_error':
-      return { title: 'Desktop status could not be verified', next: 'The portal could not reach the desktop status service. Check your connection and try again — clock-in stays blocked until the desktop is verified.' };
+      return { title: 'Could not check EEV Desktop', next: 'Check your internet connection and try again. Clock-in needs EEV Desktop connected on this computer.' };
     case 'checking':
       return { title: 'Checking desktop connection', next: 'Wait a moment while the portal verifies your EEV desktop, then clock in.' };
     default:
@@ -109,15 +110,15 @@ function desktopClockInBlockHelp(code: string | null | undefined, readiness?: De
   }
   switch (code) {
     case 'DESKTOP_NOT_PAIRED':
-      return { title: 'Desktop not paired', next: 'Install EEV Workforce Desktop and pair it once (use “Pair this desktop” in the desktop banner), then open it.' };
+      return { title: 'EEV Desktop is not set up on this computer', next: 'Download and install EEV Workforce Desktop, keep it open, then click “Connect EEV Desktop” in the banner above. This one-time setup is needed before clock-in.' };
     case 'DESKTOP_OTHER_DEVICE_CONNECTED':
       return { title: 'Another device is connected', next: 'This computer is not paired. Use “Pair this device” in the desktop banner to pair this computer, then clock in here.' };
     case 'DESKTOP_NOT_CONNECTED':
-      return { title: 'Desktop not connected', next: 'Open EEV Workforce Desktop so it can link to this signed-in portal session, then wait for it to connect.' };
+      return { title: 'EEV Desktop is not connected yet', next: 'Keep EEV Workforce Desktop open on this computer and click “Connect EEV Desktop” in the banner above, then wait a few seconds.' };
     case 'DESKTOP_HEARTBEAT_STALE':
-      return { title: 'Desktop heartbeat is stale', next: 'Keep EEV Workforce Desktop open and wait a few seconds for a fresh heartbeat.' };
+      return { title: 'EEV Desktop has not responded for a while', next: 'Open EEV Workforce Desktop on this computer and wait a few seconds. If it stays like this, click “Connect EEV Desktop” in the banner above.' };
     case 'DESKTOP_USER_MISMATCH':
-      return { title: 'Desktop is paired to a different user', next: 'Re-connect the desktop with this account, or sign in to the portal as the user the desktop is paired to.' };
+      return { title: 'EEV Desktop on this computer belongs to another account', next: 'Click “Connect EEV Desktop” in the banner above to connect it to your account, or sign in to the portal with the account it was set up for.' };
     default:
       return null;
   }
@@ -1163,10 +1164,15 @@ export function EmployeeWorkspaceDashboard({
           <span className="f1">
             <strong>Clock-in is blocked — {desktopBlock?.title ?? 'Desktop not ready'}.</strong>{' '}
             {desktopBlock?.next ?? desktopReadinessMessage}
-            {desktopReadinessCode ? <span> (Server code: {desktopReadinessCode})</span> : null}
+            {desktopReadinessCode ? <span> (Support code: {desktopReadinessCode} — share this with Admin/HR only if you need help)</span> : null}
           </span>
         </div>
       )}
+
+      {/* Connected but old companion: plain update prompt in the clock-in
+          area (same shared notice as the banner). Prompt only — clock-in
+          stays enabled. Unknown version never prompts. */}
+      <DesktopOutdatedNotice appVersion={desktopReadiness.appVersion} connected={desktopReady} />
 
       {/* Companion + selection state BEFORE clock-in, so the employee knows
           exactly what will happen when they click Clock in. */}
@@ -1424,7 +1430,7 @@ export function EmployeeWorkspaceDashboard({
                 <b>Desktop not connected</b>: {desktopBlock ? `${desktopBlock.title}. ${desktopBlock.next}` : 'EEV Workforce Desktop must be installed, paired, open, and connected before either work mode can clock in.'}
               </div>
             )}
-            <small style={{ display: 'block', marginTop: 6 }}>Both tracked and manual activity require an active paired EEV desktop with a fresh server heartbeat.</small>
+            <small style={{ display: 'block', marginTop: 6 }}>Clock-in needs EEV Desktop set up once and open on this computer.</small>
           </div>
         </section>
       </div>

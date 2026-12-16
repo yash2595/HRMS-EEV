@@ -201,6 +201,11 @@ class EmployeeDocumentService
             // An identical retry reuses the existing row; compensate its temporary blob.
             $committed = $document->storage_key === $key;
 
+            // Master Drive copy (Admin-only, append-only, queued). No-op
+            // while disabled; a Drive failure never blocks the upload.
+            // ClamAV/storage flow above is unchanged.
+            app(\App\Services\Drive\EmployeeDriveSyncService::class)->queueDocument($document, $actor);
+
             return $document;
         } catch (AuthorizationException|ValidationException|HttpException $e) {
             throw $e;

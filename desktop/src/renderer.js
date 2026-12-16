@@ -30,10 +30,7 @@ function render(status) {
   currentStatus = status;
   const presentation = connectionPresentation(status);
   document.querySelector('#status-heading').textContent = presentation.heading;
-  const authorizedUntil = formatLocalTime(status.authorizedUntilUtc) ?? 'soon';
-  document.querySelector('#status-detail').textContent = status.tracking
-    ? `Server ${status.networkState}; authorization window expires ${authorizedUntil}.`
-    : presentation.detail;
+  document.querySelector('#status-detail').textContent = presentation.detail;
 
   document.querySelector('#status-message').textContent = status.lastMessage ?? '';
   document.querySelector('#device-uuid').textContent = status.deviceUuid ?? 'Unavailable';
@@ -75,18 +72,18 @@ function render(status) {
   if (document.activeElement !== locationConsent) locationConsent.checked = status.locationSharingEnabled === true;
   const locationMessages = {
     not_requested: 'Location has not been requested.',
-    consent_required: 'Enable location sharing to verify the office geofence.',
+    consent_required: 'Turn on “Allow location checks” below so EEV can confirm you are in the office area.',
     waiting_for_location: 'Waiting for a fresh location from Windows.',
-    sample_ready: 'Fresh office location received; checking with the HRMS.',
-    checking: 'The HRMS is checking the office geofence.',
+    sample_ready: 'Location received. Checking it now…',
+    checking: 'Checking your office location…',
     verified: 'Office location verified.',
-    outside_geofence: 'Location is outside the assigned office geofence. Collection is paused.',
-    outside_pending_confirmation: 'The HRMS is checking repeated location samples before changing access.',
-    inaccurate: 'Location accuracy is insufficient. Check Windows Location settings and try again.',
-    unavailable: 'Location is unavailable. Check Windows Location settings and try again.',
-    not_provided: 'A current office location is required before collection can start.',
+    outside_geofence: 'You appear to be outside the office area, so Office tracking is paused. Move inside the office area, or clock in as Remote/WFH if your WFH is approved for today.',
+    outside_pending_confirmation: 'Location is being re-checked. Stay in the office area for a few seconds.',
+    inaccurate: 'Your location is not clear enough yet. Turn on Windows Location, keep Wi-Fi on, and wait a few seconds.',
+    unavailable: 'Location could not be found. Turn on Windows Location and allow location for EEV, then wait a few seconds.',
+    not_provided: 'Office tracking needs your current location first. Turn on “Allow location checks” below.',
     not_required: 'Location checks are not needed for this work mode.',
-    disabled: 'Location sharing is off. Office collection remains paused.',
+    disabled: 'Location sharing is off, so Office tracking stays paused. Turn it on below to continue.',
   };
   locationStatus.textContent = locationMessages[status.locationCaptureStatus] ?? 'Office location verification is pending.';
   ensureLocationWatch(status.locationSampleRequired === true && status.locationSharingEnabled === true);
@@ -170,14 +167,13 @@ function render(status) {
   const updateStatus = document.querySelector('#update-status');
   const downloadUpdate = document.querySelector('#download-update');
   const installUpdate = document.querySelector('#install-update');
-  updateStatus.textContent = update.status === 'available' ? `Signed update ${update.version ?? ''} is available.`
-    : update.status === 'downloading' ? `Downloading signed update (${Math.round(update.percent ?? 0)}%).`
-      : update.status === 'downloaded' ? `Signed update ${update.version ?? ''} is ready. Sign out before installing.`
+  updateStatus.textContent = update.status === 'available' ? `A new EEV version ${update.version ?? ''} is available. Download it now and install after clock-out.`
+    : update.status === 'downloading' ? `Downloading the new version (${Math.round(update.percent ?? 0)}%).`
+      : update.status === 'downloaded' ? `New version ${update.version ?? ''} is ready. Clock out first, then install it.`
         : update.status === 'current' ? 'This desktop has the latest available version.'
-          : update.status === 'checking' ? 'Checking for a signed update…'
-            : update.status === 'cloud-review' ? 'Unsigned cloud review build connected to live HRMS. For employee use, install the production-signed release.'
-              : update.status === 'review' ? 'Local review build. Signed updates are disabled; install a production-signed release to receive updates.'
-              : 'Signed update status is not available.';
+          : update.status === 'checking' ? 'Checking for a new version…'
+            : update.status === 'cloud-review' || update.status === 'review' ? 'This is a test build, so it does not update itself. When Admin/HR asks, download the latest EEV installer from the portal and install it over this one — your pairing and saved time stay on this computer.'
+              : 'Update check is not available right now. You can keep working; download the latest installer from the portal when Admin/HR asks.';
   document.querySelector('#check-updates').hidden = update.status === 'review' || update.status === 'cloud-review';
   downloadUpdate.hidden = update.status !== 'available';
   downloadUpdate.disabled = update.status !== 'available';
@@ -201,7 +197,7 @@ function render(status) {
     const duration = item.duration_seconds === null ? 'In progress' : `${item.duration_seconds}s`;
     const startedLabel = formatLocalTime(item.started_at_utc) ?? item.started_at_utc;
     const syncLabel = item.sync_state === 'synced' ? 'Synced'
-      : item.sync_rejection ? `Rejected · retained locally (${item.sync_rejection})`
+      : item.sync_rejection ? `Not accepted · kept on this computer (support code: ${item.sync_rejection})`
         : 'Pending';
     for (const value of [state, startedLabel, duration, syncLabel]) {
       row.insertCell().textContent = String(value);
@@ -231,7 +227,7 @@ function ensureLocationWatch(enabled) {
       }).catch(() => {});
     },
     () => {
-      document.querySelector('#location-status').textContent = 'Location permission or Windows Location is unavailable. Enable it to continue office tracking.';
+      document.querySelector('#location-status').textContent = 'Location is blocked. Turn on Windows Location and allow location for EEV to continue Office tracking.';
     },
     { enableHighAccuracy: true, maximumAge: 0, timeout: 15_000 },
   );
@@ -241,7 +237,7 @@ async function run(action) {
   errorBox.hidden = true;
   try { render(await action()); }
   catch (error) {
-    errorBox.textContent = error instanceof Error ? error.message : 'Action failed.';
+    errorBox.textContent = error instanceof Error ? error.message : 'That did not work. Please try again. If it repeats, inform Admin/HR.';
     errorBox.hidden = false;
   }
 }
@@ -264,7 +260,7 @@ document.querySelector('#share-office-location').addEventListener('change', (eve
   void run(() => window.workModeDesktop.setLocationSharing(event.currentTarget.checked));
 });
 document.querySelector('#revoke-device').addEventListener('click', () => {
-  if (window.confirm('Revoke this desktop credential? Local history will be preserved.')) run(() => window.workModeDesktop.revoke());
+  if (window.confirm('Disconnect EEV on this computer? You will need to pair again from the portal before clock-in. Your saved activity on this computer will not be deleted.')) run(() => window.workModeDesktop.revoke());
 });
 document.querySelector('#save-settings').addEventListener('click', () => run(() => window.workModeDesktop.setSettings({
   sampleIntervalSeconds: document.querySelector('#sample-interval').value,

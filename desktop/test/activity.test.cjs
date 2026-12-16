@@ -377,7 +377,7 @@ test('companion exposes idle threshold as a read-only HRMS policy', () => {
   const html = fs.readFileSync(path.join(__dirname, '../src/index.html'), 'utf8');
   assert.match(html, /id="idle-threshold-value"/);
   assert.doesNotMatch(html, /id="idle-threshold"/);
-  assert.match(html, /HRMS sets the inactivity threshold/);
+  assert.match(html, /idle rule is set by HRMS and cannot be changed/);
 });
 
 test('only authorized System Work intervals persist active and idle classifications', () => {

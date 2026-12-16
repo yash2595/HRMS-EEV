@@ -329,7 +329,11 @@ class AttendanceAlertService
 
         $alreadyAlerted = $this->alreadyAlertedIdleEpisodes($now);
         foreach ($episodes as $episode) {
-            if ($episode['seconds'] < $threshold) {
+            // Retroactive rule: idle starts only AFTER the threshold
+            // (301s of no input at the 300s default), matching the
+            // companion classifier (idleSeconds > threshold). An episode
+            // of exactly the threshold is not idle yet — no alert.
+            if ($episode['seconds'] <= $threshold) {
                 continue;
             }
             $employee = $this->employeeRow($episode['employee_id']);

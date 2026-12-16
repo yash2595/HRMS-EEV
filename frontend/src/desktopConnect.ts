@@ -63,7 +63,7 @@ export function desktopConnectErrorMessage(failure: unknown): string {
     // generic "already paired" line, which is wrong for the pending case.
     return failure.message.trim()
       ? failure.message
-      : 'A desktop is already paired to this account. Revoke it under Sessions & devices, then connect again.';
+      : 'EEV Desktop is already set up for this account on another computer. Click “Pair this device” / “Connect EEV Desktop” to use this computer instead, or ask Admin/HR for help.';
   }
   if (failure instanceof ApiError && failure.status === 429) {
     const seconds = failure.retryAfterSeconds ?? 60;
@@ -77,7 +77,7 @@ export function desktopConnectErrorMessage(failure: unknown): string {
   }
   if (failure instanceof ApiError) return failure.message;
   if (failure instanceof Error && failure.message.trim()) return failure.message;
-  return 'A secure desktop connection could not be created. Check your connection and try again.';
+  return 'EEV Desktop could not connect. Check your internet, keep EEV Workforce open, and try Connect again.';
 }
 
 /**
@@ -101,7 +101,7 @@ export async function requestDesktopAutoPair(
   });
   const launchUrl = safeDesktopPairUrl(result.data?.launch_url);
   if (!launchUrl) {
-    throw new Error('Auto-pair did not return a desktop link. Try again, or connect from Sessions & devices.');
+    throw new Error('Connecting did not start. Keep EEV Workforce open and click Connect again. If it repeats, ask Admin/HR for help.');
   }
   navigate(launchUrl);
   return launchUrl;
@@ -192,7 +192,7 @@ export function useDesktopConnect(options: UseDesktopConnectOptions = {}) {
       if (Date.now() - startedAt > 120_000) {
         if (!cancelled) {
           setStatus('failed');
-          setError('EEV Desktop did not connect within 2 minutes. Open the companion app, then try Connect again.');
+          setError('EEV Desktop did not connect within 2 minutes. Check it is installed and open on this computer, allow the browser to open it if asked, then click Connect again.');
         }
         return;
       }

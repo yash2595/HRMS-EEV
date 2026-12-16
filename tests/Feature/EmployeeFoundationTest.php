@@ -462,6 +462,55 @@ class EmployeeFoundationTest extends TestCase
         Mail::assertSent(EmployeeInvitationMail::class, fn (EmployeeInvitationMail $mail): bool => $mail->hasTo($payload['official_email']));
     }
 
+    public function test_admin_can_provision_a_manager_account_with_switchable_workspaces(): void
+    {
+        // Go-live onboarding order is Manager/TL/HR first: Admin must be
+        // able to provision a Manager through the API (previously role
+        // validation only allowed Employee/HR, so Manager needed a
+        // manual DB grant). Manager auto-gets Team Leader + Employee
+        // workspaces for role switching.
+        Mail::fake();
+        config(['app.invitation_url' => 'https://portal.example.test/activate', 'mail.default' => 'array']);
+        $this->seed(DatabaseSeeder::class);
+        $organization = $this->createOrganization();
+        $manager = $this->createEmployee($organization['designation'], $organization['office']);
+        $manager->user()->firstOrFail()->forceFill([
+            'account_status' => 'active', 'email_verified_at' => CarbonImmutable::now('UTC'), 'must_change_password' => false,
+        ])->save();
+        $admin = $this->createEmployee($organization['designation'], $organization['office']);
+        $adminUser = $admin->user()->firstOrFail();
+        $adminUser->forceFill([
+            'account_status' => 'active', 'email_verified_at' => CarbonImmutable::now('UTC'), 'must_change_password' => false,
+        ])->save();
+        $adminUser->assignRole(Role::findByName('Admin', 'web'));
+        $this->selectWorkspaceForTest($adminUser->fresh(), 'Admin');
+        Sanctum::actingAs($adminUser->fresh(), [], 'web');
+
+        $payload = [...$this->employeeProvisioningPayload($organization, $manager), 'role' => 'Manager'];
+        $response = $this->postJson('/api/v1/employees', $payload)
+            ->assertCreated()
+            ->assertJsonPath('data.role', 'Manager');
+        $employee = Employee::query()->with('user.roles')->whereKey($response->json('data.employee_id'))->firstOrFail();
+        $this->created['employees'][] = (int) $employee->getKey();
+        $this->created['users'][] = (int) $employee->user_id;
+        $this->assertSame(
+            ['Employee', 'Manager', 'Team Leader'],
+            $employee->user->roles->pluck('name')->sort()->values()->all()
+        );
+
+        // HR may not provision a Manager (privileged workspace).
+        $hr = $this->createEmployee($organization['designation'], $organization['office']);
+        $hrUser = $hr->user()->firstOrFail();
+        $hrUser->forceFill([
+            'account_status' => 'active', 'email_verified_at' => CarbonImmutable::now('UTC'), 'must_change_password' => false,
+        ])->save();
+        $hrUser->assignRole(Role::findByName('HR', 'web'));
+        $this->selectWorkspaceForTest($hrUser->fresh(), 'HR');
+        Sanctum::actingAs($hrUser->fresh(), [], 'web');
+        $hrPayload = [...$this->employeeProvisioningPayload($organization, $manager), 'role' => 'Manager'];
+        $this->postJson('/api/v1/employees', $hrPayload)->assertForbidden();
+    }
+
     public function test_employee_import_previews_duplicates_then_creates_only_pending_onboarding_accounts_once(): void
     {
         Storage::fake('private');

@@ -143,14 +143,14 @@ describe('DesktopHandoffNotice one-click connect', () => {
 
   it('shows the server message and does not navigate when auto-pair 409s', async () => {
     installFetchMock({
-      autoPair: () => jsonResponse({ message: 'This account or computer already has an active or pending EEV pairing.' }, 409),
+      autoPair: () => jsonResponse({ message: 'Your account or this computer is already connected or connecting. Wait a few seconds and click Connect again; if it keeps happening, disconnect the old computer in Sessions & devices or ask Admin/HR for help.' }, 409),
     });
     const navigate = vi.fn();
     render(<Harness navigate={navigate} />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Connect EEV Desktop' }));
 
-    await waitFor(() => expect(screen.getByText(/already has an active or pending EEV pairing/i)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/already connected or connecting/i)).toBeTruthy());
     expect(navigate).not.toHaveBeenCalled();
     // The button stays available for a retry after the failure.
     expect(screen.getByRole('button', { name: 'Connect EEV Desktop' })).toBeTruthy();
@@ -233,6 +233,52 @@ describe('DesktopHandoffNotice one-click connect', () => {
     render(<Harness navigate={vi.fn()} canPair={false} />);
 
     expect(screen.queryByRole('button', { name: 'Connect EEV Desktop' })).toBeNull();
-    expect(screen.getByText(/needs the manage-own-devices permission/i)).toBeTruthy();
+    expect(screen.getByText(/does not have permission to connect EEV Desktop/i)).toBeTruthy();
+  });
+
+  it('shows the exact outdated prompt + same-origin download when connected on an older version', () => {
+    render(
+      <DesktopHandoffNotice
+        handoff={{ status: 'connected' }}
+        availableDevices={[]}
+        canPair
+        desktopHeartbeatFresh
+        desktopAppVersion="0.1.23"
+        readinessState="connected"
+        connectStatus="connected"
+        connectError=""
+        connectLaunchUrl={null}
+        onConnect={() => undefined}
+      />,
+    );
+    expect(screen.getByText('Desktop connected')).toBeTruthy();
+    expect(screen.getByText(
+      'Your EEV Desktop is an older version. Download the latest (0.1.24) and install it over the old one — your pairing and saved time stay.',
+    )).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Download latest EEV Desktop (0.1.24)' })
+      .getAttribute('href')).toBe('/downloads/EEV-Workforce-Setup.exe');
+  });
+
+  it('shows no outdated prompt when connected on the current or an unknown version', () => {
+    for (const desktopAppVersion of ['0.1.24', '0.2.0', null, undefined, 'test']) {
+      const { unmount } = render(
+        <DesktopHandoffNotice
+          handoff={{ status: 'connected' }}
+          availableDevices={[]}
+          canPair
+          desktopHeartbeatFresh
+          desktopAppVersion={desktopAppVersion}
+          readinessState="connected"
+          connectStatus="connected"
+          connectError=""
+          connectLaunchUrl={null}
+          onConnect={() => undefined}
+        />,
+      );
+      expect(screen.getByText('Desktop connected')).toBeTruthy();
+      expect(screen.queryByText(/older version/i)).toBeNull();
+      expect(screen.queryByRole('link', { name: /Download latest EEV Desktop/i })).toBeNull();
+      unmount();
+    }
   });
 });

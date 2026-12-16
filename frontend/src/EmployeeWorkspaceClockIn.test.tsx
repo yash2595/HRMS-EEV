@@ -76,7 +76,7 @@ describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
       connected: false,
       state: 'not_connected',
       code: 'DESKTOP_NOT_CONNECTED',
-      message: 'EEV Workforce Desktop is required to clock in. Reconnect the desktop companion to this browser session, then retry.',
+      message: 'EEV Desktop is open but not connected to this portal yet. Click Connect EEV Desktop in the portal banner, then try again.',
     });
 
     const queryClient = new QueryClient({
@@ -103,7 +103,7 @@ describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
       connected: true,
       state: 'connected',
       code: 'DESKTOP_CONNECTED',
-      message: 'Connected with fresh desktop heartbeat.',
+      message: 'EEV Desktop is connected.',
     });
 
     const queryClient = new QueryClient({
@@ -118,6 +118,34 @@ describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
       </MemoryRouter>,
     );
 
+    await waitFor(() => {
+      expect((screen.getByRole('button', { name: 'Clock in' }) as HTMLButtonElement).disabled).toBe(false);
+    });
+  });
+
+  it('shows the outdated prompt in the clock-in area for a connected older companion, without blocking Clock in', async () => {
+    mockApiFetch({
+      connected: true,
+      state: 'connected',
+      code: null,
+      app_version: '0.1.23',
+      message: 'EEV Desktop is connected.',
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <EmployeeWorkspaceDashboard name="Bhardwaj" userId={7} officeId={1} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText(
+      'Your EEV Desktop is an older version. Download the latest (0.1.24) and install it over the old one — your pairing and saved time stay.',
+    )).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Download latest EEV Desktop (0.1.24)' })
+      .getAttribute('href')).toBe('/downloads/EEV-Workforce-Setup.exe');
     await waitFor(() => {
       expect((screen.getByRole('button', { name: 'Clock in' }) as HTMLButtonElement).disabled).toBe(false);
     });
@@ -382,7 +410,7 @@ describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
       </MemoryRouter>,
     );
     await waitFor(() => {
-      expect(screen.getAllByText(/A different desktop is connected/i).length).toBeGreaterThan(0);
+      expect(screen.getAllByText(/EEV Desktop is connected on another computer/i).length).toBeGreaterThan(0);
     });
     expect((screen.getByRole('button', { name: 'Clock in' }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.queryByText(/EEV Desktop connected/i)).toBeNull();

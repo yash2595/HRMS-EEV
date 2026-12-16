@@ -39,5 +39,11 @@
              reads this from env; provision the same value the rehearsal
              .env sets so the suite is hermetic under a worktree boot. -->
         <env name="LOGIN_LOCATION_MAX_ACCURACY_METERS" value="100"/>
+        <!-- Hermetic gates (2026-12-16): the rehearsal .env arms the
+             desktop loopback-HTTP bypass and skips ClamAV; both leak
+             into phpunit via $_SERVER and fail scanner/production-check
+             tests that assert the production posture. Pin them off. -->
+        <env name="EEV_DESKTOP_ALLOW_LOOPBACK_HTTP" value="false" force="true"/>
+        <env name="EEV_SKIP_CLAMAV_SCAN" value="false" force="true"/>
     </php>
 </phpunit>

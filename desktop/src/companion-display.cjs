@@ -53,7 +53,7 @@ function connectionPresentation(status = {}) {
     ?? (pausedByEmployee ? 'Paused by you'
       : onBreak ? 'On break'
         : nonSystem ? 'Non-System Work'
-          : leaseRefused ? 'System Work · no collection lease'
+          : leaseRefused ? 'System Work · tracking not started yet'
             : waitingForSignIn ? 'Waiting for portal session'
               : notClockedIn ? 'Not clocked in' : 'Collection paused');
   const idleNotCounted = !tracking && idleOverThreshold
@@ -72,13 +72,13 @@ function connectionPresentation(status = {}) {
       : onBreak ? 'On break · tracking paused'
       : nonSystem ? 'Non-System Work · tracking off'
       : locationBlocked ? 'System Work · office location needed'
-      : leaseRefused ? 'System Work · waiting for server permission'
+      : leaseRefused ? 'System Work · tracking not started yet'
       : paired ? 'Portal linked · not clocked in' : 'Not paired';
   const detail = status.suspended ? 'System is suspended; activity is not classified.'
     : status.screenLocked ? 'Screen is locked; activity is not classified.'
       : tracking ? (status.offlineContinuation === true || status.networkState === 'offline'
-          ? 'Offline — recording locally; will sync automatically when the connection returns.'
-          : `Server ${status.networkState}; authorization window expires ${status.authorizedUntilUtc ?? 'soon'}.`)
+          ? 'You are offline. EEV is recording on this computer and will sync automatically when the internet returns. Keep EEV open and clock out from the portal as usual.'
+          : 'Tracking is on. Your time syncs to the portal automatically — the totals here match your dashboard after each sync.')
         : pausedByEmployee ? 'You paused collection on this computer, so nothing is being recorded. Next step: click “Resume collection” below — tracking restarts only if you are clocked in to System Work in the portal.'
           : onBreak ? 'You are on a recorded break in the portal, so tracking is paused on purpose. Next step: click “End Break” in the portal — tracking resumes automatically within a few seconds.'
           : nonSystem ? 'Your portal session is in Non-System Work mode, so EEV tracking is off by that mode choice; this time counts as Non-System Work. Next step to track: in the portal, switch Work Activity Mode to “System Work” — tracking starts automatically within a few seconds.'
@@ -86,9 +86,9 @@ function connectionPresentation(status = {}) {
           : disconnected ? (status.eligible === true
             ? `EEV could not reach the server${lastSuccess ? `. Last connected ${lastSuccess}` : ''}. Recording continues locally, every interval stays saved on this computer, and sync resumes automatically when the connection returns.`
             : `EEV could not reach the server${lastSuccess ? `. Last connected ${lastSuccess}` : ''}. Connection checks retry automatically and saved activity stays on this computer; tracking starts once System Work is authorized.`)
-          : locationBlocked ? 'You are clocked in to System Work (Office), but the server needs a verified office location before tracking can start. Next step: enable “Allow location checks” below and stay inside the office geofence; tracking starts automatically once location verifies.'
-          : leaseRefused ? 'You are clocked in to System Work, but the server has not issued tracking permission yet. EEV retries every 5 seconds. If this stays over a minute: for Remote/WFH check your WFH approval covers right now; for Office enable location sharing below; also check this computer’s clock is correct.'
-          : handoffRetrying ? 'The HRMS is reachable, but the secure portal link did not finish. Keep the portal and EEV open; EEV will retry automatically. Work time starts only after the link and System Work authorization are confirmed.'
+          : locationBlocked ? 'You are clocked in for Office System Work, but your office location is not confirmed yet, so tracking has not started. Next step: turn on “Allow location checks” below, allow location if Windows asks, and stay inside the office area. Tracking starts on its own once location is confirmed.'
+          : leaseRefused ? 'You are clocked in to System Work, but tracking has not started yet. EEV keeps checking every few seconds. If this stays over a minute: for Remote/WFH, check your WFH approval covers today; for Office, turn on location sharing below and stay inside the office area; also check this computer’s date/time is set automatically.'
+          : handoffRetrying ? 'EEV is still connecting to your portal account. Keep the portal and EEV open — it retries on its own. Tracking starts after the connection finishes and you clock in to System Work.'
           : waitingForSignIn ? 'Sign in to the EEV portal with the same employee account that paired this computer. Keep the portal and companion open; they connect automatically. Then clock in and select System Work to start tracking.'
           : notClockedIn ? 'This computer is paired and linked to your portal session, but you are not clocked in to System Work, so nothing is being recorded. Next step: in the portal select System Work (and Office or Remote/WFH), then click “Clock in” — tracking starts automatically within about 10 seconds. Already clocked in? Check you are not on break or in Non-System Work, then refresh the portal.'
             : (typeof status.unpairedReason === 'string' && status.unpairedReason
@@ -106,7 +106,7 @@ function connectionPresentation(status = {}) {
           : onBreak ? 'On break'
             : nonSystem ? 'Non-System Work'
                 : degraded || disconnected ? 'Reconnecting'
-              : leaseRefused ? 'Waiting for permission'
+              : leaseRefused ? 'Tracking not started'
                   : handoffRetrying ? 'Link retrying'
                     : waitingForSignIn ? (detectedIdle ? 'Idle · not recorded' : 'Waiting for portal')
                   : sessionBound && status.networkState === 'offline' ? 'Offline / paused'
@@ -118,7 +118,7 @@ function connectionPresentation(status = {}) {
           : !sessionBound ? (disconnected ? 'Waiting for HRMS connection' : handoffRetrying ? 'Waiting for secure portal link' : 'Starts after portal session connects')
             : status.eligible ? 'Input observed today' : 'Starts after portal clock-in (System Work)';
   const syncHint = !sessionBound ? (degraded ? 'Reconnecting; tracking has not started.' : disconnected ? 'No server connection; tracking has not started.' : handoffRetrying ? 'Portal link retrying; tracking has not started.' : 'Waiting for the employee portal session; tracking has not started.')
-    : Number(status.stats?.rejectedCount ?? 0) > 0 ? `${status.stats.rejectedCount} rejected by server (${formatPausedDuration(status.stats?.rejectedSeconds ?? 0)} excluded from companion and dashboard totals; reasons in the interval list below, retained locally for review)`
+    : Number(status.stats?.rejectedCount ?? 0) > 0 ? `${status.stats.rejectedCount} record(s) were not accepted (${formatPausedDuration(status.stats?.rejectedSeconds ?? 0)} is not counted in your totals). They are kept safely on this computer — please inform your Team Lead/Admin so they can check. You do not need to re-enter anything.`
       : status.networkState === 'online' ? 'Connected to server' : 'Offline / queued safely';
 
   const idleHint = tracking

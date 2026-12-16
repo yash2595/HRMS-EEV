@@ -1,7 +1,7 @@
 const path = require('node:path');
 
 const packageJson = require('../package.json');
-const PRODUCTION_API_ORIGIN = 'https://hrms-eev.onrender.com';
+const PRODUCTION_API_ORIGIN = 'https://hrms.e2vllp.com';
 const DEFAULT_DESKTOP_UPDATE_URL = 'https://github.com/yash2595/HRMS-EEV/releases/latest/download';
 
 function httpsUrl(value, label, originOnly = false) {

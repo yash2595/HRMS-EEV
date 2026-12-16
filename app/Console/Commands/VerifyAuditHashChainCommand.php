@@ -31,12 +31,17 @@ class VerifyAuditHashChainCommand extends Command
     {
         if ($this->option('backfill')) {
             $count = AuditHashChain::backfill();
-            if ($count === 0) {
+            if ($count === 0 && ! AuditHashChain::columnsExist()) {
                 $this->warn('No rows chained: the hash columns do not exist yet — run the migrations first.');
 
                 return self::FAILURE;
             }
-            $this->info("Chained {$count} audit row(s).");
+            // Fresh install: columns exist but audit_logs is still empty.
+            // Nothing to chain is success, not a migration failure
+            // (found in the 2026-12-16 Hostinger fresh-install proof).
+            $this->info($count === 0
+                ? 'Chained 0 audit row(s): audit_logs is empty (fresh database), nothing to backfill.'
+                : "Chained {$count} audit row(s).");
         }
 
         $limit = $this->option('limit') !== null ? (int) $this->option('limit') : null;
