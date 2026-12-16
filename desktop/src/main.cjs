@@ -55,11 +55,11 @@ const OFFLINE_WINDOW_MS = 5 * 60 * 1000;
 const configuredHeartbeatSeconds = Number(process.env.EEV_DESKTOP_HEARTBEAT_SECONDS || 15);
 const heartbeatIntervalMs = Math.max(10, Math.min(60,
   Number.isFinite(configuredHeartbeatSeconds) && configuredHeartbeatSeconds > 0 ? configuredHeartbeatSeconds : 15)) * 1000;
-const WAITING_FOR_WORK_HEARTBEAT_MS = 5000;
-const INITIAL_HEARTBEAT_RETRY_MS = 5000;
-const MAX_HEARTBEAT_RETRY_MS = 120000;
-const INITIAL_SYNC_RETRY_MS = 30000;
-const MAX_SYNC_RETRY_MS = 300000;
+const WAITING_FOR_WORK_HEARTBEAT_MS = 15000;
+const INITIAL_HEARTBEAT_RETRY_MS = 15000;
+const MAX_HEARTBEAT_RETRY_MS = 300000;
+const INITIAL_SYNC_RETRY_MS = 60000;
+const MAX_SYNC_RETRY_MS = 600000;
 // Keep batches comfortably below the server's 50-interval limit while reducing
 // remote round-trips when several short intervals are waiting to sync.
 const MAX_LEASE_BATCH_SIZE = 10;
@@ -147,6 +147,10 @@ let serverSummaryFetchFailed = false;
 let serverSummaryFetchInFlight = false;
 let lastServerSummaryFetchAttemptMs = 0;
 let sessionGeneration = 0;
+let lastPublishAtMs = 0;
+let publishTimer = null;
+let lastTraySignature = '';
+let lastRevokedWindowAtMs = 0;
 const pendingDeepLinks = [];
 
 function queueDeepLink(url) {
@@ -377,11 +381,27 @@ function observePaused(nowMs = Date.now()) {
   pausedTracker.observe(state, nowMs, { sinceMs: Number.isFinite(sinceMs) ? sinceMs : null });
 }
 
-function publish() {
-  // Every status publish first records the current paused state, so
-  // no non-collecting stretch is silently lost between sample ticks,
-  // heartbeat transitions, pause toggles, lock/suspend and reconnects.
+function publish({ force = false } = {}) {
+  // Heating fix (2026-12-16 seniors report): sample() runs every 2s for
+  // idle accuracy, but a full snapshot (SQLite day scan + IPC + renderer
+  // DOM rebuild + tray menu rebuild) every 2s kept CPU/GPU busy all day,
+  // even hidden/unpaired. Coalesce publishes: at most every 5s visible,
+  // every 30s hidden. Paused-state observation still runs on every call
+  // (its DB touch is throttled inside PausedAccounting).
   observePaused();
+  const now = Date.now();
+  const visible = windowRef && !windowRef.isDestroyed() && windowRef.isVisible();
+  const minGapMs = visible ? 5000 : 30000;
+  if (!force && now - lastPublishAtMs < minGapMs) {
+    if (!publishTimer) {
+      publishTimer = setTimeout(() => { publishTimer = null; publish({ force: true }); },
+        Math.max(250, minGapMs - (now - lastPublishAtMs)));
+      publishTimer.unref?.();
+    }
+    return;
+  }
+  if (publishTimer) { clearTimeout(publishTimer); publishTimer = null; }
+  lastPublishAtMs = now;
   if (windowRef && !windowRef.isDestroyed()) windowRef.webContents.send('desktop:status', snapshot());
   updateTray();
 }
@@ -486,8 +506,10 @@ function applyLease(lease, { allowExpiredLease = false } = {}) {
     engine.setEligibility({ authorized: false, connected: false, workMode: 'unknown' });
     return false;
   }
-  credentials.offlineAuthorization = lease;
-  saveCredentials();
+  if (credentials.offlineAuthorization?.lease_id !== lease.lease_id) {
+    credentials.offlineAuthorization = lease;
+    saveCredentials();
+  }
   engine.setEligibility({
     authorized: !collectionPaused,
     connected: true,
@@ -568,8 +590,14 @@ function sample() {
   publish();
 }
 
+let samplerIntervalSeconds = null;
 function resetSampler() {
+  // Heating fix: heartbeat success used to reset the sampler (clear +
+  // recreate + immediate sample/publish) every 15s. Only rebuild when
+  // the interval actually changed or no timer is running.
+  if (intervalTimer && samplerIntervalSeconds === sampleIntervalSeconds) return;
   if (intervalTimer) clearInterval(intervalTimer);
+  samplerIntervalSeconds = sampleIntervalSeconds;
   intervalTimer = setInterval(sample, sampleIntervalSeconds * 1000);
   sample();
 }
@@ -587,6 +615,7 @@ function buildWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      backgroundThrottling: true,
       webviewTag: false,
     },
   });
@@ -627,6 +656,9 @@ function trayStatus() {
 function updateTray() {
   if (!trayRef) return;
   const label = trayStatus();
+  const signature = `${label}|${collectionPaused}|${Boolean(credentials?.accessToken)}`;
+  if (signature === lastTraySignature) return;
+  lastTraySignature = signature;
   trayRef.setToolTip(`EEV Workforce — ${label}`);
   trayRef.setContextMenu(Menu.buildFromTemplate([
     { label, enabled: false },
@@ -733,8 +765,13 @@ function clearLocalAuthorization(reason) {
 // of the companion silently disappearing.
 function handleAuthorizationRevoked() {
   clearLocalAuthorization('This computer was disconnected from your account (for example, EEV was connected on another computer, or Admin removed it), so it now shows Not paired. Your saved activity stays on this computer. Next step: click “Open portal to pair”, sign in, and click Connect EEV Desktop in the portal to use this computer again.');
-  showWindow();
-  publish();
+  // Heating/flap fix: do not pop the window on every revocation retry;
+  // at most once an hour. Tray + status still show the exact reason.
+  if (Date.now() - lastRevokedWindowAtMs > 60 * 60 * 1000) {
+    lastRevokedWindowAtMs = Date.now();
+    showWindow();
+  }
+  publish({ force: true });
 }
 
 function clearBoundSession() {
@@ -774,7 +811,7 @@ function scheduleLeaseExpiry(lease) {
 async function handleDeepLink(url) {
   const intent = parseDeepLink(url);
   if (!intent || !sessionLifecycle) return;
-  showWindow();
+  if (intent.type !== 'end') showWindow();
   if (intent.type === 'pair') {
     return pairFromDeepLink(intent);
   }
@@ -1366,9 +1403,14 @@ function registerIpc() {
       publish();
       throw new Error('A fresh, accurate office location is unavailable.');
     }
+    const hadFreshSample = latestLocationSample
+      && Date.now() - Date.parse(latestLocationSample.captured_at_utc) < 60000;
     latestLocationSample = { latitude, longitude, accuracy_meters: accuracy, captured_at_utc: new Date(capturedTime).toISOString() };
     locationCaptureStatus = 'sample_ready';
-    scheduleHeartbeat(0);
+    // Heating fix: watchPosition can fire many times a minute; each
+    // sample used to trigger an immediate heartbeat. Only the first
+    // fresh sample expedites; the regular heartbeat carries the rest.
+    if (!hadFreshSample) scheduleHeartbeat(0);
     publish();
     return snapshot();
   });
@@ -1584,7 +1626,15 @@ if (protocolRegistration.primary) {
         latestLocationSample = null;
         locationCaptureStatus = 'not_requested';
       },
-      onSessionEnded: () => requestQuit('browser_logout', { clearSession: true }),
+      onSessionEnded: () => {
+        // Flap fix (2026-12-16): portal logout/session expiry used to
+        // quit the companion, then auto-pair/startup relaunched it —
+        // seniors saw repeated open/close. Stay resident in the tray,
+        // clear the bound session, keep pairing + local records.
+        clearBoundSession();
+        lastMessage = 'You signed out of the portal. EEV stays paired on this computer and reconnects when you sign in again.';
+        publish({ force: true });
+      },
     });
     registerIpc();
     buildTray();

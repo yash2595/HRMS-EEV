@@ -65,7 +65,8 @@ test('protocol registration acquires one app instance and routes only validated 
   assert.equal(result.initialLink, `eevworkforce://session/start?handoff=${handoff}`);
   assert.equal(app.protocolArgs[0], 'eevworkforce');
   app.emit('second-instance', {}, ['electron.exe', `eevworkforce://session/end?session_ref=${sessionRef}`], '.');
-  assert.equal(activated, 1);
+  // Flap fix: session-end must not pop the window open.
+  assert.equal(activated, 0);
   assert.deepEqual(received, [`eevworkforce://session/end?session_ref=${sessionRef}`]);
   const event = { preventDefault() { this.defaultPrevented = true; } };
   app.emit('open-url', event, `eevworkforce://session/end?session_ref=${sessionRef}`);

@@ -245,7 +245,12 @@ class PausedAccounting {
       this.current.dashboardBucket = state.dashboardBucket;
       this.current.countsInSession = state.countsInSession;
       this.current.lastSeenAtMs = nowMs;
-      if (this.current.persistedId !== null && this.persistence?.touch) {
+      // Heating fix: observe() runs on every 2s sample; a SQLite write
+      // each time is pure churn. Persist at most once a minute (segment
+      // start/close writes remain immediate and exact).
+      if (this.current.persistedId !== null && this.persistence?.touch
+        && nowMs - (this.current.lastPersistTouchMs ?? 0) >= 60000) {
+        this.current.lastPersistTouchMs = nowMs;
         try { this.persistence.touch(this.current.persistedId, nowMs); } catch {}
       }
       return this.current;

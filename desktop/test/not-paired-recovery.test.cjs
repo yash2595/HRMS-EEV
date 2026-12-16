@@ -42,7 +42,7 @@ test('revoked authorization never quits the app; window stays open Not paired', 
   const main = read('main.cjs');
   assert.equal(main.includes("requestQuit('desktop_authorization_revoked'"), false);
   assert.match(main, /function handleAuthorizationRevoked\(\) \{/);
-  assert.match(main, /function handleAuthorizationRevoked\(\) \{[\s\S]*?showWindow\(\);\n  publish\(\);/);
+  assert.match(main, /function handleAuthorizationRevoked\(\) \{[\s\S]*?lastRevokedWindowAtMs[\s\S]*?showWindow\(\);[\s\S]*?publish\(\{ force: true \}\);/);
   assert.ok((main.match(/handleAuthorizationRevoked\(\)/g) ?? []).length >= 5);
   assert.match(main, /click “Open portal to pair”/);
 });

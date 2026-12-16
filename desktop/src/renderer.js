@@ -185,6 +185,9 @@ function render(status) {
   pill.className = status.tracking ? (status.state === 'idle' ? 'pill idle' : 'pill active') : 'pill';
 
   const tbody = document.querySelector('#intervals');
+  const intervalsSignature = JSON.stringify(status.recentIntervals);
+  if (render._intervalsSignature === intervalsSignature) return;
+  render._intervalsSignature = intervalsSignature;
   tbody.replaceChildren();
   if (status.recentIntervals.length === 0) {
     const row = tbody.insertRow();
@@ -229,7 +232,7 @@ function ensureLocationWatch(enabled) {
     () => {
       document.querySelector('#location-status').textContent = 'Location is blocked. Turn on Windows Location and allow location for EEV to continue Office tracking.';
     },
-    { enableHighAccuracy: true, maximumAge: 0, timeout: 15_000 },
+    { enableHighAccuracy: false, maximumAge: 60_000, timeout: 15_000 },
   );
 }
 

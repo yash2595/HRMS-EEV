@@ -169,7 +169,13 @@ class ActivityEngine {
       this.lastSample = { wall, monotonicMs };
       return this.status();
     }
-    this.store.touch(sessionRef, wall.toISOString());
+    // Heating fix: last_sampled_at is crash-recovery evidence only;
+    // writing SQLite on every 2s sample is churn. Persist every 15s;
+    // interval close always writes the exact end time.
+    if (!this.lastTouchPersistMs || wall.getTime() - this.lastTouchPersistMs >= 15000) {
+      this.lastTouchPersistMs = wall.getTime();
+      this.store.touch(sessionRef, wall.toISOString());
+    }
     this.lastSample = { wall, monotonicMs };
 
     return this.status();

@@ -63,8 +63,11 @@ function registerProtocolHandling(app, {
   }
 
   app.on('second-instance', (_event, commandLine) => {
-    onActivate();
     const link = findDeepLink(commandLine);
+    // Flap fix: only surface the window for an actual pair/session
+    // link (not session-end). A bare relaunch (startup task, installer,
+    // portal auto-pair probe) must not pop the window repeatedly.
+    if (link && !link.includes('/end')) onActivate();
     if (link) onDeepLink(link);
   });
   app.on('open-url', (event, url) => {
