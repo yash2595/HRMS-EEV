@@ -32,6 +32,7 @@ class TcrWorkflowService
             $report = DailyTcrReport::query()->whereKey($reportId)->where('employee_id', $employeeId)
                 ->lockForUpdate()->firstOrFail();
             $this->assertLatestVersion($report);
+            $this->assertMonthNotLocked($employeeId, $report);
             if ($report->status !== 'draft') {
                 throw new ConflictHttpException('Only the current draft can be submitted.');
             }
@@ -101,6 +102,7 @@ class TcrWorkflowService
             $previous = DailyTcrReport::query()->whereKey($reportId)->where('employee_id', $employeeId)
                 ->lockForUpdate()->firstOrFail();
             $this->assertLatestVersion($previous);
+            $this->assertMonthNotLocked($employeeId, $previous);
             if (! in_array($previous->status, ['rejected', 'clarification_requested', 'approved', 'locked'], true)) {
                 throw new ConflictHttpException('A new version can be created only after a review decision or an approved report.');
             }
@@ -152,6 +154,7 @@ class TcrWorkflowService
             abort_if($identity->submitted_by_user_id !== null && (int) $identity->submitted_by_user_id === (int) $actor->getKey(), 403);
             $this->assertReviewerScope($actor, (int) $employee->getKey());
             $this->assertLatestVersion($report);
+            $this->assertMonthNotLocked((int) $employee->getKey(), $report);
             if (! in_array($report->status, ['submitted', 'pending_review'], true)) {
                 throw new ConflictHttpException('This TCR is no longer awaiting review.');
             }
@@ -235,6 +238,19 @@ class TcrWorkflowService
         abort_if($employee === null, 403);
 
         return $employee;
+    }
+
+    /**
+     * Submitted-month lock: once the monthly TCR is submitted, daily
+     * submit/revise/review must not mutate that month — corrections go
+     * through the TL-approved monthly correction request (422
+     * TCR_MONTH_LOCKED). Callers hold the employee row lock, matching
+     * submitMonth's lock order, so the check cannot race a submit.
+     */
+    private function assertMonthNotLocked(int $employeeId, DailyTcrReport $report): void
+    {
+        app(TcrMonthlyService::class)->assertDayEditable(
+            $employeeId, $report->work_date->toDateString());
     }
 
     private function assertLatestVersion(DailyTcrReport $report): void

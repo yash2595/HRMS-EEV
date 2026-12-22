@@ -73,10 +73,18 @@ class WorkModeService
             throw ValidationException::withMessages(['mode' => 'A supported work mode is required.']);
         }
         $employee = $this->attendance->ownEmployee($actor, 'attendance.sessions.manage-own');
-        $this->desktopHandoffs->assertWorkStartAllowed($actor, $request, 'attendance_work_mode:'.$mode);
+        // Only SYSTEM_WORK needs a fresh desktop: NON_SYSTEM_WORK is
+        // exactly the mode for work away from the computer, so a stale
+        // or disconnected companion must never trap the employee out
+        // of choosing it (break-end disconnect trap).
+        if ($mode === 'SYSTEM_WORK') {
+            $this->desktopHandoffs->assertWorkStartAllowed($actor, $request, 'attendance_work_mode:'.$mode);
+        }
         return DB::transaction(function () use ($actor, $employee, $sessionId, $mode, $category, $description, $request): AttendanceWorkModeInterval {
             $lockedEmployee = Employee::query()->whereKey($employee->getKey())->lockForUpdate()->firstOrFail();
-            $this->desktopHandoffs->assertWorkStartAllowed($actor, $request, 'attendance_work_mode:'.$mode);
+            if ($mode === 'SYSTEM_WORK') {
+                $this->desktopHandoffs->assertWorkStartAllowed($actor, $request, 'attendance_work_mode:'.$mode);
+            }
             abort_unless($lockedEmployee->status === 'active' && $lockedEmployee->archived_at === null
                 && $lockedEmployee->employment_ended_at === null
                 && $this->authorization->hasPermission($actor, 'attendance.sessions.manage-own'), 403);
@@ -94,7 +102,13 @@ class WorkModeService
             $now = CarbonImmutable::now('UTC');
             $current = AttendanceWorkModeInterval::query()->where('attendance_session_id', $sessionId)
                 ->whereNull('ended_at_utc')->lockForUpdate()->first();
-            if ($current !== null && $current->mode === $mode) {
+            // NSW -> NSW with a different category/description is a real
+            // switch (e.g. desktop_disconnected gap -> meeting), not a
+            // no-op; only an identical mode+category conflicts.
+            if ($current !== null && $current->mode === $mode
+                && ! ($mode === 'NON_SYSTEM_WORK'
+                    && ($current->non_system_category !== $category
+                        || $current->description !== $description))) {
                 throw new ConflictHttpException('The requested work mode is already active.');
             }
             if ($current !== null) {
@@ -787,12 +801,27 @@ class WorkModeService
             return null;
         }
 
-        // Resumption follows the same device-or-approved-exemption policy as any
-        // other work start; ending a break never creates an unverified interval.
-        try {
-            $this->desktopHandoffs->assertWorkStartAllowed($actor, $request, 'attendance_break_resume:'.$previous->mode);
-        } catch (\Illuminate\Http\Exceptions\HttpResponseException) {
-            return null;
+        // Resuming SYSTEM_WORK follows the same device-or-approved-
+        // exemption policy as any other work start. But ending a break
+        // must never leave the session with NO open interval (the
+        // break-end disconnect trap): when the desktop is stale the
+        // desktop_disconnected NON_SYSTEM_WORK gap auto-opens at the
+        // break-end boundary instead, and reconnecting resumes
+        // SYSTEM_WORK through the normal gap-reconnect path.
+        // Resuming NON_SYSTEM_WORK never needs the desktop.
+        $mode = $previous->mode;
+        $category = $previous->non_system_category;
+        $description = $previous->description;
+        $desktopDisconnected = false;
+        if ($mode === 'SYSTEM_WORK') {
+            try {
+                $this->desktopHandoffs->assertWorkStartAllowed($actor, $request, 'attendance_break_resume:'.$previous->mode);
+            } catch (\Illuminate\Http\Exceptions\HttpResponseException) {
+                $mode = 'NON_SYSTEM_WORK';
+                $category = self::DESKTOP_DISCONNECTED_CATEGORY;
+                $description = self::DESKTOP_DISCONNECTED_DESCRIPTION;
+                $desktopDisconnected = true;
+            }
         }
 
         // C12: same-instant resume normalizes past the previous end.
@@ -808,9 +837,9 @@ class WorkModeService
             'attendance_session_id' => $session->getKey(),
             'employee_id' => $session->employee_id,
             'started_by_user_id' => $actor->getKey(),
-            'mode' => $previous->mode,
-            'non_system_category' => $previous->non_system_category,
-            'description' => $previous->description,
+            'mode' => $mode,
+            'non_system_category' => $category,
+            'description' => $description,
             'started_at_utc' => $now->format('Y-m-d H:i:s.u'),
         ])->save();
 
@@ -819,6 +848,7 @@ class WorkModeService
             'mode' => $interval->mode,
             'category' => $interval->non_system_category,
             'resumed_after_break' => true,
+            'desktop_disconnected_gap' => $desktopDisconnected,
         ]);
 
         return $interval;

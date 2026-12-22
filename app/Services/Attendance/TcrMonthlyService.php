@@ -76,6 +76,15 @@ class TcrMonthlyService
         $submission = DB::transaction(function () use ($actor, $employeeId, $month): TcrMonthlySubmission {
             Employee::query()->whereKey($employeeId)->active()->whereNull('employment_ended_at')
                 ->lockForUpdate()->first() ?? abort(403);
+            // Last-day guard: submitting while the last working day is
+            // still running (or any session in the month is still open)
+            // would lock the month before that day's clock-out summary
+            // and tracked minutes exist. Checked under the employee
+            // lock so a concurrent clock-in cannot slip past.
+            $this->assertMonthDayEnded($month);
+            if ($this->hasOpenSessionInMonth($employeeId, $month)) {
+                throw ValidationException::withMessages(['month' => 'A work session in this month is still open. Clock out first, then submit the monthly TCR.']);
+            }
             $existing = TcrMonthlySubmission::query()->where('employee_id', $employeeId)
                 ->where('month', $month)->lockForUpdate()->first();
             if ($existing !== null && $existing->status !== 'draft') {
@@ -601,7 +610,9 @@ class TcrMonthlyService
         $deadline = $this->deadlineFor($month);
         $today = $this->todayLocal();
         $canSubmit = ! $submitted && $month <= $today->format('Y-m')
-            && ($month < $today->format('Y-m') || $today->day === $today->daysInMonth);
+            && ($month < $today->format('Y-m') || $today->day === $today->daysInMonth)
+            && $this->monthDayEnded($month)
+            && ! $this->hasOpenSessionInMonth($employeeId, $month);
 
         return [
             'month' => $month,
@@ -1125,6 +1136,54 @@ class TcrMonthlyService
     private function todayLocal(): CarbonImmutable
     {
         return CarbonImmutable::now((string) config('app.business_timezone', 'Asia/Kolkata'))->startOfDay();
+    }
+
+    /**
+     * On the last day of the current month the working day must be over
+     * (common shift / office hours ended) before the month can lock;
+     * earlier months are already over. Sunday is the weekly off, so a
+     * Sunday month-end has no shift to wait for (the open-session
+     * guard still applies).
+     */
+    private function monthDayEnded(string $month): bool
+    {
+        $now = CarbonImmutable::now((string) config('app.business_timezone', 'Asia/Kolkata'));
+        if ($month !== $now->format('Y-m') || $now->day !== $now->daysInMonth
+            || $now->dayOfWeek === CarbonImmutable::SUNDAY) {
+            return true;
+        }
+        $officeHours = app(\App\Services\Employees\OfficeHoursSetting::class)->effective();
+        $dayEndsAt = CarbonImmutable::createFromFormat(
+            '!Y-m-d H:i', $now->toDateString().' '.$officeHours['end'], $officeHours['timezone']);
+
+        return $now->greaterThanOrEqualTo($dayEndsAt);
+    }
+
+    private function assertMonthDayEnded(string $month): void
+    {
+        if (! $this->monthDayEnded($month)) {
+            $officeHours = app(\App\Services\Employees\OfficeHoursSetting::class)->effective();
+            throw ValidationException::withMessages(['month' => 'The monthly TCR for the last day of the month can be submitted after the working day ends (office hours end at '
+                .$officeHours['end'].') and after clock-out.']);
+        }
+    }
+
+    /** Any still-open (not clocked out) session whose work date is in $month. */
+    private function hasOpenSessionInMonth(int $employeeId, string $month): bool
+    {
+        if (! RequestMemo::hasTable('attendance_sessions') || ! RequestMemo::hasTable('attendance_days')) {
+            return false;
+        }
+        $first = CarbonImmutable::createFromFormat('!Y-m-d', $month.'-01');
+
+        return DB::table('attendance_days as days')
+            ->join('attendance_sessions as sessions', 'sessions.attendance_day_id', '=', 'days.id')
+            ->where('days.employee_id', $employeeId)
+            ->whereBetween('days.work_date', [$first->toDateString(), $first->endOfMonth()->toDateString()])
+            ->where('sessions.status', 'active')
+            ->whereNotNull('sessions.check_in_at_utc')
+            ->whereNull('sessions.check_out_at_utc')
+            ->exists();
     }
 
     private function assertMonth(string $month): void

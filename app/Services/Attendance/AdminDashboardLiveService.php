@@ -13,6 +13,7 @@ use App\Services\Desktop\LiveUpdatesService;
 use App\Services\Employees\PolicySettings;
 use App\Services\Shifts\WorkScheduleResolver;
 use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
 
@@ -54,6 +55,19 @@ class AdminDashboardLiveService
     {
         abort_unless($this->live->canSeeOrgSnapshot($actor), 403);
 
+        // 20s cache: kai Admin ek saath poll karein to presence/late/
+        // overtime ka poora compute baar-baar nahi chalega.
+        return Cache::remember(
+            'admin-dash-live:'.$actor->getKey().':'.$perPage.':'.$page,
+            20,
+            fn (): array => $this->computeLive($actor, $perPage, $page),
+        );
+    }
+
+    /** @return array<string, mixed> */
+    private function computeLive(User $actor, int $perPage = 200, int $page = 1): array
+    {
+
         $timezone = (string) config('app.business_timezone', 'Asia/Kolkata');
         $today = CarbonImmutable::now($timezone)->toDateString();
         $now = CarbonImmutable::now('UTC');
@@ -62,7 +76,7 @@ class AdminDashboardLiveService
             'date' => $today,
             'timezone' => $timezone,
             'generated_at_utc' => $now->toIso8601String(),
-            'refresh_interval_ms' => 15000,
+            'refresh_interval_ms' => 30000,
             'presence' => $this->presence($today, $now, min(max($perPage, 1), 500), max($page, 1)),
             'late_logins' => $this->lateLogins($today, $now),
             'overtime' => $this->overtime($today),

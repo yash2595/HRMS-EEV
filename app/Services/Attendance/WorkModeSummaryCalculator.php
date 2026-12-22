@@ -399,11 +399,12 @@ class WorkModeSummaryCalculator
             'gross_recorded_seconds' => $grossSec,
             'net_recorded_seconds' => $netSec,
             'break_seconds' => $breakSec,
-            'system_work_seconds' => $activeSec + $idleSec + $offlineSec,
-            'gross_recorded_seconds' => $grossSec,
-            'net_recorded_seconds' => $netSec,
-            'break_seconds' => $breakSec,
-            'system_work_seconds' => $activeSec + $idleSec + $offlineSec,
+            // QA D3 (2026-12-17): post-adjustment idle (counted + excluded
+            // = gross idle after the admin adjustment), so system_work
+            // always equals active + counted + excluded + offline. The
+            // duplicate gross/net/break/system_work keys that used to sit
+            // here are removed (PHP silently kept the second copy).
+            'system_work_seconds' => $activeSec + $countedIdleSec + $excludedSec + $offlineSec,
             'system_active_seconds' => $activeSec,
             // Counted idle: raw idle after the admin manual adjustment (local
             // audit #26) AND after approved idle exclusions (PDF §8). With

@@ -146,6 +146,14 @@ class TcrDraftService
             if ($employee === null) {
                 abort(403);
             }
+            // Month-lock re-check under the employee lock (the save()
+            // pre-check races a concurrent submitMonth). The logout
+            // append path already checked with a ConflictHttpException
+            // inside this same transaction, so clock-out keeps its
+            // session-summary fallback instead of a 422 here.
+            if (! $append) {
+                app(TcrMonthlyService::class)->assertDayEditable($employeeId, $workDate);
+            }
 
             $report = DailyTcrReport::query()->where('employee_id', $employeeId)
                 ->whereDate('work_date', $workDate)->orderByDesc('version')->orderByDesc('id')
@@ -237,6 +245,12 @@ class TcrDraftService
             $employee = Employee::query()->whereKey($employeeId)->active()
                 ->whereNull('employment_ended_at')->lockForUpdate()->first();
             abort_if($employee === null, 403);
+            // A submitted month is locked: preparing a fresh daily draft
+            // inside it would mutate the locked month (422
+            // TCR_MONTH_LOCKED; corrections go through the TL-approved
+            // correction request). Checked under the employee lock so a
+            // concurrent submitMonth cannot slip past.
+            app(TcrMonthlyService::class)->assertDayEditable($employeeId, $workDate);
 
             $existing = DailyTcrReport::query()->where('employee_id', $employeeId)
                 ->whereDate('work_date', $workDate)->lockForUpdate()->first();

@@ -361,6 +361,7 @@ class AttendanceReconciliationService
             }
         }
 
+        $newExceptionCodes = [];
         foreach ($exceptions as $exception) {
             $inserted = DB::table('attendance_exceptions')->insertOrIgnore([
                 'attendance_reconciliation_id' => $reconciliationId,
@@ -377,21 +378,47 @@ class AttendanceReconciliationService
                 'updated_at' => $now,
             ]);
             if ($inserted === 1) {
-                $exceptionId = DB::table('attendance_exceptions')->where('attendance_day_id', $day->getKey())
-                    ->where('exception_code', $exception['code'])->value('id');
-                $recipientId = DB::table('employees')->where('id', $day->employee_id)->value('user_id');
-                if ($exceptionId !== null && $recipientId !== null) {
-                    app(NotificationPublisher::class)->publish((int) $recipientId,
-                        'attendance.exception.open', 'attendance_exception', 'attendance_exception', (int) $exceptionId,
-                        'Attendance record needs review', 'A work record has a discrepancy to review.');
-                }
-                if ($exceptionId !== null && $assigneeId !== null) {
-                    app(NotificationPublisher::class)->publish((int) $assigneeId,
-                        'attendance.exception.open', 'attendance_exception', 'attendance_exception', (int) $exceptionId,
-                        'Attendance reconciliation needs review', 'A discrepancy is waiting in the HR review queue.',
-                        requiredPermission: 'attendance.reconciliation.review');
-                }
+                $newExceptionCodes[] = $exception['code'];
             }
         }
+
+        if ($newExceptionCodes !== []) {
+            // One combined plain notification per recipient for the whole
+            // day instead of one generic alert per exception code (which
+            // showed as repeated identical "Notification" rows). The
+            // occurrence key carries the sorted new codes, so a re-run
+            // with the same set never duplicates, while genuinely new
+            // issues on the same day still notify once.
+            sort($newExceptionCodes);
+            $reasons = implode('; ', array_map(fn (string $code): string => self::exceptionReason($code), $newExceptionCodes));
+            $workDate = $day->work_date->format('d M Y');
+            $occurrenceKey = 'attendance.exception.open:'.$day->getKey().':'.implode(',', $newExceptionCodes);
+            // Employee ko exception notification nahi bhejni — ye HR
+            // review ka kaam hai, employee ke liye unwanted spam tha.
+            // Sirf HR reviewer (assignee) ko ek combined notification.
+            if ($assigneeId !== null) {
+                app(NotificationPublisher::class)->publish((int) $assigneeId,
+                    'attendance.exception.open', 'attendance_exception', 'attendance_day', (int) $day->getKey(),
+                    'Attendance reconciliation needs review — '.$workDate,
+                    'An attendance record for '.$workDate.' is waiting in the HR review queue: '.$reasons.'.',
+                    occurrenceKey: $occurrenceKey,
+                    requiredPermission: 'attendance.reconciliation.review');
+            }
+        }
+    }
+
+    private static function exceptionReason(string $code): string
+    {
+        return match ($code) {
+            'BIOMETRIC_missing' => 'biometric punch is missing',
+            'BIOMETRIC_partial' => 'biometric punch is incomplete (only one punch found)',
+            'SYSTEM_LOGIN_LOGOUT_missing' => 'portal login/logout record is missing',
+            'SYSTEM_LOGIN_LOGOUT_partial' => 'portal login/logout record is incomplete',
+            'WORK_SESSION_missing' => 'work session (clock-in/out) is missing',
+            'WORK_SESSION_partial' => 'work session (clock-in/out) is incomplete',
+            'TCR_missing' => 'daily report (TCR) is missing',
+            'TCR_pending' => 'daily report (TCR) is still pending',
+            default => 'attendance details do not match and need checking',
+        };
     }
 }

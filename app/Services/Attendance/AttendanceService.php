@@ -537,11 +537,13 @@ class AttendanceService
         if (! in_array($breakType, ['scheduled', 'unscheduled'], true)) {
             throw ValidationException::withMessages(['break_type' => 'A supported break type is required.']);
         }
-        app(DesktopSessionHandoffService::class)->assertWorkStartAllowed($actor, $request, 'attendance_break_start');
-
+        // Break START is not work start: the employee is already clocked
+        // in, and a stale/disconnected companion must never trap them
+        // out of recording a break (break time would land in
+        // NSW-gap/unknown and the break bucket would be wrong,
+        // 2026-12-21 audit). Clock-in and System Work return still gate.
         return DB::transaction(function () use ($actor, $sessionId, $breakType, $request): AttendanceBreakSession {
             $employee = $this->lockedActiveEmployee($actor);
-            app(DesktopSessionHandoffService::class)->assertWorkStartAllowed($actor, $request, 'attendance_break_start');
             $identity = AttendanceSession::query()->whereKey($sessionId)->where('employee_id', $employee->getKey())->first();
             abort_if($identity === null, 404);
             $day = AttendanceDay::query()->whereKey($identity->attendance_day_id)->lockForUpdate()->firstOrFail();

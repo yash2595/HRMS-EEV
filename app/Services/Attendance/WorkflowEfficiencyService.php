@@ -105,7 +105,7 @@ class WorkflowEfficiencyService
             'notes' => [
                 'Assigned = task created in the period; completed/on-time/overdue follow the definitions in WorkflowEfficiencyService.',
                 'Tracked time uses the same completed-session buckets as monthly analytics.',
-                'Efficiency figures only — this is not a KPI score; KPI rules are still pending Director approval.',
+                'Efficiency figures only.',
             ],
         ];
     }

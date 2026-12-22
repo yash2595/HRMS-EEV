@@ -91,8 +91,22 @@ class OvertimeRequestService
             if ($sessions->count() !== count($ids) || $sessions->contains(fn ($s) => $s->status !== 'active' || $s->check_in_at_utc === null || $s->check_out_at_utc === null)) {
                 throw ValidationException::withMessages(['attendance_session_ids' => 'Closed, active sessions owned by the employee are required.']);
             }
-            if (DB::table('overtime_request_sessions')->whereIn('attendance_session_id', $ids)->exists()) {
+            // Allocation lock: a session allocated to a live (submitted)
+            // or approved request cannot be claimed again. Allocations
+            // left behind by cancelled/rejected requests are released
+            // (legacy rows from before cancel/reject released them), so
+            // the employee can resubmit the same session.
+            $allocations = DB::table('overtime_request_sessions as allocations')
+                ->join('overtime_requests as requests', 'requests.id', '=', 'allocations.overtime_request_id')
+                ->whereIn('allocations.attendance_session_id', $ids)
+                ->lockForUpdate()
+                ->get(['allocations.id', 'requests.status']);
+            if ($allocations->contains(fn ($allocation): bool => ! in_array($allocation->status, ['cancelled', 'rejected'], true))) {
                 throw new ConflictHttpException('An attendance session has already been allocated to overtime.');
+            }
+            if ($allocations->isNotEmpty()) {
+                DB::table('overtime_request_sessions')
+                    ->whereIn('id', $allocations->pluck('id')->all())->delete();
             }
 
             $rows = [];
@@ -399,6 +413,13 @@ class OvertimeRequestService
             }
             $now = CarbonImmutable::now('UTC');
             $request->forceFill(['status' => $decision, 'approved_minutes' => $decision === 'approved' ? $approvedMinutes : null])->save();
+            // Rejection releases the session allocation so the employee
+            // can resubmit (unique allocation row would otherwise block
+            // the session forever). The request + work report rows keep
+            // the rejected history.
+            $releasedAllocations = $decision === 'rejected'
+                ? DB::table('overtime_request_sessions')->where('overtime_request_id', $id)->delete()
+                : 0;
             $approval->forceFill([
                 'decision' => $decision, 'decided_by_user_id' => $actor->getKey(),
                 'decided_at_utc' => $now, 'reason' => $remarks,
@@ -406,7 +427,8 @@ class OvertimeRequestService
             ])->save();
             $this->history($approval, $actor, $decision, $decision, $remarks);
             $this->audit->record($actor, 'overtime.request.'.$decision, 'overtime_request', $id,
-                ['status' => 'submitted'], ['status' => $decision, 'approved_minutes' => $request->approved_minutes]);
+                ['status' => 'submitted'], ['status' => $decision, 'approved_minutes' => $request->approved_minutes,
+                    'released_session_allocations' => $releasedAllocations]);
             app(NotificationPublisher::class)->publish((int) $request->requested_by_user_id, 'overtime.'.$decision,
                 'overtime', 'overtime_request', $id, 'Overtime request updated', 'Your overtime request has a decision.');
 
@@ -435,9 +457,14 @@ class OvertimeRequestService
             }
             $now = CarbonImmutable::now('UTC');
             $request->forceFill(['status' => 'cancelled'])->save();
+            // Cancel releases the session allocation for resubmission
+            // (same as rejection); request + work report keep history.
+            $releasedAllocations = DB::table('overtime_request_sessions')
+                ->where('overtime_request_id', $id)->delete();
             $approval->forceFill(['decision' => 'cancelled', 'decided_by_user_id' => $actor->getKey(), 'decided_at_utc' => $now])->save();
             $this->history($approval, $actor, 'cancelled', 'cancelled', null);
-            $this->audit->record($actor, 'overtime.request.cancelled', 'overtime_request', $id, ['status' => 'submitted'], ['status' => 'cancelled']);
+            $this->audit->record($actor, 'overtime.request.cancelled', 'overtime_request', $id, ['status' => 'submitted'],
+                ['status' => 'cancelled', 'released_session_allocations' => $releasedAllocations]);
 
             return $request;
         }, 3);
