@@ -7,7 +7,7 @@ import {
 } from './DesktopOnboardingWizard';
 import type { DesktopConnectStatus } from './desktopConnect';
 
-const DOWNLOAD_URL = 'https://example.com/EEV-Workforce-Setup.exe';
+const DOWNLOAD_URL = 'https://example.com/E2V-Workforce-Setup.exe';
 
 function renderWizard(overrides: {
   downloadUrl?: string | null;
@@ -69,10 +69,10 @@ describe('DesktopOnboardingWizard', () => {
   it('connects through the shared one-click action and shows the connected state', () => {
     const { onConnect, onClose, rerender } = renderWizard();
 
-    expect(screen.getByRole('heading', { name: 'Download EEV Tracker' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Download E2V Tracker' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /I've downloaded it/i }));
     expect(screen.getByText(/SmartScreen/i)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Connect EEV Desktop' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Connect E2V Desktop' }));
     expect(onConnect).toHaveBeenCalledTimes(1);
 
     rerender(
@@ -91,6 +91,15 @@ describe('DesktopOnboardingWizard', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Continue to dashboard' }));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers a direct-click Open E2V Desktop link while waiting (browser gesture)', () => {
+    const launchUrl = `eevworkforce://device/pair?pairing_code=${'a'.repeat(64)}&client_device_uuid=123e4567-e89b-42d3-a456-426614174000`;
+    renderWizard({ connectStatus: 'launched', connectLaunchUrl: launchUrl });
+    fireEvent.click(screen.getByRole('button', { name: /I've downloaded it/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Connect E2V Desktop' }));
+    const open = screen.getByRole('link', { name: 'Open E2V Desktop' });
+    expect(open.getAttribute('href')).toBe(launchUrl);
   });
 
   it('Skip hides the wizard and sets the skip flag', () => {
@@ -114,7 +123,7 @@ describe('DesktopOnboardingWizard', () => {
   it('does not render when a device is already paired', () => {
     const { onRequestDownload } = renderWizard({ hasPairedDevice: true });
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(screen.queryByRole('heading', { name: 'Download EEV Tracker' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Download E2V Tracker' })).toBeNull();
     expect(onRequestDownload).not.toHaveBeenCalled();
   });
 
@@ -129,8 +138,8 @@ describe('DesktopOnboardingWizard', () => {
 
     expect(screen.queryByRole('link', { name: /Download installer/i })).toBeNull();
     expect(screen.getByText(/Ask Admin\/HR/)).toBeTruthy();
-    expect(screen.getByText(/EEV-Workforce-Setup.exe/)).toBeTruthy();
-    expect(screen.getByText(/0\.1\.26/)).toBeTruthy();
+    expect(screen.getByText(/E2V-Workforce-Setup.exe/)).toBeTruthy();
+    expect(screen.getByText(/0\.1\.29/)).toBeTruthy();
     // No download button exists in the fallback, so the "use the button
     // above" hint must not appear either.
     expect(screen.queryByText(/use the button above/i)).toBeNull();
@@ -146,9 +155,9 @@ describe('DesktopOnboardingWizard', () => {
     renderWizard({ connectStatus: 'launched' });
 
     fireEvent.click(screen.getByRole('button', { name: /I've downloaded it/i }));
-    fireEvent.click(screen.getByRole('button', { name: 'Connect EEV Desktop' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Connect E2V Desktop' }));
 
-    expect(screen.getByText(/Connecting EEV Desktop/i)).toBeTruthy();
+    expect(screen.getByText(/Connecting E2V Desktop/i)).toBeTruthy();
     expect(screen.queryByRole('heading', { name: 'Desktop connected' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Continue to dashboard' })).toBeNull();
   });
@@ -157,7 +166,7 @@ describe('DesktopOnboardingWizard', () => {
     renderWizard({ connectStatus: 'failed', connectError: 'A desktop is already paired to this account.' });
 
     fireEvent.click(screen.getByRole('button', { name: /I've downloaded it/i }));
-    fireEvent.click(screen.getByRole('button', { name: 'Connect EEV Desktop' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Connect E2V Desktop' }));
 
     expect(screen.getByText(/A desktop is already paired to this account/i)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
@@ -168,7 +177,7 @@ describe('DesktopOnboardingWizard', () => {
     // hasPairedDevice=true made the wizard render nothing at all.
     const { onRequestDownload } = renderWizard({ hasPairedDevice: true, abandoned: true });
     expect(screen.getByRole('dialog')).toBeTruthy();
-    expect(screen.getByText(/Download EEV Tracker/i)).toBeTruthy();
+    expect(screen.getByText(/Download E2V Tracker/i)).toBeTruthy();
     expect(onRequestDownload).toHaveBeenCalledTimes(1);
   });
 

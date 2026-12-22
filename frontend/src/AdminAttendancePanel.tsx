@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { api, apiBlob, ApiError } from './api';
+import { cleanRecordFields, formatDateOnly, formatEnumText, formatFieldLabel, formatTimestamp } from './format';
 
 type AdminTab = 'records' | 'reconciliation' | 'login_logout' | 'login_activity' | 'desktop' | 'legacy' | 'exceptions' | 'missing' | 'overrides' | 'profile';
 
@@ -255,8 +256,8 @@ export function AdminAttendancePanel() {
 
       {/* Shared filter bar */}
       <div className="admin-attendance-filters">
-        <label>From <input type="date" value={from} onChange={(e) => updateFilter('from', e.target.value)} /></label>
-        <label>To <input type="date" value={to} onChange={(e) => updateFilter('to', e.target.value)} /></label>
+        <label>From <input type="date" value={from} max={to || undefined} onChange={(e) => updateFilter('from', e.target.value)} /></label>
+        <label>To <input type="date" value={to} min={from || undefined} onChange={(e) => updateFilter('to', e.target.value)} /></label>
         {tab === 'records' && (
           <>
             <label>Status
@@ -302,7 +303,7 @@ export function AdminAttendancePanel() {
               {recordsQuery.data.summary && (
                 <div className="admin-attendance-summary">
                   {Object.entries(recordsQuery.data.summary).map(([k, v]) => (
-                    <span key={k} className="pill">{k.replace('_', ' ')}: <strong>{v}</strong></span>
+                    <span key={k} className="pill">{formatFieldLabel(k)}: <strong>{v}</strong></span>
                   ))}
                 </div>
               )}
@@ -318,16 +319,16 @@ export function AdminAttendancePanel() {
                       <tr><td colSpan={11}>No attendance records match the current filters.</td></tr>
                     ) : recordsQuery.data.data.map((r) => (
                       <tr key={`${r.employee_id}-${r.work_date}`}>
-                        <td>{r.work_date}</td>
+                        <td>{formatDateOnly(r.work_date)}</td>
                         <td>{r.full_name} ({r.employee_number})</td>
                         <td>{r.department_name ?? '-'}</td>
-                        <td><span className={`role-field role-status-badge status-${String(r.status ?? 'unknown').toLowerCase().replaceAll(' ', '-')}`}>{r.status ?? '-'}</span></td>
-                        <td>{r.work_mode ?? '-'}</td>
+                        <td><span className={`role-field role-status-badge status-${String(r.status ?? 'unknown').toLowerCase().replaceAll(' ', '-')}`}>{r.status ? formatEnumText(r.status) : '-'}</span></td>
+                        <td>{r.work_mode ? formatEnumText(r.work_mode) : '-'}</td>
                         <td>{r.check_in_ist ?? '-'}</td>
                         <td>{r.check_out_ist ?? '-'}</td>
                         <td>{Number.isFinite(r.worked_minutes) ? `${Math.floor(r.worked_minutes / 60)}h ${r.worked_minutes % 60}m` : '-'}</td>
                         <td>{Number.isFinite(r.break_minutes) ? `${r.break_minutes}m` : '-'}</td>
-                        <td>{(r.policy_flags ?? []).length === 0 ? 'OK' : (r.policy_flags ?? []).map((flag) => flag.replaceAll('_', ' ')).join(', ')}</td>
+                        <td>{(r.policy_flags ?? []).length === 0 ? 'OK' : (r.policy_flags ?? []).map((flag) => formatEnumText(flag)).join(', ')}</td>
                         <td><button type="button" className="secondary-button" onClick={() => openProfile(r.employee_id)}>Profile</button></td>
                       </tr>
                     ))}
@@ -359,13 +360,13 @@ export function AdminAttendancePanel() {
                 <tbody>
                   {reconciliationQuery.data.data.map((r) => (
                     <tr key={`${r.employee_id}-${r.work_date}`}>
-                      <td>{r.work_date}</td>
+                      <td>{formatDateOnly(r.work_date)}</td>
                       <td>{r.full_name} ({r.employee_number})</td>
-                      <td>{r.biometric_status}</td>
-                      <td>{r.system_session_status}</td>
-                      <td>{r.tcr_status}</td>
-                      <td><strong>{r.system_status}</strong></td>
-                      <td>{r.final_status ?? '-'}</td>
+                      <td>{formatEnumText(r.biometric_status)}</td>
+                      <td>{formatEnumText(r.system_session_status)}</td>
+                      <td>{formatEnumText(r.tcr_status)}</td>
+                      <td><strong>{formatEnumText(r.system_status)}</strong></td>
+                      <td>{r.final_status ? formatEnumText(r.final_status) : '-'}</td>
                       <td>{r.open_exceptions_count} open / {r.resolved_exceptions_count} resolved</td>
                     </tr>
                   ))}
@@ -391,13 +392,13 @@ export function AdminAttendancePanel() {
                     <tr><td colSpan={10}>No sessions found for this range.</td></tr>
                   ) : loginLogoutQuery.data.data.map((s) => (
                     <tr key={String(s.session_id)}>
-                      <td>{String(s.work_date)}</td>
+                      <td>{formatDateOnly(String(s.work_date))}</td>
                       <td>{String(s.full_name)} ({String(s.employee_number)})</td>
                       <td>{String(s.check_in_ist ?? '-')}</td>
                       <td>{String(s.check_out_ist ?? '-')}</td>
-                      <td>{String(s.check_in_source ?? '-')}</td>
-                      <td>{String(s.work_mode ?? '-')}</td>
-                      <td>{String(s.activity_mode ?? '-')}</td>
+                      <td>{s.check_in_source ? formatEnumText(String(s.check_in_source)) : '-'}</td>
+                      <td>{s.work_mode ? formatEnumText(String(s.work_mode)) : '-'}</td>
+                      <td>{s.activity_mode ? formatEnumText(String(s.activity_mode)) : '-'}</td>
                       <td>{String(s.break_minutes ?? 0)}m</td>
                       <td>{formatDurationSeconds(Number(s.workday_timer_seconds ?? 0))}</td>
                       <td>{[s.late_flag ? 'Late' : '', s.early_departure_flag ? 'Early' : '', s.missed_logout_flag ? 'Missed Logout' : ''].filter(Boolean).join(', ') || 'OK'}</td>
@@ -433,12 +434,12 @@ export function AdminAttendancePanel() {
                       <tr><td colSpan={6}>No login activity in this range. Events are recorded from now on; there is no backfill.</td></tr>
                     ) : loginActivityQuery.data.data.map((row) => (
                       <tr key={String(row.id)}>
-                        <td>{String(row.occurred_at_utc ?? '-')}</td>
+                        <td>{row.occurred_at_utc ? formatTimestamp(String(row.occurred_at_utc)) : '-'}</td>
                         <td>{String(row.user_name ?? '-')} ({String(row.employee_number ?? '-')})</td>
-                        <td>{String(row.event)}</td>
+                        <td>{formatEnumText(String(row.event))}</td>
                         <td>{String(row.ip_address ?? '-')}</td>
-                        <td>{String(row.client_type ?? '-')}</td>
-                        <td>{String(row.location_result ?? '-')}</td>
+                        <td>{row.client_type ? formatEnumText(String(row.client_type)) : '-'}</td>
+                        <td>{row.location_result ? formatEnumText(String(row.location_result)) : '-'}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -463,8 +464,10 @@ export function AdminAttendancePanel() {
               <h3>Blocked Desktop-Required Clock-ins</h3>
               <button type="button" className="secondary-button" onClick={() => void downloadCsv(`/api/v1/attendance/system-work/blocked-attempts?from=${from}&to=${to}&format=csv`, 'blocked-attempts.csv')}>Export CSV</button>
             </div>
-            {blockedQuery.isError ? <p className="status error">Unable to load blocked attempts.</p> : (
-              <p className="status">{blockedQuery.data?.meta?.total ?? (blockedQuery.data?.data ?? []).length} blocked attempt(s) in range.</p>
+            {blockedQuery.isPending && !blockedQuery.data && <p className="status">Loading blocked attempts...</p>}
+            {blockedQuery.isError && <p role="alert" className="status error">Unable to load blocked attempts. <button type="button" className="secondary-button" onClick={() => void blockedQuery.refetch()}>Retry</button></p>}
+            {blockedQuery.data && (
+              <p className="status">{blockedQuery.data.meta?.total ?? blockedQuery.data.data.length} blocked attempt(s) in range.</p>
             )}
           </div>
           <div className="data-card-item">
@@ -472,8 +475,10 @@ export function AdminAttendancePanel() {
               <h3>Heartbeat-Loss Closures</h3>
               <button type="button" className="secondary-button" onClick={() => void downloadCsv(`/api/v1/attendance/system-work/heartbeat-loss-closures?from=${from}&to=${to}&format=csv`, 'heartbeat-loss-closures.csv')}>Export CSV</button>
             </div>
-            {heartbeatLossQuery.isError ? <p className="status error">Unable to load heartbeat-loss closures.</p> : (
-              <p className="status">{heartbeatLossQuery.data?.meta?.total ?? (heartbeatLossQuery.data?.data ?? []).length} closure(s) in range.</p>
+            {heartbeatLossQuery.isPending && !heartbeatLossQuery.data && <p className="status">Loading heartbeat-loss closures...</p>}
+            {heartbeatLossQuery.isError && <p role="alert" className="status error">Unable to load heartbeat-loss closures. <button type="button" className="secondary-button" onClick={() => void heartbeatLossQuery.refetch()}>Retry</button></p>}
+            {heartbeatLossQuery.data && (
+              <p className="status">{heartbeatLossQuery.data.meta?.total ?? heartbeatLossQuery.data.data.length} closure(s) in range.</p>
             )}
           </div>
           <div className="data-card-item">
@@ -481,8 +486,10 @@ export function AdminAttendancePanel() {
               <h3>Invalid System Work Check-ins (Read-Only)</h3>
               <button type="button" className="secondary-button" onClick={() => void downloadCsv(`/api/v1/attendance/system-work/invalid-checkins?from=${from}&to=${to}&format=csv`, 'invalid-checkins.csv')}>Export CSV</button>
             </div>
-            {invalidCheckinsQuery.isError ? <p className="status error">Unable to load invalid check-ins.</p> : (
-              <p className="status">{invalidCheckinsQuery.data?.data?.count ?? 0} flagged check-in(s).</p>
+            {invalidCheckinsQuery.isPending && !invalidCheckinsQuery.data && <p className="status">Loading invalid check-ins...</p>}
+            {invalidCheckinsQuery.isError && <p role="alert" className="status error">Unable to load invalid check-ins. <button type="button" className="secondary-button" onClick={() => void invalidCheckinsQuery.refetch()}>Retry</button></p>}
+            {invalidCheckinsQuery.data && (
+              <p className="status">{invalidCheckinsQuery.data.data.count} flagged check-in(s).</p>
             )}
           </div>
         </div>
@@ -527,7 +534,8 @@ export function AdminAttendancePanel() {
 
       {tab === 'exceptions' && (
         <div className="data-card-list">
-          {exceptionsQuery.isError && <p className="status error">Failed to load exceptions & TCR reports.</p>}
+          {exceptionsQuery.isPending && !exceptionsQuery.data && <p className="status">Loading exceptions &amp; TCR reports...</p>}
+          {exceptionsQuery.isError && <p role="alert" className="status error">Failed to load exceptions &amp; TCR reports. <button type="button" className="secondary-button" onClick={() => void exceptionsQuery.refetch()}>Retry</button></p>}
           {exceptionsQuery.data && (
             <>
               <div className="data-card-item"><h3>Attendance & Login/Logout Exceptions ({exceptionsQuery.data.data.exceptions.length})</h3></div>
@@ -558,7 +566,7 @@ export function AdminAttendancePanel() {
               {missingQuery.data.summary && (
                 <div className="admin-attendance-summary">
                   {Object.entries(missingQuery.data.summary).map(([k, v]) => (
-                    <span key={k} className="pill">{k.replaceAll('_', ' ')}: <strong>{v}</strong></span>
+                    <span key={k} className="pill">{formatFieldLabel(k)}: <strong>{v}</strong></span>
                   ))}
                 </div>
               )}
@@ -570,13 +578,13 @@ export function AdminAttendancePanel() {
                       <tr><td colSpan={7}>No missing login/logout or TCR days in this range.</td></tr>
                     ) : missingQuery.data.data.map((r) => (
                       <tr key={`${r.employee_id}-${r.work_date}`}>
-                        <td>{r.work_date}</td>
+                        <td>{formatDateOnly(r.work_date)}</td>
                         <td>{r.full_name} ({r.employee_number})</td>
                         <td>{r.department_name ?? '-'}</td>
-                        <td>{r.issues.map((issue) => issue.replaceAll('_', ' ')).join(', ')}</td>
+                        <td>{r.issues.map((issue) => formatEnumText(issue)).join(', ')}</td>
                         <td>{r.check_in_ist ?? '-'}</td>
                         <td>{r.check_out_ist ?? '-'}</td>
-                        <td>{r.open_exceptions.length === 0 ? '-' : r.open_exceptions.join(', ')}</td>
+                        <td>{r.open_exceptions.length === 0 ? '-' : r.open_exceptions.map((item) => formatEnumText(item)).join(', ')}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -606,11 +614,11 @@ export function AdminAttendancePanel() {
                     <tr><td colSpan={5}>No override records found.</td></tr>
                   ) : overridesQuery.data.data.map((o) => (
                     <tr key={String(o.id)}>
-                      <td>{String(o.created_at ?? '-')}</td>
+                      <td>{o.created_at ? formatTimestamp(String(o.created_at)) : '-'}</td>
                       <td>{String(o.actor_name ?? o.actor_user_id ?? '-')}</td>
-                      <td>{String(o.action)}</td>
-                      <td>{String(o.entity_type)} #{String(o.entity_id ?? '')}</td>
-                      <td>{JSON.stringify(o.after_state ?? {})}</td>
+                      <td>{formatEnumText(String(o.action))}</td>
+                      <td>{formatEnumText(String(o.entity_type))}</td>
+                      <td>{o.after_state && typeof o.after_state === 'object' ? (cleanRecordFields(o.after_state as Record<string, unknown>).map(([label, value]) => `${label}: ${value}`).join(' · ') || '—') : '—'}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -627,12 +635,15 @@ export function AdminAttendancePanel() {
             <label>Month <input type="number" min={1} max={12} value={profileMonth} onChange={(e) => setProfileMonth(Number(e.target.value))} /></label>
             <label>Year <input type="number" min={2020} max={2100} value={profileYear} onChange={(e) => setProfileYear(Number(e.target.value))} /></label>
           </div>
-          {selectedEmployeeId <= 0 ? <p className="dashboard-empty">Select an employee from Org Attendance or enter an Employee ID.</p> : profileQuery.data && (
+          {selectedEmployeeId <= 0 && <p className="dashboard-empty">Select an employee from Org Attendance or enter an Employee ID.</p>}
+          {selectedEmployeeId > 0 && profileQuery.isPending && !profileQuery.data && <p className="status">Loading employee profile...</p>}
+          {selectedEmployeeId > 0 && profileQuery.isError && <p role="alert" className="status error">Failed to load employee profile. <button type="button" className="secondary-button" onClick={() => void profileQuery.refetch()}>Retry</button></p>}
+          {selectedEmployeeId > 0 && profileQuery.data && (
             <div>
               <h3>{profileQuery.data.data.employee.full_name} ({profileQuery.data.data.employee.employee_number})</h3>
               <div className="admin-attendance-summary">
                 {Object.entries(profileQuery.data.data.totals).map(([k, v]) => (
-                  <span key={k} className="pill">{k.replace('_', ' ')}: <strong>{v}</strong></span>
+                  <span key={k} className="pill">{formatFieldLabel(k)}: <strong>{v}</strong></span>
                 ))}
               </div>
               <h4>Monthly Calendar ({profileQuery.data.data.calendar.length} days)</h4>

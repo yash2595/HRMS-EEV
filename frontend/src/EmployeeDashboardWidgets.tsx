@@ -154,10 +154,11 @@ function whenLabel(iso: string): string {
   }).format(parsed);
 }
 
-export function PerformanceRecordsWidget() {
+export function PerformanceRecordsWidget({ enabled = true }: { enabled?: boolean } = {}) {
   const queryClient = useQueryClient();
   const query = useQuery({
     queryKey: ['employee-dashboard-performance-records'],
+    enabled,
     queryFn: () => api<{ data?: unknown[] }>('/api/v1/performance/records?per_page=5'),
     staleTime: 120_000,
     retry: false,
@@ -213,15 +214,17 @@ export function PerformanceRecordsWidget() {
   );
 }
 
-export function UpcomingMeetingsWidget() {
+export function UpcomingMeetingsWidget({ enabled = true }: { enabled?: boolean } = {}) {
   const meetingsQuery = useQuery({
     queryKey: ['employee-dashboard-meetings', istDateOffset(0)],
+    enabled,
     queryFn: () => api<{ data?: unknown[] }>(meetingsWidgetUrl()),
     staleTime: 120_000,
     retry: false,
   });
   const calendarQuery = useQuery({
     queryKey: ['employee-dashboard-calendar-events', istDateOffset(0)],
+    enabled,
     queryFn: () => api<{ data?: unknown[] }>(calendarWidgetUrl()),
     staleTime: 120_000,
     retry: false,
@@ -234,7 +237,12 @@ export function UpcomingMeetingsWidget() {
     [meetingsQuery.data, calendarQuery.data],
   );
   const loading = meetingsQuery.isPending || calendarQuery.isPending;
-  const failed = meetingsQuery.isError && calendarQuery.isError;
+  // A partial failure is still a failure: if only meetings (or only
+  // calendar events) failed, the merged list is incomplete, so showing
+  // "No meetings or events" — or silently listing just one source —
+  // would be false. Surface the error with a retry for the failed source.
+  const failed = meetingsQuery.isError || calendarQuery.isError;
+  const bothLoaded = !loading && !failed;
 
   return (
     <section className="c anim-card-in dashboard-widget-card" aria-label="Upcoming meetings and events">
@@ -242,20 +250,29 @@ export function UpcomingMeetingsWidget() {
         <h3>Upcoming meetings &amp; events</h3>
         <Link className="vd-link" to="/meetings">Meetings →</Link>
       </div>
-      {loading && <p role="status" className="dashboard-empty">Loading upcoming meetings and events…</p>}
+      {loading && items.length === 0 && <p role="status" className="dashboard-empty">Loading upcoming meetings and events…</p>}
       {failed && (
         <div role="alert" className="status error status-action-row">
-          <span>Upcoming meetings and events could not be loaded.</span>
+          <span>
+            {meetingsQuery.isError && calendarQuery.isError
+              ? 'Upcoming meetings and events could not be loaded.'
+              : meetingsQuery.isError
+                ? 'Upcoming meetings could not be loaded — this list may be incomplete.'
+                : 'Upcoming calendar events could not be loaded — this list may be incomplete.'}
+          </span>
           <button
             type="button"
             className="secondary-button"
-            onClick={() => { void meetingsQuery.refetch(); void calendarQuery.refetch(); }}
+            onClick={() => {
+              if (meetingsQuery.isError) void meetingsQuery.refetch();
+              if (calendarQuery.isError) void calendarQuery.refetch();
+            }}
           >
             Retry
           </button>
         </div>
       )}
-      {!loading && !failed && items.length === 0 && (
+      {bothLoaded && items.length === 0 && (
         <p className="dashboard-empty">No meetings or events in the next 14 days.</p>
       )}
       {items.map((item) => (

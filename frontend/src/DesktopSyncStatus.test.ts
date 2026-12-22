@@ -82,6 +82,19 @@ describe('resolveDesktopReadiness — one truth for every surface', () => {
     expect(readiness.reason).toBe('device_mismatch');
   });
 
+  it('accepts a server-bound new device after re-pair even when remembered id is stale', () => {
+    // Auto-pair mints a new device row; localStorage still holds the
+    // earlier pairing id. Server bound_to_current_session=true is the
+    // proof this browser session owns the new device (2026-12-21:
+    // blocking here made Connect wait 2 minutes and fail).
+    const readiness = resolveDesktopReadiness({
+      data: connectedStatus({ device_id: 25, bound_to_current_session: true }),
+      dataUpdatedAt: NOW, nowMs: NOW, boundDeviceId: 24,
+    });
+    expect(readiness.connected).toBe(true);
+    expect(readiness.deviceId).toBe(25);
+  });
+
   it('never shows Connected for another machine device (cross-machine incident)', () => {
     const readiness = resolveDesktopReadiness({
       data: connectedStatus({
@@ -216,10 +229,10 @@ describe('decideAutoReconnect — retrigger states', () => {
 
 describe('outdated companion detection (app_version in status payload)', () => {
   it('pins the current release + same-origin download path', () => {
-    expect(CURRENT_EEV_DESKTOP_VERSION).toBe('0.1.26');
-    expect(EEV_DESKTOP_DOWNLOAD_PATH).toBe('/downloads/EEV-Workforce-Setup.exe');
+    expect(CURRENT_EEV_DESKTOP_VERSION).toBe('0.1.29');
+    expect(EEV_DESKTOP_DOWNLOAD_PATH).toBe('/downloads/E2V-Workforce-Setup.exe');
     expect(outdatedDesktopMessage()).toBe(
-      'Your EEV Desktop is an older version. Download the latest (0.1.26) and install it over the old one — your pairing and saved time stay.',
+      'Your E2V Desktop is an older version. Download the latest (0.1.29) and install it over the old one — your pairing and saved time stay.',
     );
   });
 
@@ -230,12 +243,12 @@ describe('outdated companion detection (app_version in status payload)', () => {
     expect(isOutdatedDesktopVersion('0.0.99')).toBe(true);
     expect(isOutdatedDesktopVersion('0.1.24')).toBe(true);
     expect(isOutdatedDesktopVersion('0.1.25')).toBe(true);
-    expect(isOutdatedDesktopVersion('0.1.26')).toBe(false);
+    expect(isOutdatedDesktopVersion('0.1.29')).toBe(false);
     expect(isOutdatedDesktopVersion('0.2.0')).toBe(false);
     expect(isOutdatedDesktopVersion('1.0.0')).toBe(false);
     // Prerelease of the current core is older; build metadata is not.
-    expect(isOutdatedDesktopVersion('0.1.26-beta.1')).toBe(true);
-    expect(isOutdatedDesktopVersion('0.1.26+build5')).toBe(false);
+    expect(isOutdatedDesktopVersion('0.1.29-beta.1')).toBe(true);
+    expect(isOutdatedDesktopVersion('0.1.29+build5')).toBe(false);
     // Configurable current version.
     expect(isOutdatedDesktopVersion('0.1.24', '0.2.0')).toBe(true);
     expect(isOutdatedDesktopVersion('0.1.24', 'not-a-version')).toBe(false);
@@ -257,7 +270,7 @@ describe('outdated companion detection (app_version in status payload)', () => {
     expect(old.appVersion).toBe('0.1.23');
     expect(old.outdated).toBe(true);
 
-    for (const app_version of ['0.1.26', '0.2.0', null, undefined, 'test']) {
+    for (const app_version of ['0.1.29', '0.2.0', null, undefined, 'test']) {
       const readiness = resolveDesktopReadiness({
         data: connectedStatus({ app_version }),
         dataUpdatedAt: NOW, nowMs: NOW, boundDeviceId: 24,

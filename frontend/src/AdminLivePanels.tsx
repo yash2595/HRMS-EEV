@@ -2,7 +2,7 @@ import { useEffect, useState, type CSSProperties } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ApiError, api } from './api';
 import { TrendLineChart, VerticalGradientBarChart } from './charts';
-import { formatDurationSeconds, formatTimestamp } from './format';
+import { formatDurationSeconds, formatEnumText, formatTimestamp } from './format';
 
 /**
  * Admin dashboard live panels + analytics switcher + department scores +
@@ -66,7 +66,7 @@ export function AdminLivePanels() {
   const query = useQuery({
     queryKey: ['admin-dashboard-live'],
     queryFn: () => api<ApiPayload>('/api/v1/admin-dashboard/live'),
-    refetchInterval: 15_000,
+    refetchInterval: 30_000,
     refetchIntervalInBackground: false,
     retry: false,
   });
@@ -135,7 +135,7 @@ export function AdminLivePanels() {
           <thead><tr><th>Employee</th><th>Status</th><th>Requested</th><th>Approved</th></tr></thead>
           <tbody>{overtimeRows.map((row) => <tr key={String(row.id)}>
             <td>{text(row.full_name) || text(row.employee_number)}</td>
-            <td><span className={`role-field role-status-badge status-${text(row.status).replaceAll('_', '-')}`}>{text(row.status)}</span></td>
+            <td><span className={`role-field role-status-badge status-${text(row.status).replaceAll('_', '-')}`}>{formatEnumText(text(row.status))}</span></td>
             <td>{formatDurationSeconds(count(row.requested_minutes) * 60)}</td>
             <td>{row.approved_minutes === null ? '—' : formatDurationSeconds(count(row.approved_minutes) * 60)}</td>
           </tr>)}</tbody>

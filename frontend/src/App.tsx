@@ -20,6 +20,7 @@ const MonthlyAnalyticsPage = lazy(() => import('./MonthlyAnalyticsPage').then((m
 const ProductivityComparisonPage = lazy(() => import('./ProductivityComparisonPage').then((module) => ({ default: module.ProductivityComparisonPage })));
 const AdminPolicyManagementPage = lazy(() => import('./AdminPolicyManagementPage').then((module) => ({ default: module.AdminPolicyManagementPage })));
 const HolidayCalendarPage = lazy(() => import('./HolidayCalendarPage').then((module) => ({ default: module.HolidayCalendarPage })));
+const PolicyVideosPage = lazy(() => import('./PolicyVideosPage').then((module) => ({ default: module.PolicyVideosPage })));
 const IdleExceptionsPage = lazy(() => import('./IdleExceptionsPage').then((module) => ({ default: module.IdleExceptionsPage })));
 const TcrMonthlyPage = lazy(() => import('./TcrMonthlyPage').then((module) => ({ default: module.TcrMonthlyPage })));
 const TcrMonthlyReviewPage = lazy(() => import('./TcrMonthlyPage').then((module) => ({ default: module.TcrMonthlyReviewPage })));
@@ -47,9 +48,9 @@ import { DesktopOutdatedNotice } from './DesktopOutdatedNotice';
 import { ErrorBoundary } from './ErrorBoundary';
 import type { SessionExpiredDetail } from './api';
 
-// Hostinger production (hrms.e2vllp.com): the current installer (0.1.26,
+// Hostinger production (hrms.e2vllp.com): the current installer (0.1.29,
 // unsigned per Yash's explicit decision) is hosted same-origin at
-// /downloads/EEV-Workforce-Setup.exe, so the built-in default can never
+// /downloads/E2V-Workforce-Setup.exe, so the built-in default can never
 // silently hand employees the old Render-origin Drive installer if the
 // build-time VITE_EEV_DESKTOP_DOWNLOAD_URL is forgotten. Render testing
 // overrides this explicitly in render.yaml. SmartScreen guidance
@@ -78,7 +79,7 @@ function requestFirstDesktopInstallerDownload(userId?: number | null): void {
   rememberDesktopInstallerRequested(userId);
   const link = document.createElement('a');
   link.href = desktopDownloadUrl;
-  link.download = 'EEV-Workforce-Setup.exe';
+  link.download = 'E2V-Workforce-Setup.exe';
   link.rel = 'noopener';
   link.style.display = 'none';
   document.body.appendChild(link);
@@ -86,15 +87,15 @@ function requestFirstDesktopInstallerDownload(userId?: number | null): void {
   link.remove();
 }
 
-function DesktopInstallerFallback({ description = 'Download EEV Workforce Desktop. You need it open on this computer to clock in and track System Work.', userId, desktopConnected }: { description?: string; userId?: number | null; desktopConnected?: boolean }) {
+function DesktopInstallerFallback({ description = 'Download E2V Workforce Desktop. You need it open on this computer to clock in and track System Work.', userId, desktopConnected }: { description?: string; userId?: number | null; desktopConnected?: boolean }) {
   // The download path reappears whenever the desktop is not connected —
   // a stale paired flag must never hide it (Dec 2026 audit). It only
   // hides for a verified-connected desktop, or (before readiness is
   // known) a browser already paired for this user.
   if (!desktopDownloadUrl || desktopConnected) return null;
   if (desktopConnected === undefined && isDesktopPairedOnThisBrowser(userId)) return null;
-  return <section className="desktop-handoff" aria-label="EEV Desktop installer">
-    <div><strong>EEV Workforce Desktop</strong><p>{description}</p></div>
+  return <section className="desktop-handoff" aria-label="E2V Desktop installer">
+    <div><strong>E2V Workforce Desktop</strong><p>{description}</p></div>
     <a className="desktop-launch" href={desktopDownloadUrl} onClick={() => rememberDesktopInstallerRequested(userId)}>Download for Windows</a>
   </section>;
 }
@@ -135,16 +136,17 @@ function Dashboard({ user, role, unread }: { user: CurrentUser; role: Role; unre
 }
 
 function ResourcePage({ item, role, user }: { item: NavItem; role: Role; user: CurrentUser }) {
-  if (item.path === '/assistant') return <AiAssistantPage />;
+  if (item.path === '/assistant') return <AiAssistantPage role={role} />;
   if (item.path === '/monthly-analytics') return <MonthlyAnalyticsPage role={role} userId={user.id} />;
-  if (item.path === '/team-comparison') return <ProductivityComparisonPage />;
-  if (item.path === '/policy-settings') return <AdminPolicyManagementPage />;
-  if (item.path === '/holiday-calendar') return <HolidayCalendarPage />;
+  if (item.path === '/team-comparison') return <ProductivityComparisonPage role={role} />;
+  if (item.path === '/policy-settings') return <AdminPolicyManagementPage role={role} />;
+  if (item.path === '/holiday-calendar') return <HolidayCalendarPage role={role} />;
+  if (item.path === '/policy-videos') return <PolicyVideosPage role={role} />;
   if (item.path === '/idle-exceptions') return <IdleExceptionsPage role={role} />;
   if (item.path === '/tcr-monthly') return <TcrMonthlyPage role={role} />;
   if (item.path === '/tcr-monthly-review') return <TcrMonthlyReviewPage role={role} />;
   if (item.path === '/work-tasks') return <WorkTasksPage role={role} user={user} />;
-  if (role === 'Employee' || item.path === '/profile' || item.path === '/security') return <EmployeeWorkspacePage item={item} user={user} />;
+  if (role === 'Employee' || item.path === '/profile' || item.path === '/security') return <EmployeeWorkspacePage item={item} user={user} role={role} />;
   return <RoleWorkspacePage role={role} item={item} />;
 }
 
@@ -237,7 +239,7 @@ function Login({ onSuccess, expiredMessage, shutdownUrl }: { onSuccess: (respons
       }
     } finally { setWorking(false); }
   }
-  return <AuthPanel title={challenge ? 'Verify your identity' : 'Welcome to EEV'}
+  return <AuthPanel title={challenge ? 'Verify your identity' : 'Welcome to E2V'}
     description={challenge ? 'Complete the second factor to finish signing in.' : 'Use your official email or employee ID. The server checks whether this account needs office location verification.'}>
     {expiredMessage && <p className="auth-notice" role="status">{expiredMessage}</p>}
     <form className="auth-form" onSubmit={submit}>
@@ -351,7 +353,7 @@ function PublicAuthentication({ onAuthenticated, expiredMessage, shutdownUrl }: 
   // desktop is by definition not connected to a signed-in session, and
   // stale paired/installer flags used to hide it forever (audit).
   return <><div className="public-desktop-download">{desktopDownloadUrl
-    ? <a href={desktopDownloadUrl} onClick={() => rememberDesktopInstallerRequested()}>Download EEV Workforce for Windows</a>
+    ? <a href={desktopDownloadUrl} onClick={() => rememberDesktopInstallerRequested()}>Download E2V Workforce for Windows</a>
     : <small>Desktop installer is not published yet. Contact your administrator.</small>}</div><Routes>
     <Route path="/activate-invitation" element={<InvitationActivation />} />
     <Route path="/forgot-password" element={<PasswordRecovery />} />
@@ -385,10 +387,29 @@ export function DesktopHandoffNotice({ handoff, availableDevices, canPair, deskt
   const copyLink = async (value: string, label: string): Promise<boolean> => {
     try {
       await navigator.clipboard.writeText(value);
-      setCopiedUrl(`${label} copied — paste into the EEV Desktop Companion window and choose Connect.`);
+      setCopiedUrl(`${label} copied — paste into the E2V Desktop Companion window and choose Connect.`);
       return true;
     } catch {
-      setCopiedUrl(`Copy this link into EEV Desktop Companion: ${value}`);
+      // Legacy fallback for browsers/contexts without the async
+      // clipboard API. The link itself is a one-time session secret:
+      // it must NEVER be printed on screen (shoulder-surfing / screenshot
+      // leak), so on failure we only show a clean retry message.
+      try {
+        const textarea = document.createElement('textarea');
+        textarea.value = value;
+        textarea.setAttribute('readonly', '');
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.append(textarea);
+        textarea.select();
+        const copied = typeof document.execCommand === 'function' && document.execCommand('copy');
+        textarea.remove();
+        if (copied) {
+          setCopiedUrl(`${label} copied — paste into the E2V Desktop Companion window and choose Connect.`);
+          return true;
+        }
+      } catch { /* Fall through to the clean failure message. */ }
+      setCopiedUrl('Copy failed — your browser blocked clipboard access. Allow clipboard permission for this site and click "Link not opening? Copy it" again, or use the Connect E2V Desktop button. For security, the link is not shown on screen.');
       return false;
     }
   };
@@ -423,31 +444,31 @@ export function DesktopHandoffNotice({ handoff, availableDevices, canPair, deskt
   const selectedDeviceId = deviceId ? Number(deviceId)
     : selectableDevices.some((device) => device.id === defaultDeviceId) ? defaultDeviceId : undefined;
   const cooldownSeconds = retryAt > handoffClock ? Math.ceil((retryAt - handoffClock) / 1000) : 0;
-  let message = 'We could not confirm the EEV Desktop connection. You can use the portal, but clock-in will work only after EEV Desktop connects. Check your internet, keep EEV Desktop open, and wait a few seconds.';
-  if (connecting) message = 'Connecting EEV Desktop… Keep the companion app open; this check repeats automatically.';
-  else if (handoff.status === 'checking') message = 'Checking if EEV Desktop is connected on this computer…';
-  else if (readinessState === 'not_registered' || readinessState === 'not_paired' || handoff.status === 'not_paired') message = 'No EEV desktop is paired to this account yet. Connect it once to enable attendance.';
-  else if (readinessState === 'stale') message = 'EEV Desktop has not responded for a while. Open it on this computer, then click Connect EEV Desktop.';
-  else if (readinessState === 'not_connected' || readinessState === 'expired_link') message = 'EEV Desktop is paired but not connected yet. Keep it open and click Connect EEV Desktop.';
+  let message = 'We could not confirm the E2V Desktop connection. You can use the portal, but clock-in will work only after E2V Desktop connects. Check your internet, keep E2V Desktop open, and wait a few seconds.';
+  if (connecting) message = 'Connecting E2V Desktop… Keep the companion app open; this check repeats automatically.';
+  else if (handoff.status === 'checking') message = 'Checking if E2V Desktop is connected on this computer…';
+  else if (readinessState === 'not_registered' || readinessState === 'not_paired' || handoff.status === 'not_paired') message = 'No E2V desktop is paired to this account yet. Connect it once to enable attendance.';
+  else if (readinessState === 'stale') message = 'E2V Desktop has not responded for a while. Open it on this computer, then click Connect E2V Desktop.';
+  else if (readinessState === 'not_connected' || readinessState === 'expired_link') message = 'E2V Desktop is paired but not connected yet. Keep it open and click Connect E2V Desktop.';
   else if (readinessState === 'another_device_connected') message = 'Another device is connected to this account. This computer is not paired — pair this device to clock in here.';
-  else if (readinessState === 'device_mismatch') message = 'EEV Desktop is connected on a different computer. Click Connect EEV Desktop to use this computer instead.';
-  else if (handoff.status === 'launch_ready') message = 'EEV Desktop is ready. Keep it open — connecting should finish on its own.';
+  else if (readinessState === 'device_mismatch') message = 'E2V Desktop is connected on a different computer. Click Connect E2V Desktop to use this computer instead.';
+  else if (handoff.status === 'launch_ready') message = 'E2V Desktop is ready. Keep it open — connecting should finish on its own.';
   else if (needsDeviceSelection) message = 'Choose one of your paired devices, then connect it.';
-  else if (handoff.status === 'unavailable') message = 'EEV Desktop could not connect right now. You can use the portal, but clock-in needs EEV Desktop connected. Keep it open and try Connect again in a minute.';
-  if (cooldownSeconds > 0) message = `Too many connect tries in a short time. Please wait ${cooldownSeconds} seconds — it will retry on its own. Keep the portal and EEV Desktop open.`;
+  else if (handoff.status === 'unavailable') message = 'E2V Desktop could not connect right now. You can use the portal, but clock-in needs E2V Desktop connected. Keep it open and try Connect again in a minute.';
+  if (cooldownSeconds > 0) message = `Too many connect tries in a short time. Please wait ${cooldownSeconds} seconds — it will retry on its own. Keep the portal and E2V Desktop open.`;
   return <section className="desktop-handoff" aria-label="Desktop companion status">
     <div><strong>Desktop companion</strong><p role="status">{message}</p></div>
-    {canPair && !connecting && <button type="button" className="primary-button" disabled={cooldownSeconds > 0 || handoff.status === 'checking'} onClick={() => onConnect(allowConnectWithoutDevice ? undefined : selectedDeviceId)}>{cooldownSeconds > 0 ? `Retry in ${cooldownSeconds}s` : handoff.status === 'checking' ? 'Checking…' : readinessState === 'another_device_connected' ? 'Pair this device' : 'Connect EEV Desktop'}</button>}
+    {canPair && !connecting && <button type="button" className="primary-button" disabled={cooldownSeconds > 0 || handoff.status === 'checking'} onClick={() => onConnect(allowConnectWithoutDevice ? undefined : selectedDeviceId)}>{cooldownSeconds > 0 ? `Retry in ${cooldownSeconds}s` : handoff.status === 'checking' ? 'Checking…' : readinessState === 'another_device_connected' ? 'Pair this device' : 'Connect E2V Desktop'}</button>}
     {canPair && connecting && <><button type="button" className="primary-button" disabled>Connecting…</button>{onCancelConnect && <button type="button" className="text-button" onClick={onCancelConnect}>Cancel</button>}</>}
-    {!canPair && <p className="status">Your account does not have permission to connect EEV Desktop in this workspace. Ask Admin/HR to enable it for you.</p>}
+    {!canPair && <p className="status">Your account does not have permission to connect E2V Desktop in this workspace. Ask Admin/HR to enable it for you.</p>}
     {connectError && !connecting && <p className="inline-error" role="alert">{connectError}</p>}
-    {copyLaunchUrl && (connecting || connectStatus === 'failed') && <div className="desktop-actions"><button type="button" className="text-button" onClick={() => void copyLink(copyLaunchUrl, 'Desktop link')}>Link not opening? Copy it</button></div>}
+    {copyLaunchUrl && (connecting || connectStatus === 'failed') && <div className="desktop-actions"><a className="primary-button" href={copyLaunchUrl}>Open E2V Desktop</a><button type="button" className="text-button" onClick={() => void copyLink(copyLaunchUrl, 'Desktop link')}>Link not opening? Copy it</button></div>}
     {!allowConnectWithoutDevice && (availableDevices.length > 1 || needsDeviceSelection) && selectableDevices.length > 0 && <div className="desktop-actions">
       <select aria-label="Paired desktop device" value={selectedDeviceId ?? ''} onChange={(event) => setDeviceId(event.target.value)}>
         {selectableDevices.map((device) => <option value={device.id} key={device.id}>{device.name}</option>)}
       </select>
     </div>}
-    {desktopDownloadUrl && <a className="desktop-launch" href={desktopDownloadUrl} onClick={() => rememberDesktopInstallerRequested()}>Download EEV Workforce desktop installer</a>}
+    {desktopDownloadUrl && <a className="desktop-launch" href={desktopDownloadUrl} onClick={() => rememberDesktopInstallerRequested()}>Download E2V Workforce desktop installer</a>}
     {handoff.status === 'not_paired' && !desktopDownloadUrl && <small>The desktop installer has not been published to this portal yet.</small>}
     {handoffError && <p className="inline-error" role="alert">{handoffError}</p>}
     {copiedUrl && <p className="status" role="status">{copiedUrl}</p>}
@@ -537,11 +558,15 @@ export function App() {
     if (!user || user.initial_setup_required || !role) return;
     if (role === 'Employee') {
       void import('./EmployeeWorkspace');
-      void import('./EmployeeWorkspacePages');
+      // EmployeeWorkspacePages (31KB gzip) dashboard par nahi chahiye —
+      // pehle page khulne par lazy load hoga, login burst halka rahega.
     } else {
       void import('./RoleWorkspacePages');
     }
-    if (onboardingAllowed && location.pathname === '/') {
+    // Admin dashboard /api/v1/dashboard use hi nahi karta (wo
+    // /admin-dashboard leta hai) — uske liye prefetch har login par ek
+    // bekaar call thi (2026-12-21 all-portal audit).
+    if (onboardingAllowed && location.pathname === '/' && role !== 'Admin') {
       const dashKey = role === 'Employee' ? ['workspace-dashboard', 'Employee'] : ['role-dashboard', role];
       void queryClient.prefetchQuery({ queryKey: dashKey, queryFn: () => api('/api/v1/dashboard'), staleTime: 120_000 });
     }
@@ -551,7 +576,7 @@ export function App() {
     queryFn: () => api<{ data?: { device_id?: number | null; connection_state?: string; work_state?: string; last_heartbeat_at_utc?: string | null; today_productivity_percent?: number | null }[] }>('/api/v1/desktop/presence?per_page=5'),
     enabled: Boolean(user && !user.initial_setup_required && role === 'Employee' && onboardingAllowed),
     staleTime: 10_000,
-    refetchInterval: (q) => (q.state.error instanceof ApiError && q.state.error.status === 426 ? false : 15_000),
+    refetchInterval: (q) => (q.state.error instanceof ApiError && q.state.error.status === 426 ? false : 30_000),
     refetchIntervalInBackground: false,
     retry: false,
   });
@@ -570,8 +595,9 @@ export function App() {
     queryKey: ['desktop-devices', user?.id, workspace?.id],
     queryFn: ownDesktopDevices,
     enabled: Boolean(user && !user.initial_setup_required && onboardingAllowed && workspace?.permissions.includes('desktop.devices.manage-own')),
-    staleTime: 5_000,
-    refetchInterval: 10_000,
+    staleTime: 120_000,
+    // 300s: device list barely changes, readiness (15s) live truth hai.
+    refetchInterval: 300_000,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
   });
@@ -632,6 +658,11 @@ export function App() {
     let timer = 0;
     const sendPulse = async () => {
       if (!active) return;
+      // Background tab me pulse band: tab wapas dikhne par turant bhejega.
+      if (document.visibilityState !== 'visible') {
+        timer = window.setTimeout(() => { void sendPulse(); }, 30_000);
+        return;
+      }
       let nextMs = 60_000;
       try {
         const res = await api<{ data?: { next_pulse_after_seconds?: number } }>('/api/v1/desktop/session-pulse', { method: 'POST', body: '{}' });
@@ -646,7 +677,7 @@ export function App() {
     return () => { active = false; window.clearTimeout(timer); };
   }, [user, role, onboardingAllowed]);
   // One-click desktop connect (Dec 2026): the single shared flow for the
-  // dashboard "Connect EEV Desktop" button, the first-login wizard and the
+  // dashboard "Connect E2V Desktop" button, the first-login wizard and the
   // automatic auto-pair on login — auto-pair, open the deep link via
   // window.location, poll desktop status until connected.
   const desktopConnect = useDesktopConnect({
@@ -766,7 +797,7 @@ export function App() {
         const retryAt = Date.now() + retryAfterSeconds * 1000;
         desktopHandoffRetryAtRef.current = retryAt;
         setDesktopHandoffRetryAt(retryAt);
-        setDesktopHandoffError('The server temporarily limited reconnect attempts. EEV will retry automatically after the cooldown.');
+        setDesktopHandoffError('The server temporarily limited reconnect attempts. E2V will retry automatically after the cooldown.');
       } else {
         desktopHandoffRetryAtRef.current = 0;
         setDesktopHandoffRetryAt(0);
@@ -885,6 +916,9 @@ export function App() {
   useEffect(() => {
     void autoReconnectTick;
     if (!user || user.initial_setup_required || !role || !onboardingAllowed) return;
+    // Background tab must never auto-pair/replace: its device list is
+    // stale and it can revoke the pairing the visible tab just made.
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
     if (!workspace?.permissions.includes('desktop.devices.manage-own')) return;
     if (!desktopDevicesQuery.isSuccess || !desktopReadinessQuery.isSuccess) return;
     if (desktopOnline) return;
@@ -987,14 +1021,14 @@ export function App() {
     try {
       const result = await logout();
       const shutdownUrl = safeDesktopShutdownUrl(result?.shutdown_url);
-      clearDesktopBrowserFlags(); clearWasSignedIn();
+      clearDesktopBrowserFlags(); clearWasSignedIn(); try { window.localStorage.removeItem(LAST_DESKTOP_DEVICE_ID_KEY); } catch { /* storage unavailable */ } desktopConnect.cancel();
       autoReconnectLatchRef.current.clear(); setMfaNagUrl(null);
       queryClient.clear(); setDesktopHandoff(null); setDesktopShutdownUrl(shutdownUrl);
       setAuthNotice('You are signed out. Desktop synchronization or an unfinished work summary did not delay logout.');
       navigate('/', { replace: true });
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 401) {
-        clearDesktopBrowserFlags(); clearWasSignedIn();
+        clearDesktopBrowserFlags(); clearWasSignedIn(); try { window.localStorage.removeItem(LAST_DESKTOP_DEVICE_ID_KEY); } catch { /* storage unavailable */ } desktopConnect.cancel();
         autoReconnectLatchRef.current.clear(); setMfaNagUrl(null);
         queryClient.clear(); setDesktopHandoff(null); setAuthNotice(sessionExpiredMessage({ code: failure.code, message: failure.message }));
         navigate('/', { replace: true });
@@ -1042,9 +1076,9 @@ export function App() {
     <button className="primary-button" onClick={() => void onboardingQuery.refetch()}>Retry verification</button><button className="text-button" type="button" disabled={logoutPending} aria-busy={logoutPending} onClick={() => void signOut()}>{logoutPending ? 'Signing out…' : 'Sign out'}</button>{logoutError && <p className="inline-error" role="alert">{logoutError}</p>}
   </AuthPanel></div>;
   if (!onboardingAllowed) return <div className="auth-app onboarding-shell" style={style}>
-    <DesktopInstallerFallback userId={user.id} desktopConnected={desktopOnline} description={`Download EEV Workforce Desktop (version ${CURRENT_EEV_DESKTOP_VERSION}). Clock-in and tracked work need it installed, paired once, and open on this computer.`} />
+    <DesktopInstallerFallback userId={user.id} desktopConnected={desktopOnline} description={`Download E2V Workforce Desktop (version ${CURRENT_EEV_DESKTOP_VERSION}). Clock-in and tracked work need it installed, paired once, and open on this computer.`} />
     <header className="onboarding-topbar">
-      <span className="onboarding-topbar-brand">EEV Workforce Portal</span>
+      <span className="onboarding-topbar-brand">E2V Workforce Portal</span>
       <button className="secondary-button signout-button" type="button" disabled={logoutPending} aria-busy={logoutPending} onClick={() => void signOut()}>{logoutPending ? 'Signing out…' : 'Sign out'}</button>
     </header>
     {logoutError && <p className="inline-error" role="alert">{logoutError}</p>}
@@ -1068,7 +1102,10 @@ export function App() {
 
   const unreadCount = Number(accessQuery.data?.data.unread ?? 0);
   const filteredNavItems = searchTerm.trim()
-    ? items.filter((item) => item.label.toLowerCase().includes(searchTerm.trim().toLowerCase()))
+    ? items.filter((item) => {
+      const term = searchTerm.trim().toLowerCase();
+      return item.label.toLowerCase().includes(term) || item.description.toLowerCase().includes(term);
+    })
     : [];
   const desktopStatusLabel = desktopReadinessQuery.isPending
     ? 'Checking…'
@@ -1096,7 +1133,7 @@ export function App() {
     <aside className={`sidebar g ${menuOpen ? 'open' : ''}`}>
       <div className="brand bn">
         <span className="brand-mark brand-logo"><EevLogo /></span>
-        <span><strong>EEV</strong><small>Workforce Management Portal</small></span>
+        <span><strong>E2V</strong><small>Workforce Management Portal</small></span>
       </div>
       <div className="workspace-card">
         <span className="workspace-card-icon" aria-hidden="true"><PortalIcon name="users" size={18} /></span>

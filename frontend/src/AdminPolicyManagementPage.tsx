@@ -4,6 +4,8 @@ import { Link } from 'react-router-dom';
 import { ApiError, api, apiBlob } from './api';
 import { formatTimestamp } from './format';
 import { MasterDriveSettings } from './MasterDriveSettings';
+import { navItemForPath } from './navigation';
+import type { Role } from './workspace';
 
 // Admin Policy Management (Dec 2026, audit #24 + #26): one page for every
 // admin-configurable policy, grouped into Office Time, Leave, Grace
@@ -226,7 +228,7 @@ function groupLabel(key: string): string {
   return POLICY_GROUPS.find((group) => group.key === key)?.label ?? key;
 }
 
-export function AdminPolicyManagementPage() {
+export function AdminPolicyManagementPage({ role = 'Admin' }: { role?: Role } = {}) {
   const client = useQueryClient();
   const settings = useQuery({
     queryKey: ['admin-policy-settings'],
@@ -235,11 +237,11 @@ export function AdminPolicyManagementPage() {
   const data = policySettingsFromResponse(settings.data);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [reasons, setReasons] = useState<Record<string, string>>({});
-  const [notices, setNotices] = useState<Record<string, string>>({});
+  const [notices, setNotices] = useState<Record<string, { text: string; error: boolean }>>({});
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [uploadGroup, setUploadGroup] = useState('office_time');
   const [uploadTitle, setUploadTitle] = useState('');
-  const [uploadNotice, setUploadNotice] = useState('');
+  const [uploadNotice, setUploadNotice] = useState<{ text: string; error: boolean }>({ text: '', error: false });
 
   const saveSection = useMutation({
     mutationFn: ({ groupKey, body }: { groupKey: string; body: { policies: Record<string, unknown>; reason: string } }) =>
@@ -249,13 +251,13 @@ export function AdminPolicyManagementPage() {
       }).then((res) => ({ groupKey, res })),
     onSuccess: ({ groupKey, res }) => {
       const count = Array.isArray(res.data?.updated) ? res.data.updated.length : 0;
-      setNotices((prev) => ({ ...prev, [groupKey]: `${count} polic${count === 1 ? 'y' : 'ies'} updated.` }));
+      setNotices((prev) => ({ ...prev, [groupKey]: { text: `${count} polic${count === 1 ? 'y' : 'ies'} updated.`, error: false } }));
       setReasons((prev) => ({ ...prev, [groupKey]: '' }));
       void client.invalidateQueries({ queryKey: ['admin-policy-settings'] });
     },
     onError: (err, { groupKey }) => setNotices((prev) => ({
       ...prev,
-      [groupKey]: err instanceof ApiError ? err.message : 'Policy settings could not be saved.',
+      [groupKey]: { text: err instanceof ApiError ? err.message : 'Policy settings could not be saved.', error: true },
     })),
   });
 
@@ -268,21 +270,21 @@ export function AdminPolicyManagementPage() {
       return api<{ data?: PolicyDocument }>(POLICY_DOCUMENTS_URL, { method: 'POST', body });
     },
     onSuccess: () => {
-      setUploadNotice('Reference document uploaded. It is reference only — no rule is read from it.');
+      setUploadNotice({ text: 'Reference document uploaded. It is reference only — no rule is read from it.', error: false });
       setUploadFile(null);
       setUploadTitle('');
       void client.invalidateQueries({ queryKey: ['admin-policy-settings'] });
     },
-    onError: (err) => setUploadNotice(err instanceof ApiError ? err.message : 'Reference document could not be uploaded.'),
+    onError: (err) => setUploadNotice({ text: err instanceof ApiError ? err.message : 'Reference document could not be uploaded.', error: true }),
   });
 
   const deleteDocument = useMutation({
     mutationFn: (id: string) => api<{ data?: PolicyDocument }>(`${POLICY_DOCUMENTS_URL}/${encodeURIComponent(id)}`, { method: 'DELETE' }),
     onSuccess: () => {
-      setUploadNotice('Reference document deleted.');
+      setUploadNotice({ text: 'Reference document deleted.', error: false });
       void client.invalidateQueries({ queryKey: ['admin-policy-settings'] });
     },
-    onError: (err) => setUploadNotice(err instanceof ApiError ? err.message : 'Reference document could not be deleted.'),
+    onError: (err) => setUploadNotice({ text: err instanceof ApiError ? err.message : 'Reference document could not be deleted.', error: true }),
   });
 
   const downloadDocument = async (doc: PolicyDocument) => {
@@ -297,12 +299,12 @@ export function AdminPolicyManagementPage() {
       anchor.remove();
       URL.revokeObjectURL(url);
     } catch (err) {
-      setUploadNotice(err instanceof ApiError ? err.message : 'Reference document could not be downloaded.');
+      setUploadNotice({ text: err instanceof ApiError ? err.message : 'Reference document could not be downloaded.', error: true });
     }
   };
 
   return <div className="role-task-workspace">
-    <div className="hero compact"><div><h1>Policy Management</h1></div></div>
+    <div className="hero compact"><div><h1>Policy Settings</h1>{navItemForPath(role, '/policy-settings')?.description && <p>{navItemForPath(role, '/policy-settings')?.description}</p>}</div></div>
     <section className="glass-card employee-data-card" aria-label="Admin policy management">
       <p className="page-lead">
         Organization-wide policies in one place. Each field shows its effective value, its default, and whether
@@ -314,7 +316,7 @@ export function AdminPolicyManagementPage() {
         only through the settings on this page, with an audit reason.
       </p>
       {settings.isPending && <p role="status" className="dashboard-empty">Loading policy settings…</p>}
-      {settings.isError && <p role="alert" className="status error">Policy settings could not be loaded.</p>}
+      {settings.isError && <p role="alert" className="status error">Policy settings could not be loaded. <button type="button" className="secondary-button" onClick={() => void settings.refetch()}>Retry</button></p>}
       {data && data.groups.map((group) => {
         const editable = group.policies.filter((entry) => entry.editable_here);
         const reason = reasons[group.key] ?? '';
@@ -357,7 +359,7 @@ export function AdminPolicyManagementPage() {
             event.preventDefault();
             const body = buildPolicyPatch(editable, drafts, reason);
             if (body === null) return;
-            setNotices((prev) => ({ ...prev, [group.key]: '' }));
+            setNotices((prev) => ({ ...prev, [group.key]: { text: '', error: false } }));
             saveSection.mutate({ groupKey: group.key, body });
           }}>
             <label>Audit reason (min 3 chars)
@@ -365,7 +367,7 @@ export function AdminPolicyManagementPage() {
             </label>
             <button className="primary-button" type="submit" disabled={!canSave}>{saveSection.isPending ? 'Saving…' : `Save ${group.label}`}</button>
           </form>}
-          {notices[group.key] && <p role={notices[group.key]?.includes('could not') ? 'alert' : 'status'} className={notices[group.key]?.includes('could not') ? 'status error' : 'status'}>{notices[group.key]}</p>}
+          {notices[group.key]?.text && <p role={notices[group.key].error ? 'alert' : 'status'} className={notices[group.key].error ? 'status error' : 'status'}>{notices[group.key].text}</p>}
         </article>;
       })}
     </section>
@@ -381,7 +383,7 @@ export function AdminPolicyManagementPage() {
       <form className="role-form" onSubmit={(event) => {
         event.preventDefault();
         if (!uploadFile) return;
-        setUploadNotice('');
+        setUploadNotice({ text: '', error: false });
         uploadDocument.mutate(uploadFile);
       }}>
         <label>Document (PDF, Word or plain text, max 10 MB)
@@ -397,7 +399,7 @@ export function AdminPolicyManagementPage() {
         </label>
         <button className="primary-button" type="submit" disabled={!uploadFile || uploadDocument.isPending}>{uploadDocument.isPending ? 'Uploading…' : 'Upload reference document'}</button>
       </form>
-      {uploadNotice && <p role={uploadNotice.includes('could not') ? 'alert' : 'status'} className={uploadNotice.includes('could not') ? 'status error' : 'status'}>{uploadNotice}</p>}
+      {uploadNotice.text && <p role={uploadNotice.error ? 'alert' : 'status'} className={uploadNotice.error ? 'status error' : 'status'}>{uploadNotice.text}</p>}
       {data && data.documents.length === 0 && <p className="dashboard-empty">No reference documents uploaded yet.</p>}
       {data && data.documents.map((doc) => <article key={doc.id} className="role-lifecycle-row">
         <h3>{doc.title ?? doc.original_filename}</h3>

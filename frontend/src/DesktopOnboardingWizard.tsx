@@ -51,7 +51,7 @@ type DesktopOnboardingWizardProps = {
 type WizardStep = 1 | 2 | 3;
 
 const STEP_TITLES: Record<WizardStep, string> = {
-  1: 'Download EEV Tracker',
+  1: 'Download E2V Tracker',
   2: 'Install & connect',
   3: 'Waiting for connection',
 };
@@ -110,7 +110,7 @@ export function DesktopOnboardingWizard({
   return (
     <div className="modal-backdrop" role="presentation">
       <div className="desktop-onboarding-dialog" role="dialog" aria-modal="true" aria-labelledby="desktop-onboarding-heading">
-        <p className="desktop-onboarding-eyebrow">Set up EEV Tracker</p>
+        <p className="desktop-onboarding-eyebrow">Set up E2V Tracker</p>
         <h2 id="desktop-onboarding-heading">{desktopConnected ? 'Desktop connected' : STEP_TITLES[step]}</h2>
         <p className="desktop-onboarding-step-count" aria-label={`Step ${desktopConnected ? 3 : step} of 3`}>
           Step {desktopConnected ? 3 : step} of 3
@@ -119,17 +119,17 @@ export function DesktopOnboardingWizard({
         {step === 1 && !desktopConnected && (
           <div>
             <p>
-              The EEV Tracker installer download has started automatically. Once it finishes,
+              The E2V Tracker installer download has started automatically. Once it finishes,
               run the installer yourself — a web page cannot install software on its own.
             </p>
             {downloadUrl ? (
-              <a className="primary-button desktop-onboarding-download" href={downloadUrl} download="EEV-Workforce-Setup.exe">
+              <a className="primary-button desktop-onboarding-download" href={downloadUrl} download="E2V-Workforce-Setup.exe">
                 Download installer
               </a>
             ) : (
               <p className="desktop-onboarding-fallback" role="note">
                 The installer download is not available from this portal yet.
-                Ask Admin/HR for the <strong>EEV-Workforce-Setup.exe</strong> (version {CURRENT_EEV_DESKTOP_VERSION})
+                Ask Admin/HR for the <strong>E2V-Workforce-Setup.exe</strong> (version {CURRENT_EEV_DESKTOP_VERSION})
                 installer, install it, then continue below.
               </p>
             )}
@@ -146,9 +146,9 @@ export function DesktopOnboardingWizard({
         {step === 2 && !desktopConnected && (
           <div>
             <ol className="desktop-onboarding-steps">
-              <li>Run <strong>EEV-Workforce-Setup.exe</strong> from your Downloads folder.</li>
+              <li>Run <strong>E2V-Workforce-Setup.exe</strong> from your Downloads folder.</li>
               <li>Keep the default options and finish the installation.</li>
-              <li>Open EEV Workforce. There is no separate sign-in inside the app — it connects to this portal account when you click Connect below. If the browser asks to open EEV Workforce, choose <strong>Open</strong>.</li>
+              <li>Open E2V Workforce. There is no separate sign-in inside the app — it connects to this portal account when you click Connect below. If the browser asks to open E2V Workforce, choose <strong>Open</strong>.</li>
               <li>Keep the companion app open — it must stay running while you work.</li>
             </ol>
             <p className="desktop-onboarding-note" role="note">
@@ -158,7 +158,7 @@ export function DesktopOnboardingWizard({
             <div className="desktop-onboarding-actions">
               <button className="text-button" type="button" onClick={() => setStep(1)}>Back</button>
               <button className="primary-button" type="button" onClick={() => { onConnect?.(); setStep(3); }}>
-                Connect EEV Desktop
+                Connect E2V Desktop
               </button>
               <button className="text-button" type="button" onClick={handleSkip}>Skip for now</button>
             </div>
@@ -173,6 +173,11 @@ export function DesktopOnboardingWizard({
                   {connectError || 'Desktop connection failed. Check your connection and try again.'}
                 </p>
                 <div className="desktop-onboarding-actions">
+                  {connectLaunchUrl && (
+                    <a className="primary-button" href={connectLaunchUrl}>
+                      Open E2V Desktop
+                    </a>
+                  )}
                   <button className="primary-button" type="button" onClick={() => setStep(2)}>Try again</button>
                 </div>
               </>
@@ -180,15 +185,22 @@ export function DesktopOnboardingWizard({
               <>
                 <p role="status" className="form-note">
                   {connectStatus === 'connecting' || connectStatus === 'launched'
-                    ? 'Connecting EEV Desktop… The companion should open on its own. Keep it open — this check repeats automatically.'
-                    : 'Waiting for EEV Tracker to connect… Keep EEV Workforce open on this computer. This check repeats automatically.'}
+                    ? 'Connecting E2V Desktop… The companion should open on its own. Keep it open — this check repeats automatically.'
+                    : 'Waiting for E2V Tracker to connect… Keep E2V Workforce open on this computer. This check repeats automatically.'}
                 </p>
                 {connectLaunchUrl && (
                   <div className="desktop-onboarding-actions">
+                    {/* Direct click = user gesture. Browsers silently block
+                        opening an app link that fires automatically after
+                        the connect request, so this button is the reliable
+                        way to launch the companion (2026-12-21). */}
+                    <a className="primary-button" href={connectLaunchUrl}>
+                      Open E2V Desktop
+                    </a>
                     <button className="text-button" type="button" onClick={() => void handleCopyLaunchUrl()}>
                       Link not opening? Copy it
                     </button>
-                    {copiedLink && <p role="status" className="success-notice">Desktop link copied — paste it into the EEV Desktop Companion window and choose Connect.</p>}
+                    {copiedLink && <p role="status" className="success-notice">Desktop link copied — paste it into the E2V Desktop Companion window and choose Connect.</p>}
                   </div>
                 )}
                 <div className="desktop-onboarding-actions">
@@ -202,7 +214,7 @@ export function DesktopOnboardingWizard({
         {desktopConnected && (
           <div>
             <p role="status" className="success-notice">
-              EEV Tracker is connected. Attendance, idle tracking and clock-in are now available
+              E2V Tracker is connected. Attendance, idle tracking and clock-in are now available
               from this device.
             </p>
             <div className="desktop-onboarding-actions">

@@ -47,11 +47,11 @@ describe('clock-in clarity', () => {
   it('defaults to Remote/WFH + System Work with visible consequences when WFH is approved now', async () => {
     mockFetch(true);
     renderDashboard();
-    expect(await screen.findByText(/EEV Desktop connected ✓ — ready to clock in/)).toBeTruthy();
+    expect(await screen.findByText(/E2V Desktop connected ✓ — ready to clock in/)).toBeTruthy();
     await waitFor(() => {
       expect(screen.getByText(/your WFH approval covers right now/i)).toBeTruthy();
     });
-    expect(screen.getByText(/System Work \(EEV tracking will run\)/)).toBeTruthy();
+    expect(screen.getByText(/System Work \(E2V tracking will run\)/)).toBeTruthy();
     expect(screen.getByText(/tracking starts automatically within about 10 seconds/i)).toBeTruthy();
     const remote = screen.getByRole('button', { name: /Remote \/ WFH/i });
     expect(remote.className).toContain('on');

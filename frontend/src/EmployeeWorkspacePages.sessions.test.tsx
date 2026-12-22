@@ -47,7 +47,7 @@ describe('EmployeeWorkspacePage /sessions', () => {
             ],
             api_tokens: [],
             desktop_devices: [
-              { id: 24, client_device_uuid: '123e4567-e89b-42d3-a456-426614174000', device_name: 'EEV Workforce Windows Desktop', status: 'active', last_heartbeat_at_utc: '2026-12-13T10:00:00Z' },
+              { id: 24, client_device_uuid: '123e4567-e89b-42d3-a456-426614174000', device_name: 'E2V Workforce Windows Desktop', status: 'active', last_heartbeat_at_utc: '2026-12-13T10:00:00Z' },
             ],
           },
         });
@@ -59,7 +59,7 @@ describe('EmployeeWorkspacePage /sessions', () => {
 
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Sessions & devices', level: 2 })).toBeTruthy());
     await waitFor(() => expect(screen.getByText(/Chrome on Windows/)).toBeTruthy());
-    expect(screen.getByText(/EEV Workforce Windows Desktop/)).toBeTruthy();
+    expect(screen.getByText(/E2V Workforce Windows Desktop/)).toBeTruthy();
     // The employee can revoke their own desktop device from this page.
     expect(screen.getByRole('button', { name: 'Disconnect this computer' })).toBeTruthy();
     expect(screen.queryByText('No records are available for this section.')).toBeNull();
@@ -74,7 +74,7 @@ describe('EmployeeWorkspacePage /sessions', () => {
             web_sessions: [],
             api_tokens: [],
             desktop_devices: [
-              { id: 24, client_device_uuid: '123e4567-e89b-42d3-a456-426614174000', device_name: 'EEV Workforce Windows Desktop', status: 'active', last_heartbeat_at_utc: null },
+              { id: 24, client_device_uuid: '123e4567-e89b-42d3-a456-426614174000', device_name: 'E2V Workforce Windows Desktop', status: 'active', last_heartbeat_at_utc: null },
             ],
           },
         });

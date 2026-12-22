@@ -30,9 +30,9 @@ export function DesktopOutdatedNotice({
       <a
         className="desktop-launch"
         href={EEV_DESKTOP_DOWNLOAD_PATH}
-        download="EEV-Workforce-Setup.exe"
+        download="E2V-Workforce-Setup.exe"
       >
-        Download latest EEV Desktop ({currentVersion})
+        Download latest E2V Desktop ({currentVersion})
       </a>
     </div>
   );

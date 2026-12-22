@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, api } from './api';
 import { fetchLiveWebSocketToken, realtimeTransportLabel, useRealtimeLiveUpdates } from './liveWebSocket';
+import { formatEnumText } from './format';
 
 type PresenceRow = {
   employee_id: number;
@@ -57,7 +58,7 @@ export function DesktopPresencePanel({ enabled = true }: { enabled?: boolean }) 
               <tbody>{rows.map((row) => <tr key={`${row.employee_id}:${row.device_name ?? 'device'}`}>
                 <td>{row.employee_name}{row.device_name ? ` · ${row.device_name}` : ''}</td>
                 <td><span className={`role-field role-status-badge ${row.connection_state === 'online' ? 'status-active' : row.connection_state === 'offline' ? 'status-rejected' : 'status-draft'}`}>{row.connection_state}</span></td>
-                <td>{workLabels[row.work_state] ?? row.work_state.replaceAll('_', ' ')}</td>
+                <td>{workLabels[row.work_state] ?? formatEnumText(row.work_state)}</td>
                 <td>{heartbeatAge(row.last_heartbeat_at_utc, query.data?.meta?.server_time_utc)}</td>
               </tr>)}</tbody></table></div>}
     {enabled && query.data && refreshedAt > 0 && <p className="status">{transport === 'websocket' || transport === 'sse' ? <><span className="anim-live-dot" aria-hidden="true">●</span> {realtimeTransportLabel(transport)}</> : 'Refreshed'} {new Date(refreshedAt).toLocaleTimeString()}{transport === 'websocket' || transport === 'sse' ? ' · refreshes as activity arrives.' : ' · updates every 15 seconds.'}</p>}

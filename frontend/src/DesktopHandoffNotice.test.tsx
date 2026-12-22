@@ -36,6 +36,16 @@ function installFetchMock(handlers: {
   });
 }
 
+// The copy fallback writes the one-time link to the clipboard and
+// never prints it on screen (shoulder-surfing / screenshot leak), so
+// tests observe the clipboard write itself, not the page body.
+function installClipboardMock(writeText: (value: string) => Promise<void>) {
+  Object.defineProperty(window.navigator, 'clipboard', {
+    value: { writeText },
+    configurable: true,
+  });
+}
+
 function Harness({ navigate, handoff, canPair = true, readinessState }: {
   navigate: (url: string) => void;
   handoff?: DesktopHandoff | null;
@@ -69,7 +79,7 @@ describe('DesktopHandoffNotice one-click connect', () => {
     const navigate = vi.fn();
     render(<Harness navigate={navigate} />);
 
-    const button = screen.getByRole('button', { name: 'Connect EEV Desktop' });
+    const button = screen.getByRole('button', { name: 'Connect E2V Desktop' });
     expect(button.className).toContain('primary-button');
     // Copy is only a secondary fallback: nothing to copy before connecting.
     expect(screen.queryByRole('button', { name: /Link not opening\? Copy it/i })).toBeNull();
@@ -80,13 +90,13 @@ describe('DesktopHandoffNotice one-click connect', () => {
 
     await waitFor(() => expect(navigate).toHaveBeenCalledWith(LAUNCH_URL));
     expect(screen.getByRole('button', { name: 'Connecting…' })).toBeTruthy();
-    expect(screen.getByText(/Connecting EEV Desktop/i)).toBeTruthy();
+    expect(screen.getByText(/Connecting E2V Desktop/i)).toBeTruthy();
     // The copy fallback appears only once a link exists, as a small secondary action.
     const copyButton = screen.getByRole('button', { name: /Link not opening\? Copy it/i });
     expect(copyButton.className).not.toContain('primary-button');
 
     await waitFor(() => expect(screen.getByText('Desktop connected')).toBeTruthy());
-    expect(screen.queryByRole('button', { name: 'Connect EEV Desktop' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Connect E2V Desktop' })).toBeNull();
   });
 
   it('shows another-device banner with Pair this device, never Connected', () => {
@@ -98,16 +108,22 @@ describe('DesktopHandoffNotice one-click connect', () => {
     expect(screen.queryByText('Desktop connected')).toBeNull();
   });
 
-  it('copy fallback hands the link over when the deep link does not open', async () => {
+  it('copy fallback shows Copy failed and never prints the link when the clipboard is blocked', async () => {
     installFetchMock({ statusSequence: [false] });
+    // Browser blocks clipboard access (and jsdom has no legacy
+    // execCommand copy either): the user gets a clean retry message,
+    // and the one-time link itself must not appear on screen.
+    installClipboardMock(vi.fn(async () => { throw new Error('clipboard blocked'); }));
     const navigate = vi.fn();
     render(<Harness navigate={navigate} />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Connect EEV Desktop' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Connect E2V Desktop' }));
     await waitFor(() => expect(navigate).toHaveBeenCalledWith(LAUNCH_URL));
 
     fireEvent.click(screen.getByRole('button', { name: /Link not opening\? Copy it/i }));
-    await waitFor(() => expect(screen.getByText(/Copy this link into EEV Desktop Companion/i)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/Copy failed/i)).toBeTruthy());
+    expect(document.body.textContent).not.toContain(LAUNCH_URL);
+    expect(document.body.textContent).not.toContain(PAIRING_CODE);
   });
 
   it('copy fallback copies the CURRENT session link, not the first attempt (stale links are rejected)', async () => {
@@ -115,6 +131,8 @@ describe('DesktopHandoffNotice one-click connect', () => {
     const staleCode = 'c'.repeat(64);
     const freshUrl = `eevworkforce://session/start?handoff=${freshCode}`;
     const staleUrl = `eevworkforce://session/start?handoff=${staleCode}`;
+    const copied: string[] = [];
+    installClipboardMock(vi.fn(async (value: string) => { copied.push(value); }));
     render(
       <DesktopHandoffNotice
         handoff={{
@@ -122,7 +140,7 @@ describe('DesktopHandoffNotice one-click connect', () => {
           launch_url: freshUrl,
           expires_at_utc: new Date(Date.now() + 10 * 60_000).toISOString(),
         }}
-        availableDevices={[{ id: 25, name: 'EEV Workforce Windows Desktop (Device 25)' }]}
+        availableDevices={[{ id: 25, name: 'E2V Workforce Windows Desktop (Device 25)' }]}
         canPair
         desktopHeartbeatFresh={false}
         readinessState="not_connected"
@@ -134,10 +152,12 @@ describe('DesktopHandoffNotice one-click connect', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: /Link not opening\? Copy it/i }));
-    await waitFor(() => expect(screen.getByText(/Copy this link into EEV Desktop Companion/i)).toBeTruthy());
-    // The pasted link must be the fresh one: every re-issue invalidates
-    // the previous code server-side, so the stale first link always fails.
-    expect(document.body.textContent).toContain(freshUrl);
+    await waitFor(() => expect(screen.getByText(/copied — paste into the E2V Desktop Companion/i)).toBeTruthy());
+    // The clipboard must receive the fresh link: every re-issue
+    // invalidates the previous code server-side, so the stale first
+    // link always fails. Neither link is printed on screen.
+    expect(copied).toEqual([freshUrl]);
+    expect(document.body.textContent).not.toContain(freshUrl);
     expect(document.body.textContent).not.toContain(staleUrl);
   });
 
@@ -148,16 +168,16 @@ describe('DesktopHandoffNotice one-click connect', () => {
     const navigate = vi.fn();
     render(<Harness navigate={navigate} />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Connect EEV Desktop' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Connect E2V Desktop' }));
 
     await waitFor(() => expect(screen.getByText(/already connected or connecting/i)).toBeTruthy());
     expect(navigate).not.toHaveBeenCalled();
     // The button stays available for a retry after the failure.
-    expect(screen.getByRole('button', { name: 'Connect EEV Desktop' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Connect E2V Desktop' })).toBeTruthy();
   });
 
   it('lets an abandoned stale device connect without picking it from the device list', () => {
-    const devices = [{ id: 24, name: 'EEV Workforce Windows Desktop (Device 24)' }];
+    const devices = [{ id: 24, name: 'E2V Workforce Windows Desktop (Device 24)' }];
     render(
       <DesktopHandoffNotice
         handoff={{ status: 'device_selection_required', devices }}
@@ -175,14 +195,14 @@ describe('DesktopHandoffNotice one-click connect', () => {
 
     // No device picker: the stale device is replaced, not selected.
     expect(screen.queryByLabelText('Paired desktop device')).toBeNull();
-    const button = screen.getByRole('button', { name: 'Connect EEV Desktop' });
+    const button = screen.getByRole('button', { name: 'Connect E2V Desktop' });
     expect((button as HTMLButtonElement).disabled).toBe(false);
   });
 
   it('defaults to the preferred device instead of disabling Connect for multi-device accounts', () => {
     const devices = [
-      { id: 24, name: 'EEV Workforce Windows Desktop (Device 24)' },
-      { id: 25, name: 'EEV Workforce Windows Desktop (Device 25)' },
+      { id: 24, name: 'E2V Workforce Windows Desktop (Device 24)' },
+      { id: 25, name: 'E2V Workforce Windows Desktop (Device 25)' },
     ];
     const onConnect = vi.fn();
     render(
@@ -202,7 +222,7 @@ describe('DesktopHandoffNotice one-click connect', () => {
 
     const picker = screen.getByLabelText('Paired desktop device') as HTMLSelectElement;
     expect(picker.value).toBe('25');
-    const button = screen.getByRole('button', { name: 'Connect EEV Desktop' }) as HTMLButtonElement;
+    const button = screen.getByRole('button', { name: 'Connect E2V Desktop' }) as HTMLButtonElement;
     expect(button.disabled).toBe(false);
     fireEvent.click(button);
     expect(onConnect).toHaveBeenCalledWith(25);
@@ -224,7 +244,7 @@ describe('DesktopHandoffNotice one-click connect', () => {
     );
 
     expect(screen.getByText('Desktop connected')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Connect EEV Desktop' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Connect E2V Desktop' })).toBeNull();
     expect(screen.queryByRole('button', { name: /Copy/i })).toBeNull();
   });
 
@@ -232,8 +252,8 @@ describe('DesktopHandoffNotice one-click connect', () => {
     installFetchMock({});
     render(<Harness navigate={vi.fn()} canPair={false} />);
 
-    expect(screen.queryByRole('button', { name: 'Connect EEV Desktop' })).toBeNull();
-    expect(screen.getByText(/does not have permission to connect EEV Desktop/i)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Connect E2V Desktop' })).toBeNull();
+    expect(screen.getByText(/does not have permission to connect E2V Desktop/i)).toBeTruthy();
   });
 
   it('shows the exact outdated prompt + same-origin download when connected on an older version', () => {
@@ -253,14 +273,14 @@ describe('DesktopHandoffNotice one-click connect', () => {
     );
     expect(screen.getByText('Desktop connected')).toBeTruthy();
     expect(screen.getByText(
-      'Your EEV Desktop is an older version. Download the latest (0.1.26) and install it over the old one — your pairing and saved time stay.',
+      'Your E2V Desktop is an older version. Download the latest (0.1.29) and install it over the old one — your pairing and saved time stay.',
     )).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Download latest EEV Desktop (0.1.26)' })
-      .getAttribute('href')).toBe('/downloads/EEV-Workforce-Setup.exe');
+    expect(screen.getByRole('link', { name: 'Download latest E2V Desktop (0.1.29)' })
+      .getAttribute('href')).toBe('/downloads/E2V-Workforce-Setup.exe');
   });
 
   it('shows no outdated prompt when connected on the current or an unknown version', () => {
-    for (const desktopAppVersion of ['0.1.26', '0.2.0', null, undefined, 'test']) {
+    for (const desktopAppVersion of ['0.1.29', '0.2.0', null, undefined, 'test']) {
       const { unmount } = render(
         <DesktopHandoffNotice
           handoff={{ status: 'connected' }}
@@ -277,7 +297,7 @@ describe('DesktopHandoffNotice one-click connect', () => {
       );
       expect(screen.getByText('Desktop connected')).toBeTruthy();
       expect(screen.queryByText(/older version/i)).toBeNull();
-      expect(screen.queryByRole('link', { name: /Download latest EEV Desktop/i })).toBeNull();
+      expect(screen.queryByRole('link', { name: /Download latest E2V Desktop/i })).toBeNull();
       unmount();
     }
   });

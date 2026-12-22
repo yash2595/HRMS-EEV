@@ -185,7 +185,7 @@ describe('AdminPolicyManagementPage', () => {
     mockApiFetch();
     renderPage();
 
-    expect(await screen.findByRole('heading', { name: 'Policy Management' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Policy Settings' })).toBeTruthy();
     for (const section of ['Office Time', 'Leave', 'Grace Periods', 'Breaks', 'Idle & Tracking', 'Attendance & Overtime']) {
       expect(await screen.findByRole('heading', { name: section })).toBeTruthy();
     }

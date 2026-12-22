@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { ApiError, api } from './api';
 import { captureLoginLocation, formatLocationCaptureError } from './auth';
-import { attendanceDaysFromResponse } from './EmployeeWorkspacePages';
+import { attendanceDaysFromResponse } from './attendanceDays';
 import { LocationNoticeBanner } from './SpecCompliancePanels';
 import {
   ClockOutWorkSummaryForm,
@@ -96,32 +96,58 @@ function desktopClockInBlockHelp(code: string | null | undefined, readiness?: De
     case 'another_device':
       return { title: 'Another device is connected', next: 'This computer is not paired. Use “Pair this device” in the desktop banner to pair this computer, then clock in here.' };
     case 'device_mismatch':
-      return { title: 'EEV Desktop is connected on another computer', next: 'Click “Connect EEV Desktop” in the banner above to use this computer, then clock in.' };
+      return { title: 'E2V Desktop is connected on another computer', next: 'Click “Connect E2V Desktop” in the banner above to use this computer, then clock in.' };
     case 'heartbeat_stale':
-      return { title: 'EEV Desktop has not responded for a while', next: 'Open EEV Workforce Desktop on this computer and wait a few seconds, then clock in. If it stays like this, click “Connect EEV Desktop” in the banner above.' };
+      return { title: 'E2V Desktop has not responded for a while', next: 'Open E2V Workforce Desktop on this computer and wait a few seconds, then clock in. If it stays like this, click “Connect E2V Desktop” in the banner above.' };
     case 'stale_data':
       return { title: 'Desktop connection check is old', next: 'Wait a few seconds for it to refresh (or reload the page), then clock in.' };
     case 'status_error':
-      return { title: 'Could not check EEV Desktop', next: 'Check your internet connection and try again. Clock-in needs EEV Desktop connected on this computer.' };
+      return { title: 'Could not check E2V Desktop', next: 'Check your internet connection and try again. Clock-in needs E2V Desktop connected on this computer.' };
     case 'checking':
-      return { title: 'Checking desktop connection', next: 'Wait a moment while the portal verifies your EEV desktop, then clock in.' };
+      return { title: 'Checking desktop connection', next: 'Wait a moment while the portal verifies your E2V desktop, then clock in.' };
     default:
       break;
   }
   switch (code) {
     case 'DESKTOP_NOT_PAIRED':
-      return { title: 'EEV Desktop is not set up on this computer', next: 'Download and install EEV Workforce Desktop, keep it open, then click “Connect EEV Desktop” in the banner above. This one-time setup is needed before clock-in.' };
+      return { title: 'E2V Desktop is not set up on this computer', next: 'Download and install E2V Workforce Desktop, keep it open, then click “Connect E2V Desktop” in the banner above. This one-time setup is needed before clock-in.' };
     case 'DESKTOP_OTHER_DEVICE_CONNECTED':
       return { title: 'Another device is connected', next: 'This computer is not paired. Use “Pair this device” in the desktop banner to pair this computer, then clock in here.' };
     case 'DESKTOP_NOT_CONNECTED':
-      return { title: 'EEV Desktop is not connected yet', next: 'Keep EEV Workforce Desktop open on this computer and click “Connect EEV Desktop” in the banner above, then wait a few seconds.' };
+      return { title: 'E2V Desktop is not connected yet', next: 'Keep E2V Workforce Desktop open on this computer and click “Connect E2V Desktop” in the banner above, then wait a few seconds.' };
     case 'DESKTOP_HEARTBEAT_STALE':
-      return { title: 'EEV Desktop has not responded for a while', next: 'Open EEV Workforce Desktop on this computer and wait a few seconds. If it stays like this, click “Connect EEV Desktop” in the banner above.' };
+      return { title: 'E2V Desktop has not responded for a while', next: 'Open E2V Workforce Desktop on this computer and wait a few seconds. If it stays like this, click “Connect E2V Desktop” in the banner above.' };
     case 'DESKTOP_USER_MISMATCH':
-      return { title: 'EEV Desktop on this computer belongs to another account', next: 'Click “Connect EEV Desktop” in the banner above to connect it to your account, or sign in to the portal with the account it was set up for.' };
+      return { title: 'E2V Desktop on this computer belongs to another account', next: 'Click “Connect E2V Desktop” in the banner above to connect it to your account, or sign in to the portal with the account it was set up for.' };
     default:
       return null;
   }
+}
+
+type SectionQueryState = {
+  isPending: boolean;
+  isError: boolean;
+  data?: unknown;
+  refetch: () => unknown;
+};
+
+/** True while a query has produced no data at all (first load or failed
+ * first load) — sections must show Loading/error then, never a false
+ * empty state, "all caught up", or zero values. Stale data from an
+ * earlier success is real data and keeps rendering. */
+function queryHasNoData(query: SectionQueryState): boolean {
+  return query.data === undefined && (query.isPending || query.isError);
+}
+
+function QueryStateNotice({ query, label }: { query: SectionQueryState; label: string }) {
+  if (!queryHasNoData(query)) return null;
+  if (query.isPending) return <p role="status" className="dashboard-empty">Loading {label}…</p>;
+  return (
+    <div role="alert" className="status error status-action-row">
+      <span>{label.charAt(0).toUpperCase() + label.slice(1)} could not be loaded.</span>
+      <button type="button" className="secondary-button" onClick={() => void query.refetch()}>Retry</button>
+    </div>
+  );
 }
 
 export function EmployeeWorkspaceDashboard({
@@ -165,10 +191,41 @@ export function EmployeeWorkspaceDashboard({
     retry: false,
   });
 
+  // Loading speed (21 Dec 2026): har PHP call ka base time live par
+  // ~0.65s hai (khaali /ready bhi), aur dashboard khulte hi ~23 calls
+  // ek saath jaati thi — shared-hosting workers par line lag jaati thi,
+  // isliye data der se dikhta tha. Neeche wale secondary widgets
+  // (meetings/leave/holidays/notices/weekly score) pehle burst me nahi
+  // jayenge: primary data (dashboard/session/activity) settle hote hi
+  // idle time me load honge. Cache me data hai to turant dikhega,
+  // enabled band hone se cached data gayab nahi hota.
+  const [secondaryReady, setSecondaryReady] = useState(false);
+  const dashboardSettled = dashboardQuery.isSuccess || dashboardQuery.isError;
+  useEffect(() => {
+    if (secondaryReady) return undefined;
+    if (!dashboardSettled) {
+      // Primary slow ho to bhi secondary hamesha ke liye atke nahi.
+      const fallback = window.setTimeout(() => setSecondaryReady(true), 4_000);
+      return () => window.clearTimeout(fallback);
+    }
+    const idle = typeof window.requestIdleCallback === 'function'
+      ? window.requestIdleCallback(() => setSecondaryReady(true), { timeout: 1_500 })
+      : window.setTimeout(() => setSecondaryReady(true), 0);
+    return () => {
+      if (typeof window.cancelIdleCallback === 'function' && typeof idle === 'number') window.cancelIdleCallback(idle);
+      window.clearTimeout(idle as number);
+    };
+  }, [dashboardSettled, secondaryReady]);
+
   const daysQuery = useQuery({
     queryKey: ['employee-dashboard-days', weekFrom, todayStr],
     queryFn: () => api<{ data?: unknown }>(`/api/v1/attendance/me/days?from=${weekFrom}&to=${todayStr}&per_page=31`),
-    staleTime: 60_000,
+    // Dashboard par wapas aate hi hamesha fresh session state lao, lekin
+    // cached data tab tak dikhta rahe — Offline / 00:00 kabhi flash na ho
+    // jab clock-in chal raha ho.
+    staleTime: 0,
+    gcTime: 60 * 60_000,
+    refetchOnMount: 'always',
     refetchInterval: (query) => {
       const response = query.state.data as { data?: unknown } | undefined;
       // Any day, not just today: an open session that crossed midnight
@@ -178,6 +235,7 @@ export function EmployeeWorkspaceDashboard({
       return hasOpenSession ? 30_000 : 120_000;
     },
     refetchIntervalInBackground: false,
+    retry: false,
   });
 
   const timerQuery = useQuery({
@@ -186,48 +244,58 @@ export function EmployeeWorkspaceDashboard({
     staleTime: 30_000,
     refetchInterval: 45_000,
     refetchIntervalInBackground: false,
+    retry: false,
   });
 
   const projectsQuery = useQuery({
     queryKey: ['employee-dashboard-projects'],
     queryFn: () => api<ProjectDashboardPayload>('/api/v1/project-dashboard/employee'),
+    enabled: secondaryReady,
     staleTime: 120_000,
+    retry: false,
   });
 
   const meetingsQuery = useQuery({
     queryKey: ['employee-dashboard-meetings', todayStr],
     queryFn: () => api<MeetingsPayload>(`/api/v1/meetings?from=${istDate(-1)}&to=${istDate(14)}&timezone=Asia%2FKolkata`),
-    staleTime: 120_000,
+    enabled: secondaryReady,
+    staleTime: 300_000,
+    retry: false,
   });
 
   const notificationsQuery = useQuery({
     queryKey: ['employee-dashboard-notifications'],
     queryFn: () => api<NotificationsPayload>('/api/v1/notifications?per_page=8'),
+    enabled: secondaryReady,
     // Poll so a near-real-time idle alert appears on the dashboard
     // without a manual refresh (2026-12-14: idle alert never showed).
-    staleTime: 10_000,
-    refetchInterval: 15_000,
+    staleTime: 30_000,
+    refetchInterval: 60_000,
     refetchIntervalInBackground: false,
+    retry: false,
   });
 
   const leaveBalancesQuery = useQuery({
     queryKey: ['employee-dashboard-leave-balances'],
     queryFn: () => api<{ data?: Record<string, unknown>[] }>('/api/v1/leave/balances'),
-    staleTime: 120_000,
+    enabled: secondaryReady,
+    staleTime: 300_000,
     retry: false,
   });
 
   const holidaysQuery = useQuery({
     queryKey: ['employee-dashboard-holidays'],
     queryFn: () => api<{ data?: Record<string, unknown>[] }>('/api/v1/hr/holidays?per_page=10'),
-    staleTime: 300_000,
+    enabled: secondaryReady,
+    staleTime: 3_600_000,
     retry: false,
   });
 
   const noticesQuery = useQuery({
     queryKey: ['employee-dashboard-notices'],
     queryFn: () => api<{ data?: Record<string, unknown>[] }>('/api/v1/notices?per_page=5'),
-    staleTime: 120_000,
+    enabled: secondaryReady,
+    staleTime: 300_000,
     retry: false,
   });
 
@@ -240,14 +308,14 @@ export function EmployeeWorkspaceDashboard({
   const desktopBlock = desktopReady ? null : desktopClockInBlockHelp(desktopReadinessCode, desktopReadiness);
   const desktopReadinessMessage = desktopBlock
     ? `${desktopBlock.title}. ${desktopBlock.next}`
-    : desktopReadiness.message ?? 'EEV Workforce Desktop must be installed, paired, open, and connected before you can clock in.';
+    : desktopReadiness.message ?? 'E2V Workforce Desktop must be installed, paired, open, and connected before you can clock in.';
 
   // Org-wide office hours: after hours, an open session is overtime work.
   const officeHoursQuery = useQuery({
     queryKey: ['office-hours'],
     queryFn: () => api<{ data?: { configured?: boolean; start?: string; end?: string; timezone?: string; is_after_hours?: boolean } }>('/api/v1/office-hours'),
-    staleTime: 60_000,
-    refetchInterval: 60_000,
+    // Office hours din me badalte nahi: 5 minute cache, koi polling nahi.
+    staleTime: 300_000,
     retry: false,
   });
   const officeHours = officeHoursQuery.data?.data;
@@ -264,10 +332,41 @@ export function EmployeeWorkspaceDashboard({
 
   const days = useMemo(() => attendanceDaysFromResponse(daysQuery.data?.data), [daysQuery.data?.data]);
   const todayRecord = useMemo(() => days.find((d) => d.work_date === todayStr) ?? null, [days, todayStr]);
-  const activeSession = useMemo(
+  const serverActiveSession = useMemo(
     () => days.flatMap((d) => d.sessions).find((s) => s.check_in_at_utc !== null && s.check_out_at_utc === null) ?? null,
     [days],
   );
+  // Last known open session, yaad rakho: dusre page se dashboard par
+  // wapas aane / slow load par jab tak server confirm na kare, Present +
+  // chalta timer hi dikhega — Offline / 00:00 nahi. Server success par
+  // open session na mile to yaad saaf (clock-out ho chuka hai).
+  const openSessionStorageKey = `e2v-open-session-${userId}`;
+  const [rememberedSession] = useState(() => {
+    try {
+      const raw = window.localStorage.getItem(openSessionStorageKey);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as { id?: unknown; check_in_at_utc?: unknown; breaks?: unknown };
+      if (typeof parsed.id !== 'number' || typeof parsed.check_in_at_utc !== 'string') return null;
+      return {
+        id: parsed.id,
+        check_in_at_utc: parsed.check_in_at_utc,
+        check_out_at_utc: null,
+        breaks: Array.isArray(parsed.breaks) ? parsed.breaks as Array<{ id: number; started_at_utc: string | null; ended_at_utc: string | null }> : [],
+      };
+    } catch {
+      return null;
+    }
+  });
+  useEffect(() => {
+    try {
+      if (serverActiveSession) {
+        window.localStorage.setItem(openSessionStorageKey, JSON.stringify(serverActiveSession));
+      } else if (daysQuery.isSuccess) {
+        window.localStorage.removeItem(openSessionStorageKey);
+      }
+    } catch { /* storage unavailable: server state still drives the UI */ }
+  }, [serverActiveSession, daysQuery.isSuccess, openSessionStorageKey]);
+  const activeSession = serverActiveSession ?? (daysQuery.isSuccess ? null : rememberedSession);
   const latestSession = activeSession ?? todayRecord?.sessions[todayRecord.sessions.length - 1] ?? null;
   // Outside office hours an open session is overtime work — on BOTH sides
   // of the shift. The session counts as overtime when it STARTED outside
@@ -291,8 +390,8 @@ export function EmployeeWorkspaceDashboard({
   const dailyActivityQuery = useQuery({
     queryKey: ['employee-daily-activity', userId, todayStr],
     queryFn: () => api<DailyActivityPayload>(`/api/v1/attendance/me/days/${todayStr}/work-mode-summary`),
-    staleTime: activeSession ? 5_000 : 20_000,
-    refetchInterval: activeSession ? 10_000 : 120_000,
+    staleTime: activeSession ? 10_000 : 20_000,
+    refetchInterval: activeSession ? 30_000 : 120_000,
     refetchIntervalInBackground: false,
     retry: false,
   });
@@ -300,9 +399,8 @@ export function EmployeeWorkspaceDashboard({
   const presenceQuery = useQuery({
     queryKey: ['employee-dashboard-desktop-presence', userId, workspaceId],
     queryFn: () => api<{ data?: { device_id?: number | null; device_name?: string; connection_state?: string; work_state?: string; today_active_seconds?: number; today_idle_seconds?: number; today_productivity_percent?: number | null; last_heartbeat_at_utc?: string | null; current_idle_seconds?: number | null; current_idle_since_utc?: string | null }[] }>('/api/v1/desktop/presence?per_page=5'),
-    // 10s, aligned with the daily-activity poll, so the live idle
-    // banner appears within seconds of the threshold crossing.
-    refetchInterval: 10_000,
+    // 30s: idle banner ke liye kaafi, PHP workers par aadha bojh.
+    refetchInterval: 30_000,
     refetchIntervalInBackground: false,
     retry: false,
   });
@@ -311,8 +409,8 @@ export function EmployeeWorkspaceDashboard({
     queryKey: ['employee-current-work-mode', activeSession?.id ?? null],
     enabled: Boolean(activeSession?.id),
     queryFn: () => api<{ data?: { mode?: 'SYSTEM_WORK' | 'NON_SYSTEM_WORK' } | null }>(`/api/v1/attendance/work-sessions/${activeSession!.id}/work-mode`),
-    staleTime: 15_000,
-    refetchInterval: activeSession ? 30_000 : false,
+    staleTime: 30_000,
+    refetchInterval: activeSession ? 60_000 : false,
     refetchIntervalInBackground: false,
     retry: false,
   });
@@ -327,7 +425,7 @@ export function EmployeeWorkspaceDashboard({
   const wfhRequestsQuery = useQuery({
     queryKey: ['employee-wfh-requests-clockin'],
     queryFn: () => api<{ data?: { status?: string; starts_at_utc?: string; ends_at_utc?: string }[] }>('/api/v1/wfh-requests?per_page=30'),
-    staleTime: 60_000,
+    staleTime: 120_000,
     retry: false,
   });
   const wfhApprovedNow = (Array.isArray(wfhRequestsQuery.data?.data) ? wfhRequestsQuery.data.data : [])
@@ -341,6 +439,10 @@ export function EmployeeWorkspaceDashboard({
   // Live updates (SSE) + polling fallback: the SSE stream only triggers early
   // refetches of the queries below. Every refetchInterval above stays exactly
   // as it was — if the stream is down, polling carries the dashboard alone.
+  // SSE disabled (2026-12-21 slow-loading fix): the stream held one PHP
+  // worker per open tab forever on shared hosting and invalidated 4 query
+  // keys every 15s, on top of the polling below. Polling alone carries
+  // the dashboard (10-15s), so the stream stays off.
   const liveStatus = useLiveUpdates(queryClient, [
     ['employee-daily-activity'],
     ['employee-dashboard-days'],
@@ -348,18 +450,8 @@ export function EmployeeWorkspaceDashboard({
     ['desktop-readiness-status'],
     ['employee-dashboard-desktop-presence'],
     ['employee-dashboard-notifications'],
-  ]);
+  ], { enabled: false });
 
-  // Monthly analytics for the weekly productivity score (audit #13b). The
-  // endpoint is new; retry:false so a not-yet-deployed backend fails quietly.
-  const monthlyQuery = useQuery({
-    queryKey: ['monthly-analytics', todayStr.slice(0, 7)],
-    queryFn: () => api<{ data?: unknown }>(`/api/v1/analytics/monthly?month=${todayStr.slice(0, 7)}`),
-    staleTime: 120_000,
-    refetchInterval: 120_000,
-    refetchIntervalInBackground: false,
-    retry: false,
-  });
   // Weekly productivity score (spec-gaps G1): dedicated per-employee
   // endpoint with a per-day breakdown and previous-week comparison. Falls
   // back to the monthly analytics weekly score when the endpoint is not
@@ -367,9 +459,21 @@ export function EmployeeWorkspaceDashboard({
   const weeklyScoreQuery = useQuery({
     queryKey: ['employee-weekly-score', todayStr],
     queryFn: () => api<{ data?: unknown }>('/api/v1/attendance/me/weekly-score'),
-    staleTime: 120_000,
-    refetchInterval: 120_000,
-    refetchIntervalInBackground: false,
+    enabled: secondaryReady,
+    staleTime: 300_000,
+    retry: false,
+  });
+  // Monthly analytics sirf weekly-score ka fallback hai (audit #13b) —
+  // pehle har dashboard load par ye bhari call bhi jaati thi chahe
+  // weekly score mil gaya ho. Ab sirf tab chalegi jab weekly endpoint
+  // fail ho ya score na de.
+  const weeklyScoreMissing = weeklyScoreQuery.isError
+    || (weeklyScoreQuery.isSuccess && asNumber(asRecord(weeklyScoreQuery.data?.data).score) === null);
+  const monthlyQuery = useQuery({
+    queryKey: ['monthly-analytics', todayStr.slice(0, 7)],
+    queryFn: () => api<{ data?: unknown }>(`/api/v1/analytics/monthly?month=${todayStr.slice(0, 7)}`),
+    enabled: secondaryReady && weeklyScoreMissing,
+    staleTime: 300_000,
     retry: false,
   });
   const weeklyScore = (() => {
@@ -410,16 +514,15 @@ export function EmployeeWorkspaceDashboard({
   const workSummaryQuery = useQuery({
     queryKey: ['employee-work-summary-draft', latestSession?.id ?? null],
     enabled: Boolean(latestSession?.id),
+    // Errors must surface: swallowing them showed a false empty draft
+    // that Save could write over the employee's real saved summary.
     queryFn: async () => {
-      try {
-        const res = await api<{ data?: { completed_work?: string; version?: number } }>(
-          `/api/v1/attendance/me/work-sessions/${latestSession!.id}/work-summary`,
-        );
-        return res.data ?? {};
-      } catch {
-        return {};
-      }
+      const res = await api<{ data?: { completed_work?: string; version?: number } }>(
+        `/api/v1/attendance/me/work-sessions/${latestSession!.id}/work-summary`,
+      );
+      return res.data ?? {};
     },
+    retry: false,
   });
 
   const summaryText = summaryDraft ?? String(workSummaryQuery.data?.completed_work ?? '');
@@ -488,7 +591,7 @@ export function EmployeeWorkspaceDashboard({
   // 12:13:37 by 15:11 IST on 2026-12-14.
   const targetWorkdaySeconds = shiftTargetSeconds(officeHours);
   const timerProgressRatio = Math.min(1, workdayElapsedSeconds / targetWorkdaySeconds);
-  const workdayTimerStatus = activeSession ? (activeBreak ? 'On break' : 'Working') : (workdayElapsedSeconds > 0 ? 'Clocked out' : 'Not started');
+  const workdayTimerStatus = activeSession ? (activeBreak ? 'On break' : 'Working') : queryHasNoData(daysQuery) ? (daysQuery.isPending ? 'Loading…' : 'Unavailable') : (workdayElapsedSeconds > 0 ? 'Clocked out' : 'Not started');
   const workdayTimerColor = activeSession && !activeBreak ? '#1f9d63' : activeBreak ? '#d98a1f' : '#73818a';
   const ringCircumference = 326.7;
 
@@ -564,7 +667,7 @@ export function EmployeeWorkspaceDashboard({
           const block = desktopClockInBlockHelp(freshReadiness.code, freshReadiness);
           throw new Error(block
             ? `Clock-in blocked — ${block.title}. ${block.next}`
-            : 'Clock-in blocked — EEV Workforce Desktop is not connected. Connect it from the desktop banner, then clock in.');
+            : 'Clock-in blocked — E2V Workforce Desktop is not connected. Connect it from the desktop banner, then clock in.');
         }
         let cachedLocation: Awaited<ReturnType<typeof getGeoLocation>> | undefined;
         const submitClockIn = async () => {
@@ -721,10 +824,14 @@ export function EmployeeWorkspaceDashboard({
         setActionNotice({ text: notice });
       }
       setNowMs(Date.now());
-      const attendanceRefreshed = await refreshAll();
-      if (!attendanceRefreshed) {
-        setActionNotice({ text: `${notice} The server saved the action, but attendance could not refresh. Reload the page to sync the latest status.` });
-      }
+      // Do not await the 6-call refresh: the server already saved the
+      // action, so the button/notice must settle immediately and the
+      // numbers catch up in the background (2026-12-21 slow fix).
+      void refreshAll().then((attendanceRefreshed) => {
+        if (!attendanceRefreshed) {
+          setActionNotice({ text: `${notice} The server saved the action, but attendance could not refresh. Reload the page to sync the latest status.` });
+        }
+      });
       // After-hours overtime logout: the session just closed, so the work
       // description collected at clock-out becomes the overtime request
       // sent to the Team Lead (fallback: direct manager).
@@ -841,8 +948,8 @@ export function EmployeeWorkspaceDashboard({
         await refreshAll();
       } else {
         setActionNotice({ text: nextMode === 'SYSTEM_WORK'
-          ? 'System Work selected for clock-in — EEV tracking will run after you click “Clock in”.'
-          : 'Non-System Work selected for clock-in — no EEV tracking will run; time will be manual Non-System Work.' });
+          ? 'System Work selected for clock-in — E2V tracking will run after you click “Clock in”.'
+          : 'Non-System Work selected for clock-in — no E2V tracking will run; time will be manual Non-System Work.' });
       }
     },
     onError: (err) => {
@@ -888,7 +995,12 @@ export function EmployeeWorkspaceDashboard({
   }).format(new Date());
 
   const workStateCode = String(workState.state ?? 'no_recorded_session');
-  const statusPill = activeBreak || workStateCode === 'on_break'
+  // Remembered open session hai to attendance unknown nahi hai —
+  // Present + chalta timer dikhao jab tak server kuch aur na kahe.
+  const attendanceUnknown = queryHasNoData(daysQuery) && !activeSession;
+  const statusPill = attendanceUnknown && !activeSession && !activeBreak
+    ? { label: daysQuery.isPending ? 'Loading…' : 'Status unavailable', color: '#7d8f89' }
+    : activeBreak || workStateCode === 'on_break'
     ? { label: 'On Break', color: '#2f80c4' }
     : activeSession || workStateCode === 'in_session'
       ? { label: 'Present', color: '#1f9d63' }
@@ -944,10 +1056,16 @@ export function EmployeeWorkspaceDashboard({
   // header shows the counted figure so the dashboard never contradicts
   // the API; the donut underneath still shows observed input.
   const countedProductivityPct = (() => {
-    const fromCompleted = Number(completedAct.productivity_percent);
-    if (Number.isFinite(fromCompleted)) return Math.round(fromCompleted);
-    const fromLive = Number(actSource.productivity_percent);
-    return Number.isFinite(fromLive) ? Math.round(fromLive) : null;
+    // asNumber, never Number(): while a session is still open the server
+    // sends completed activity.productivity_percent as null, and
+    // Number(null) === 0 pinned the pill to "0% Productive" all shift
+    // (21 Dec 2026 live report; companion showed the live 21% because
+    // DesktopTodaySummaryService checks !== null). Null means "no
+    // completed figure yet" — fall through to the live percent.
+    const fromCompleted = asNumber(completedAct.productivity_percent);
+    if (fromCompleted !== null) return Math.round(fromCompleted);
+    const fromLive = asNumber(actSource.productivity_percent);
+    return fromLive !== null ? Math.round(fromLive) : null;
   })();
   const breakdownProductivityPct = countedProductivityPct ?? liveProductivityPct;
   // Only the presence row for the verified readiness device may be
@@ -1080,12 +1198,14 @@ export function EmployeeWorkspaceDashboard({
           <small style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
             <span>
               {[
-                profile.employee_number ? `ID: ${String(profile.employee_number)}` : null,
+                profile.employee_number ? `Employee ID (easy TimePro ID): ${String(profile.employee_number)}` : null,
                 profile.department ? `Dept: ${String(profile.department)}` : null,
                 `Manager: ${
-                  profile.reporting_manager && typeof profile.reporting_manager === 'object'
-                    ? String((profile.reporting_manager as Record<string, unknown>).name ?? 'Not assigned')
-                    : (profile.reporting_manager ? String(profile.reporting_manager) : 'Not assigned')
+                  queryHasNoData(dashboardQuery)
+                    ? (dashboardQuery.isPending ? 'Loading…' : 'Unavailable')
+                    : profile.reporting_manager && typeof profile.reporting_manager === 'object'
+                      ? String((profile.reporting_manager as Record<string, unknown>).name ?? 'Not assigned')
+                      : (profile.reporting_manager ? String(profile.reporting_manager) : 'Not assigned')
                 }`,
                 profile.joining_date ? `DOJ: ${String(profile.joining_date)}` : null,
                 profile.probation_status
@@ -1179,8 +1299,8 @@ export function EmployeeWorkspaceDashboard({
       {desktopReady && !activeSession && (
         <div className="bn2" role="status" style={{ padding: '12px 18px' }}>
           <span className="f1">
-            <strong>EEV Desktop connected ✓ — ready to clock in.</strong>{' '}
-            Selected: <strong>{activityMode === 'SYSTEM_WORK' ? 'System Work (EEV tracking will run)' : 'Non-System Work (no tracking)'}</strong>
+            <strong>E2V Desktop connected ✓ — ready to clock in.</strong>{' '}
+            Selected: <strong>{activityMode === 'SYSTEM_WORK' ? 'System Work (E2V tracking will run)' : 'Non-System Work (no tracking)'}</strong>
             {' · '}<strong>{effectiveWorkMode === 'office' ? 'Office' : 'Remote / WFH'}</strong>.
             {activityMode === 'SYSTEM_WORK'
               ? ' Click “Clock in” and tracking starts automatically within about 10 seconds.'
@@ -1233,6 +1353,7 @@ export function EmployeeWorkspaceDashboard({
             </h3>
             <span className="pill" style={{ '--c': statusPill.color } as CSSProperties}><i />{statusPill.label}</span>
           </div>
+          {attendanceUnknown ? <QueryStateNotice query={daysQuery} label="attendance status" /> : (<>
           <div className="er">
             <span className="kt2" style={{ width: 34, height: 34 }}><PortalIcon name="ok" size={17} /></span>
             <span className="f1"><b>Check-in</b><small>{profile.current_office ? String(profile.current_office) : 'Portal'}</small></span>
@@ -1246,13 +1367,14 @@ export function EmployeeWorkspaceDashboard({
           <div className="er">
             <span className="kt2" style={{ width: 34, height: 34 }}><PortalIcon name="shield" size={17} /></span>
             <span className="f1"><b>Biometric Status</b></span>
-            <b style={{ color: '#5ee0a0' }}>{biometricStatus}</b>
+            <b style={{ color: '#5ee0a0' }}>{queryHasNoData(dashboardQuery) ? (dashboardQuery.isPending ? 'Loading…' : 'Unavailable') : biometricStatus}</b>
           </div>
           <div className="er">
             <span className="kt2" style={{ width: 34, height: 34 }}><PortalIcon name="mon" size={17} /></span>
             <span className="f1"><b>Portal Status</b></span>
             <b style={{ color: activeSession ? '#5ee0a0' : 'var(--mu)' }}>{activeSession ? 'Active ✓' : 'Idle'}</b>
           </div>
+          </>)}
           <div className="er" style={{ borderTop: '1px solid var(--ln)', flexWrap: 'wrap', gap: 8 }}>
             <b style={{ marginRight: 'auto', whiteSpace: 'nowrap' }}>Work Mode:</b>
             <button type="button" disabled={!officeId} title={!officeId ? 'No office geofence assigned — using WFH' : undefined} className={`chp ${effectiveWorkMode === 'office' ? 'on' : ''}`} onClick={() => chooseWorkMode('office')}>
@@ -1267,7 +1389,11 @@ export function EmployeeWorkspaceDashboard({
                   ? 'Office: inside office hours your location must be inside the office geofence to clock in and track.'
                   : wfhApprovedNow
                     ? 'Remote / WFH: your WFH approval covers right now, so Remote/WFH is selected — no office location needed.'
-                    : 'Remote / WFH: inside office hours this needs an approved WFH request covering right now, otherwise clock-in/tracking is blocked. After office hours, work from anywhere counts as overtime.'}
+                    : queryHasNoData(wfhRequestsQuery)
+                      ? (wfhRequestsQuery.isPending
+                        ? 'Remote / WFH: checking whether a WFH approval covers right now…'
+                        : 'Remote / WFH: your WFH approval status could not be loaded — clock-in will confirm it with the server.')
+                      : 'Remote / WFH: inside office hours this needs an approved WFH request covering right now, otherwise clock-in/tracking is blocked. After office hours, work from anywhere counts as overtime.'}
               </small>
             )}
           </div>
@@ -1302,15 +1428,19 @@ export function EmployeeWorkspaceDashboard({
               </svg>
               <div className="dc">
                 <small>Elapsed Time</small>
-                <b style={{ fontSize: 17 }}>{formatSecondsClock(workdayElapsedSeconds)}</b>
-                <small>of {formatSecondsClock(targetWorkdaySeconds)} shift</small>
+                <b style={{ fontSize: 17 }}>{attendanceUnknown ? (daysQuery.isPending ? 'Loading…' : 'Unavailable') : formatSecondsClock(workdayElapsedSeconds)}</b>
+                <small>{queryHasNoData(officeHoursQuery) ? (officeHoursQuery.isPending ? 'Loading shift length…' : 'Shift length unavailable') : `of ${formatSecondsClock(targetWorkdaySeconds)} shift`}</small>
               </div>
             </div>
             <div className="f1" style={{ minWidth: 118 }}>
               <small>Task tracking</small>
-              <b style={{ display: 'block', marginBottom: 8 }}>{activeProjectName}</b>
-              <small>Current Task</small>
-              <b style={{ display: 'block' }}>{activeTaskName}</b>
+              {queryHasNoData(timerQuery) || queryHasNoData(projectsQuery) ? (
+                <QueryStateNotice query={queryHasNoData(timerQuery) ? timerQuery : projectsQuery} label="task tracking" />
+              ) : (<>
+                <b style={{ display: 'block', marginBottom: 8 }}>{activeProjectName}</b>
+                <small>Current Task</small>
+                <b style={{ display: 'block' }}>{activeTaskName}</b>
+              </>)}
             </div>
           </div>
           <div className="etb">
@@ -1340,6 +1470,7 @@ export function EmployeeWorkspaceDashboard({
               <PortalIcon name="ok" size={15} /> End Work
             </button>
           </div>
+          <QueryStateNotice query={officeHoursQuery} label="office hours" />
           <small style={{ display: 'block', marginTop: 10 }}>Workday time starts at clock-in and pauses during breaks. Task time is tracked separately; start or resume task tracking from Tasks when ready.</small>
         </section>
 
@@ -1353,11 +1484,13 @@ export function EmployeeWorkspaceDashboard({
             </h3>
             {activeBreak && <span className="pill" style={{ '--c': '#2f80c4' } as CSSProperties}><i />Active</span>}
           </div>
+          {queryHasNoData(dashboardQuery) ? <QueryStateNotice query={dashboardQuery} label="break summary" /> : (<>
           <div className="gv" style={{ margin: '10px 0 14px' }}>
             <small>Break Time</small>
             <b style={{ fontSize: 24 }}>{formatSecondsClock(displayBreakSeconds)} / {formatSecondsClock(breakAllowed * 60)}</b>
           </div>
           <span className="bar"><i style={{ width: `${breakPercent}%` }} /></span>
+          </>)}
           <div className="etb" style={{ gridTemplateColumns: '1fr', marginTop: 18 }}>
             <button
               type="button"
@@ -1399,7 +1532,7 @@ export function EmployeeWorkspaceDashboard({
             >
               <PortalIcon name="mon" size={22} />
               <div>System Work</div>
-              <small>EEV tracking will run</small>
+              <small>E2V tracking will run</small>
             </button>
             <button
               type="button"
@@ -1413,24 +1546,28 @@ export function EmployeeWorkspaceDashboard({
               <small>No tracking — manual time</small>
             </button>
           </div>
+          {activeSession && queryHasNoData(currentWorkModeQuery) && <QueryStateNotice query={currentWorkModeQuery} label="current work activity mode" />}
           <small style={{ display: 'block', marginTop: 10 }}>
-            {activityMode === 'SYSTEM_WORK'
-              ? 'System Work selected: after clock-in, EEV Desktop tracking (active/idle) will run automatically.'
-              : 'Non-System Work selected: EEV tracking will NOT run; this time is recorded as manual Non-System Work. Switch to System Work to track.'}
+            {activeSession && queryHasNoData(currentWorkModeQuery)
+              ? 'Your current work activity mode is not confirmed yet — the selection above may not match the server until it loads.'
+              : activityMode === 'SYSTEM_WORK'
+              ? 'System Work selected: after clock-in, E2V Desktop tracking (active/idle) will run automatically.'
+              : 'Non-System Work selected: E2V tracking will NOT run; this time is recorded as manual Non-System Work. Switch to System Work to track.'}
           </small>
           <div className="ch" style={{ marginTop: 12, fontSize: 12, borderRadius: 14 }}>
             {desktopReady ? (
               <div>
-                <b>Desktop ({presenceDevice?.device_name ?? 'EEV Workforce Desktop'})</b>: Connected · {activeSession ? formatEnumText(activityMode.toLowerCase()) : 'Ready to clock in'}
+                <b>Desktop ({presenceDevice?.device_name ?? 'E2V Workforce Desktop'})</b>: Connected · {activeSession ? formatEnumText(activityMode.toLowerCase()) : 'Ready to clock in'}
                 {presenceDevice?.work_state ? <> · {formatEnumText(presenceDevice.work_state)}</> : null}
                 {liveProductivityPct !== null ? <span style={{ color: '#5ee0a0', fontWeight: 700 }}> · {liveProductivityPct}% observed input</span> : null}
               </div>
             ) : (
               <div>
-                <b>Desktop not connected</b>: {desktopBlock ? `${desktopBlock.title}. ${desktopBlock.next}` : 'EEV Workforce Desktop must be installed, paired, open, and connected before either work mode can clock in.'}
+                <b>Desktop not connected</b>: {desktopBlock ? `${desktopBlock.title}. ${desktopBlock.next}` : 'E2V Workforce Desktop must be installed, paired, open, and connected before either work mode can clock in.'}
               </div>
             )}
-            <small style={{ display: 'block', marginTop: 6 }}>Clock-in needs EEV Desktop set up once and open on this computer.</small>
+            {desktopReady && queryHasNoData(presenceQuery) && <QueryStateNotice query={presenceQuery} label="desktop presence" />}
+            <small style={{ display: 'block', marginTop: 6 }}>Clock-in needs E2V Desktop set up once and open on this computer.</small>
           </div>
         </section>
       </div>
@@ -1446,6 +1583,8 @@ export function EmployeeWorkspaceDashboard({
               </span>
             </h3>
           </div>
+          {attendanceUnknown && <QueryStateNotice query={daysQuery} label="today's attendance session" />}
+          {latestSession && queryHasNoData(workSummaryQuery) && <QueryStateNotice query={workSummaryQuery} label="your saved work summary" />}
           <textarea
             className="esum"
             maxLength={1000}
@@ -1459,7 +1598,7 @@ export function EmployeeWorkspaceDashboard({
               <button
                 type="button"
                 className="xb"
-                disabled={!latestSession || workSummaryMutation.isPending}
+                disabled={!latestSession || workSummaryMutation.isPending || queryHasNoData(workSummaryQuery)}
                 onClick={() => workSummaryMutation.mutate(false)}
               >
                 <PortalIcon name="doc" size={14} /> Save Draft
@@ -1467,7 +1606,7 @@ export function EmployeeWorkspaceDashboard({
               <button
                 type="button"
                 className="xb p"
-                disabled={!latestSession || workSummaryMutation.isPending || summaryText.trim().length === 0}
+                disabled={!latestSession || workSummaryMutation.isPending || queryHasNoData(workSummaryQuery) || summaryText.trim().length === 0}
                 onClick={() => workSummaryMutation.mutate(true)}
               >
                 <PortalIcon name="plane" size={14} /> Submit
@@ -1485,6 +1624,7 @@ export function EmployeeWorkspaceDashboard({
               </span>
             </h3>
           </div>
+          {queryHasNoData(dashboardQuery) ? <QueryStateNotice query={dashboardQuery} label="TCR summary" /> : (<>
           <div className="er">
             <span className="kt2" style={{ width: 34, height: 34 }}><PortalIcon name="clock" size={17} /></span>
             <span className="f1"><b>Allocated Time</b></span>
@@ -1499,6 +1639,7 @@ export function EmployeeWorkspaceDashboard({
             <b className="f1">TCR Status</b>
             <span className="pill" style={{ '--c': '#d98a1f' } as CSSProperties}><i />{tcrStatusLabel}</span>
           </div>
+          </>)}
           <div className="etb">
             <Link className="xb" to="/tcr"><PortalIcon name="doc" size={14} /> Edit TCR</Link>
             <Link className="xb p" to="/tcr"><PortalIcon name="plane" size={14} /> Open TCR</Link>
@@ -1523,7 +1664,7 @@ export function EmployeeWorkspaceDashboard({
             )}
           </div>
           <small style={{ display: 'block', marginBottom: 8, opacity: 0.75 }}>
-            {liveStatus === 'live' ? '● Live updates — numbers refresh as activity arrives' : 'Auto-refresh every 10s · live stream reconnecting'}
+            {liveStatus === 'live' ? '● Live updates — numbers refresh as activity arrives' : 'Auto-refresh every 10s'}
           </small>
           {currentIdleSeconds !== null && (
             <p
@@ -1537,6 +1678,12 @@ export function EmployeeWorkspaceDashboard({
               <b>Currently idle</b> — no keyboard/mouse input for {fmtSecOrMin(currentIdleSeconds)} ({currentIdleSeconds}s).
               {' '}Idle today so far: {fmtSecOrMin(Math.max(idleSec, currentIdleSeconds))}.
             </p>
+          )}
+          {queryHasNoData(dailyActivityQuery) && queryHasNoData(dashboardQuery) ? (
+            <QueryStateNotice query={dailyActivityQuery} label="activity breakdown" />
+          ) : (<>
+          {queryHasNoData(dailyActivityQuery) && (
+            <QueryStateNotice query={dailyActivityQuery} label="live activity (showing workspace overview figures)" />
           )}
           <DonutChart
             compact
@@ -1585,10 +1732,11 @@ export function EmployeeWorkspaceDashboard({
           </div>
           {policyUnverifiedSec > 0 && (
             <p role="status" style={{ margin: '10px 4px 0', color: '#a66a13', fontSize: 12, lineHeight: 1.5 }}>
-              EEV observed {fmtSecOrMin(sysSec)} active and {fmtSecOrMin(idleSec)} idle. HRMS has not counted {fmtSecOrMin(policyUnverifiedSec)} under attendance policy
+              E2V observed {fmtSecOrMin(sysSec)} active and {fmtSecOrMin(idleSec)} idle. HRMS has not counted {fmtSecOrMin(policyUnverifiedSec)} under attendance policy
               {policyExclusionReasonLabels.length > 0 ? ` (${policyExclusionReasonLabels.join(', ')}).` : '.'}
             </p>
           )}
+          </>)}
         </section>
 
         <section className="c">
@@ -1599,9 +1747,9 @@ export function EmployeeWorkspaceDashboard({
                 Weekly Hours / Attendance
               </span>
             </h3>
-            <small>Total: <b>{formatMinutesCompact(weeklyTotalMins)}</b></small>
+            {!attendanceUnknown && <small>Total: <b>{formatMinutesCompact(weeklyTotalMins)}</b></small>}
           </div>
-          <WeeklyHoursBars days={weeklyBars} />
+          {attendanceUnknown ? <QueryStateNotice query={daysQuery} label="weekly attendance" /> : <WeeklyHoursBars days={weeklyBars} />}
           {weeklyScore !== null && (
             <p style={{ marginTop: 10 }}>Weekly productivity score: <b>{weeklyScore.score}%</b>
               {weeklyScore.weekStart && weeklyScore.weekEnd ? <small> ({weeklyScore.weekStart} – {weeklyScore.weekEnd})</small> : null}
@@ -1614,6 +1762,16 @@ export function EmployeeWorkspaceDashboard({
                 {weeklyScore.workedDays !== null ? <> · {weeklyScore.workedDays} worked {weeklyScore.workedDays === 1 ? 'day' : 'days'}</> : null}
               </small>
             </p>
+          )}
+          {weeklyScore === null && (queryHasNoData(weeklyScoreQuery) || queryHasNoData(monthlyQuery)) && (
+            (weeklyScoreQuery.isPending || monthlyQuery.isPending) && !weeklyScoreQuery.isError && !monthlyQuery.isError
+              ? <p role="status" className="dashboard-empty">Loading weekly productivity score…</p>
+              : (
+                <div role="alert" className="status error status-action-row">
+                  <span>Weekly productivity score could not be loaded.</span>
+                  <button type="button" className="secondary-button" onClick={() => { void weeklyScoreQuery.refetch(); void monthlyQuery.refetch(); }}>Retry</button>
+                </div>
+              )
           )}
           <Link className="vd-link" to="/monthly-analytics">Monthly analytics →</Link>
         </section>
@@ -1662,14 +1820,15 @@ export function EmployeeWorkspaceDashboard({
           </div>
           <div className="sg" style={{ marginBottom: 10, width: '100%' }}>
             <button type="button" style={{ flex: 1 }} className={queueTab === 'meetings' ? 'on' : ''} onClick={() => setQueueTab('meetings')}>
-              Meetings ({meetingsList.length})
+              Meetings ({queryHasNoData(meetingsQuery) ? '…' : meetingsList.length})
             </button>
             <button type="button" style={{ flex: 1 }} className={queueTab === 'tasks' ? 'on' : ''} onClick={() => setQueueTab('tasks')}>
-              Tasks ({pendingTasks.length})
+              Tasks ({queryHasNoData(projectsQuery) ? '…' : pendingTasks.length})
             </button>
           </div>
           {queueTab === 'meetings' ? (
-            meetingsList.length === 0 ? (
+            queryHasNoData(meetingsQuery) ? <QueryStateNotice query={meetingsQuery} label="meetings" />
+            : meetingsList.length === 0 ? (
               <p className="dashboard-empty">No upcoming or recent meetings scheduled in this window.</p>
             ) : (
               meetingsList.slice(0, 4).map((m, i) => (
@@ -1683,7 +1842,8 @@ export function EmployeeWorkspaceDashboard({
                 </div>
               ))
             )
-          ) : pendingTasks.length === 0 ? (
+          ) : queryHasNoData(projectsQuery) ? <QueryStateNotice query={projectsQuery} label="assigned tasks" />
+          : pendingTasks.length === 0 ? (
             <p className="dashboard-empty">No pending assigned project tasks at the moment.</p>
           ) : (
             pendingTasks.slice(0, 4).map((t, i) => (
@@ -1709,12 +1869,17 @@ export function EmployeeWorkspaceDashboard({
             </h3>
             <Link className="vd-link" to="/notifications">View All →</Link>
           </div>
-          {notificationsList.length === 0 && pendingReqItems.length === 0 ? (
+          {queryHasNoData(notificationsQuery) ? <QueryStateNotice query={notificationsQuery} label="notifications" />
+          : notificationsList.length === 0 && pendingReqItems.length === 0 ? (
+            queryHasNoData(dashboardQuery) ? <QueryStateNotice query={dashboardQuery} label="pending request updates" />
+            : (
             <p className="dashboard-empty">
               {unread > 0 ? `${unread} unread update(s) in Notifications.` : 'You are all caught up — no pending alerts.'}
             </p>
+            )
           ) : (
             <>
+              {queryHasNoData(dashboardQuery) && <QueryStateNotice query={dashboardQuery} label="pending request updates" />}
               {pendingReqItems.map((req) => (
                 <div className="li" key={req.label} style={{ '--c': req.color } as CSSProperties}>
                   <span className="dot"><i /></span>
@@ -1753,12 +1918,8 @@ export function EmployeeWorkspaceDashboard({
             </h3>
             <Link className="vd-link" to="/leave">Apply Leave →</Link>
           </div>
-          {leaveBalancesQuery.isError ? (
-            <div role="alert" className="status error" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-              <span>Leave balances unavailable.</span>
-              <button type="button" className="secondary-button" onClick={() => void leaveBalancesQuery.refetch()}>Retry</button>
-            </div>
-          ) : leaveBalancesList.length === 0 ? (
+          {queryHasNoData(leaveBalancesQuery) ? <QueryStateNotice query={leaveBalancesQuery} label="leave balances" />
+          : leaveBalancesList.length === 0 ? (
             <p className="dashboard-empty">No leave balance records available yet.</p>
           ) : (
             leaveBalancesList.slice(0, 5).map((b, idx) => (
@@ -1777,7 +1938,8 @@ export function EmployeeWorkspaceDashboard({
               <strong style={{ fontSize: '0.88rem' }}>Upcoming Holidays</strong>
               <Link className="vd-link" to="/leave-calendar">Calendar →</Link>
             </div>
-            {holidaysList.length === 0 ? (
+            {queryHasNoData(holidaysQuery) ? <QueryStateNotice query={holidaysQuery} label="upcoming holidays" />
+            : holidaysList.length === 0 ? (
               <p className="dashboard-empty">No upcoming holidays scheduled.</p>
             ) : (
               holidaysList.map((h, idx) => (
@@ -1803,7 +1965,8 @@ export function EmployeeWorkspaceDashboard({
             </h3>
             <Link className="vd-link" to="/policies">Policies &amp; Notices →</Link>
           </div>
-          {assignedProjectsList.length === 0 ? (
+          {queryHasNoData(projectsQuery) ? <QueryStateNotice query={projectsQuery} label="assigned projects" />
+          : assignedProjectsList.length === 0 ? (
             <p className="dashboard-empty">No active projects allocated.</p>
           ) : (
             assignedProjectsList.slice(0, 3).map((p, idx) => (
@@ -1817,7 +1980,8 @@ export function EmployeeWorkspaceDashboard({
               </div>
             ))
           )}
-          {noticesList.slice(0, 2).map((n, idx) => (
+          {queryHasNoData(noticesQuery) && <QueryStateNotice query={noticesQuery} label="company notices" />}
+          {!queryHasNoData(noticesQuery) && noticesList.slice(0, 2).map((n, idx) => (
             <div className="li" key={`notice-${n.id ?? idx}`} style={{ '--c': '#d98a1f' } as CSSProperties}>
               <span className="dot"><i /></span>
               <span>
@@ -1827,19 +1991,12 @@ export function EmployeeWorkspaceDashboard({
               <Link className="chp" to="/policies">Read</Link>
             </div>
           ))}
-          <div className="li" style={{ '--c': '#1f9d63' } as CSSProperties}>
-            <span className="dot"><i /></span>
-            <span>
-              <b>KPI Performance</b>
-              <small>KPI rules pending Director approval — not live scoring yet</small>
-            </span>
-          </div>
         </section>
       </div>
 
       <div className="g2" style={{ marginTop: 14 }}>
-        <PerformanceRecordsWidget />
-        <UpcomingMeetingsWidget />
+        <PerformanceRecordsWidget enabled={secondaryReady} />
+        <UpcomingMeetingsWidget enabled={secondaryReady} />
       </div>
     </div>
   );

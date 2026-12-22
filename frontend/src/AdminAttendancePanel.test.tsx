@@ -130,7 +130,78 @@ describe('AdminAttendancePanel', () => {
     );
 
     expect(await screen.findByText('Bhardwaj (EMP-7)')).toBeTruthy();
-    expect(screen.getByText('verified')).toBeTruthy();
+    expect(screen.getByText('Verified')).toBeTruthy();
     expect(screen.getByText('127.0.0.1')).toBeTruthy();
+  });
+
+  it('bounds the From/To date pickers so an inverted range cannot be picked', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(
+      JSON.stringify({ data: [], meta: { current_page: 1, per_page: 25, total: 0, last_page: 1 } }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    ));
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <MemoryRouter initialEntries={['/attendance?tab=records&from=2026-12-01&to=2026-12-16']}>
+        <QueryClientProvider client={queryClient}>
+          <AdminAttendancePanel />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+    const from = screen.getByLabelText(/From/) as HTMLInputElement;
+    const to = screen.getByLabelText(/To/) as HTMLInputElement;
+    expect(from.value).toBe('2026-12-01');
+    expect(from.max).toBe('2026-12-16');
+    expect(to.value).toBe('2026-12-16');
+    expect(to.min).toBe('2026-12-01');
+  });
+
+  it('shows loading, not false zeroes, on the desktop and exceptions tabs while pending', () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise<Response>(() => {}));
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <MemoryRouter initialEntries={['/attendance?tab=desktop&from=2026-01-01&to=2026-01-02']}>
+        <QueryClientProvider client={queryClient}>
+          <AdminAttendancePanel />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+    expect(screen.getByText(/Loading blocked attempts/)).toBeTruthy();
+    expect(screen.getByText(/Loading heartbeat-loss closures/)).toBeTruthy();
+    expect(screen.getByText(/Loading invalid check-ins/)).toBeTruthy();
+    expect(screen.queryByText(/0 blocked attempt/)).toBeNull();
+    expect(screen.queryByText(/0 closure/)).toBeNull();
+    expect(screen.queryByText(/0 flagged check-in/)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Exceptions & TCR' }));
+    expect(screen.getByText(/Loading exceptions & TCR reports/)).toBeTruthy();
+    expect(screen.queryByText(/Attendance & Login\/Logout Exceptions \(0\)/)).toBeNull();
+  });
+
+  it('shows error with retry, not false zeroes or blank, on desktop, exceptions and profile tabs', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(
+      JSON.stringify({ message: 'Server error' }),
+      { status: 500, headers: { 'Content-Type': 'application/json' } },
+    ));
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <MemoryRouter initialEntries={['/attendance?tab=desktop&employee_id=7']}>
+        <QueryClientProvider client={queryClient}>
+          <AdminAttendancePanel />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText(/Unable to load blocked attempts/)).toBeTruthy();
+    expect(screen.getByText(/Unable to load heartbeat-loss closures/)).toBeTruthy();
+    expect(screen.getByText(/Unable to load invalid check-ins/)).toBeTruthy();
+    expect(screen.queryByText(/0 blocked attempt/)).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'Retry' }).length).toBeGreaterThanOrEqual(3);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Exceptions & TCR' }));
+    expect(await screen.findByText(/Failed to load exceptions & TCR reports/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Employee Profile' }));
+    expect(await screen.findByText(/Failed to load employee profile/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
   });
 });

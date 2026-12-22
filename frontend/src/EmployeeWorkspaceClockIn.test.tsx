@@ -76,7 +76,7 @@ describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
       connected: false,
       state: 'not_connected',
       code: 'DESKTOP_NOT_CONNECTED',
-      message: 'EEV Desktop is open but not connected to this portal yet. Click Connect EEV Desktop in the portal banner, then try again.',
+      message: 'E2V Desktop is open but not connected to this portal yet. Click Connect E2V Desktop in the portal banner, then try again.',
     });
 
     const queryClient = new QueryClient({
@@ -103,7 +103,7 @@ describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
       connected: true,
       state: 'connected',
       code: 'DESKTOP_CONNECTED',
-      message: 'EEV Desktop is connected.',
+      message: 'E2V Desktop is connected.',
     });
 
     const queryClient = new QueryClient({
@@ -129,7 +129,7 @@ describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
       state: 'connected',
       code: null,
       app_version: '0.1.23',
-      message: 'EEV Desktop is connected.',
+      message: 'E2V Desktop is connected.',
     });
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -142,10 +142,10 @@ describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
       </MemoryRouter>,
     );
     expect(await screen.findByText(
-      'Your EEV Desktop is an older version. Download the latest (0.1.26) and install it over the old one — your pairing and saved time stay.',
+      'Your E2V Desktop is an older version. Download the latest (0.1.29) and install it over the old one — your pairing and saved time stay.',
     )).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Download latest EEV Desktop (0.1.26)' })
-      .getAttribute('href')).toBe('/downloads/EEV-Workforce-Setup.exe');
+    expect(screen.getByRole('link', { name: 'Download latest E2V Desktop (0.1.29)' })
+      .getAttribute('href')).toBe('/downloads/E2V-Workforce-Setup.exe');
     await waitFor(() => {
       expect((screen.getByRole('button', { name: 'Clock in' }) as HTMLButtonElement).disabled).toBe(false);
     });
@@ -163,7 +163,7 @@ describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByText(/EEV observed 00:00:02 active and 00:05:01 idle/i)).toBeTruthy();
+    expect(await screen.findByText(/E2V observed 00:00:02 active and 00:05:01 idle/i)).toBeTruthy();
     expect(screen.getAllByRole('status').some((el) => el.textContent?.includes('Common shift unresolved'))).toBe(true);
   });
 
@@ -410,10 +410,10 @@ describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
       </MemoryRouter>,
     );
     await waitFor(() => {
-      expect(screen.getAllByText(/EEV Desktop is connected on another computer/i).length).toBeGreaterThan(0);
+      expect(screen.getAllByText(/E2V Desktop is connected on another computer/i).length).toBeGreaterThan(0);
     });
     expect((screen.getByRole('button', { name: 'Clock in' }) as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.queryByText(/EEV Desktop connected/i)).toBeNull();
+    expect(screen.queryByText(/E2V Desktop connected/i)).toBeNull();
   });
 
   it('shows the live idle banner with exact duration from the presence payload', async () => {
@@ -432,7 +432,7 @@ describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
       }
       if (url.includes('/api/v1/desktop/presence')) {
         return okJson({ data: [{
-          device_id: 24, device_name: 'EEV Workforce Desktop', connection_state: 'online',
+          device_id: 24, device_name: 'E2V Workforce Desktop', connection_state: 'online',
           work_state: 'system_idle', today_active_seconds: 2764, today_idle_seconds: 301,
           today_productivity_percent: 90, last_heartbeat_at_utc: new Date().toISOString(),
           current_idle_seconds: 301, current_idle_since_utc: idleSince,
@@ -523,6 +523,90 @@ describe('EmployeeWorkspaceDashboard Clock in desktop guard', () => {
     expect(screen.getByText(/Counted idle excludes approved\/policy-excluded time; observed idle 00:15:00/)).toBeTruthy();
     expect(screen.getByText('00:45:00 (2700s)')).toBeTruthy();
     expect(screen.getByText(/included in Productive Hours, excluded from Verified productive/)).toBeTruthy();
+  });
+
+  it('shows the live productivity percent while the session is open, never 0% from a null completed figure', async () => {
+    // 21 Dec 2026 live report: portal pill said "0% Productive" while
+    // the companion showed 21%. Mid-session the server sends completed
+    // activity.productivity_percent as null; Number(null) === 0 pinned
+    // the pill to 0 and never fell through to live_activity's percent.
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const okJson = (payload: unknown) => new Response(JSON.stringify(payload), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      });
+      if (url.includes('/api/v1/desktop/status')) {
+        return okJson({ data: { connected: true, state: 'connected', device_id: 24, max_age_seconds: 90, last_heartbeat_at_utc: new Date().toISOString() } });
+      }
+      if (url.includes('/work-mode-summary')) {
+        const workDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+        return okJson({ data: {
+          work_date: workDate,
+          activity: { productivity_percent: null },
+          live_activity: {
+            observed_system_active_seconds: 80,
+            observed_system_idle_seconds: 293,
+            observed_offline_seconds: 59,
+            observed_unclassified_seconds: 0,
+            break_seconds: 0,
+            declared_non_system_seconds: 0,
+            productivity_percent: 21,
+          },
+        } });
+      }
+      if (url.includes('/api/v1/attendance/me/days')) return okJson({ data: { data: [] } });
+      return okJson({ data: [] });
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <EmployeeWorkspaceDashboard name="Bhardwaj" userId={7} officeId={1} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText(/21% Productive/)).toBeTruthy();
+    expect(screen.queryByText(/0% Productive/)).toBeNull();
+  });
+
+  it('defers secondary widgets and never calls monthly analytics when the weekly score loads', async () => {
+    // 21 Dec 2026 loading-speed fix: dashboard khulte hi ~23 calls ek
+    // saath jaati thi. Secondary widgets primary data ke baad load
+    // honge, aur monthly analytics (sirf weekly fallback) tabhi
+    // chalegi jab weekly score na mile.
+    const seen: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      seen.push(url);
+      const okJson = (payload: unknown) => new Response(JSON.stringify(payload), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      });
+      if (url.includes('/api/v1/desktop/status')) {
+        return okJson({ data: { connected: true, state: 'connected', device_id: 24, max_age_seconds: 90, last_heartbeat_at_utc: new Date().toISOString() } });
+      }
+      if (url.includes('/api/v1/attendance/me/weekly-score')) {
+        return okJson({ data: { score: 82, productive_seconds: 3600, idle_seconds: 600, active_seconds: 3000, worked_days: 5 } });
+      }
+      if (url.includes('/api/v1/attendance/me/days')) return okJson({ data: { data: [] } });
+      return okJson({ data: [] });
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <EmployeeWorkspaceDashboard name="Bhardwaj" userId={7} officeId={1} />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+
+    // Secondary widget eventually loads (meetings), weekly score shows,
+    // and the heavy monthly analytics fallback is never called.
+    await waitFor(() => {
+      expect(seen.some((url) => url.includes('/api/v1/meetings'))).toBe(true);
+      expect(seen.some((url) => url.includes('/api/v1/attendance/me/weekly-score'))).toBe(true);
+    });
+    expect(seen.some((url) => url.includes('/api/v1/analytics/monthly'))).toBe(false);
   });
 
   it('never prints presence Online/System active while readiness is disconnected', async () => {

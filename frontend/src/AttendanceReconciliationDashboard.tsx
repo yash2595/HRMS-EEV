@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, api } from './api';
+import { formatEnumText } from './format';
 
 type Reconciliation = {
   id: number | null; attendance_day_id: number; employee_id: number; employee_name: string; work_date: string;
@@ -77,10 +78,10 @@ export function AttendanceReconciliationDashboard({ role }: { role?: string } = 
     <section className="glass-card employee-data-card"><h2>Daily reconciliation</h2>
       <p className="page-lead">Compare biometric attendance, completed computer sessions and submitted TCR. The server computes the status; an authorized HR reviewer records the final decision.</p>
       <div className="role-form role-filter-bar">
-        <label>From<input type="date" value={from} onChange={(event) => { setFrom(event.target.value); setPage(1); }} /></label>
-        <label>To<input type="date" value={to} onChange={(event) => { setTo(event.target.value); setPage(1); }} /></label>
+        <label>From<input type="date" value={from} max={to || undefined} onChange={(event) => { setFrom(event.target.value); setPage(1); }} /></label>
+        <label>To<input type="date" value={to} min={from || undefined} onChange={(event) => { setTo(event.target.value); setPage(1); }} /></label>
         <label>Employee ID<input inputMode="numeric" value={employeeId} onChange={(event) => { setEmployeeId(event.target.value.replace(/\D/g, '')); setPage(1); }} /></label>
-        <label>Computed status<select value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }}><option value="">All</option>{outcomes.map((value) => <option key={value} value={value}>{value.replaceAll('_', ' ')}</option>)}</select></label>
+        <label>Computed status<select value={status} onChange={(event) => { setStatus(event.target.value); setPage(1); }}><option value="">All</option>{outcomes.map((value) => <option key={value} value={value}>{formatEnumText(value)}</option>)}</select></label>
       </div>
       {reconciliations.isError && <p role="alert" className="status error">Reconciliation records could not be loaded.</p>}
       {reconciliations.isPending ? <p role="status" className="dashboard-empty">Loading reconciliation…</p> : <div className="employee-table-wrap"><table><thead><tr><th>Date</th><th>Employee</th><th>Biometric</th><th>System login</th><th>TCR</th><th>Context</th><th>Computed</th><th>HR final</th><th>Alerts</th><th>Review</th></tr></thead><tbody>
@@ -93,7 +94,7 @@ export function AttendanceReconciliationDashboard({ role }: { role?: string } = 
     {selected && <section className="glass-card employee-data-card"><h2>HR review — {selected.employee_name} · {selected.work_date}</h2>
       <p className="form-note">Computed: <strong>{selected.system_status}</strong> · Current final decision: <strong>{selected.final_status ?? 'None'}</strong> · Record version: {selected.decision_version}</p>
       {selected.locked_at_utc && role === 'Admin' ? <div className="role-form"><p className="form-note">This record is locked after an HR decision.</p><label>Unlock reason<textarea value={reason} onChange={(event) => setReason(event.target.value)} maxLength={1000} /></label><button type="button" className="primary-button" disabled={reason.trim().length < 10 || unlock.isPending} onClick={() => unlock.mutate()}>Unlock (higher permission)</button></div>
-        : <div className="role-form"><label>Final status<select value={finalStatus} onChange={(event) => setFinalStatus(event.target.value)}>{outcomes.map((value) => <option key={value} value={value}>{value.replaceAll('_', ' ')}</option>)}</select></label><label>Reason (required when changing the computed result)<textarea value={reason} onChange={(event) => setReason(event.target.value)} maxLength={1000} /></label><button type="button" className="primary-button" disabled={decide.isPending || !finalStatus || (finalStatus !== selected.system_status && reason.trim().length < 10)} onClick={() => decide.mutate()}>Save HR decision and lock</button></div>}
+        : <div className="role-form"><label>Final status<select value={finalStatus} onChange={(event) => setFinalStatus(event.target.value)}>{outcomes.map((value) => <option key={value} value={value}>{formatEnumText(value)}</option>)}</select></label><label>Reason (required when changing the computed result)<textarea value={reason} onChange={(event) => setReason(event.target.value)} maxLength={1000} /></label><button type="button" className="primary-button" disabled={decide.isPending || !finalStatus || (finalStatus !== selected.system_status && reason.trim().length < 10)} onClick={() => decide.mutate()}>Save HR decision and lock</button></div>}
     </section>}
 
     <section className="glass-card employee-data-card"><h2>Open discrepancy alerts</h2>
@@ -107,7 +108,7 @@ export function AttendanceReconciliationDashboard({ role }: { role?: string } = 
     <section className="glass-card employee-data-card"><h2>Versioned reconciliation rules</h2>
       <p className="page-lead">Rules apply to the eight present/missing combinations. Partial, unknown, holiday or otherwise unsupported inputs stay in review.</p>
       {activeRules.isError && <p role="alert" className="status error">Rule settings could not be loaded.</p>}
-      <div className="employee-table-wrap"><table><thead><tr><th>Biometric</th><th>System login</th><th>TCR</th><th>Result</th></tr></thead><tbody>{rules.map((rule, index) => <tr key={`${rule.biometric_status}-${rule.system_login_status}-${rule.tcr_status}`}><td>{rule.biometric_status}</td><td>{rule.system_login_status}</td><td>{rule.tcr_status}</td><td><select aria-label={`Rule ${index + 1} result`} value={rule.result_status} onChange={(event) => setEditedRules((current) => (current ?? rules).map((item, itemIndex) => itemIndex === index ? { ...item, result_status: event.target.value } : item))}>{outcomes.map((value) => <option key={value} value={value}>{value.replaceAll('_', ' ')}</option>)}</select></td></tr>)}</tbody></table></div>
+      <div className="employee-table-wrap"><table><thead><tr><th>Biometric</th><th>System login</th><th>TCR</th><th>Result</th></tr></thead><tbody>{rules.map((rule, index) => <tr key={`${rule.biometric_status}-${rule.system_login_status}-${rule.tcr_status}`}><td>{formatEnumText(rule.biometric_status)}</td><td>{formatEnumText(rule.system_login_status)}</td><td>{formatEnumText(rule.tcr_status)}</td><td><select aria-label={`Rule ${index + 1} result`} value={rule.result_status} onChange={(event) => setEditedRules((current) => (current ?? rules).map((item, itemIndex) => itemIndex === index ? { ...item, result_status: event.target.value } : item))}>{outcomes.map((value) => <option key={value} value={value}>{formatEnumText(value)}</option>)}</select></td></tr>)}</tbody></table></div>
       <div className="role-form"><label>TCR late grace after shift ends (minutes)<input type="number" min={0} max={1440} value={lateGraceMinutes} onChange={(event) => setLateGrace(event.target.value === '' ? 0 : Number(event.target.value))} /></label>
       <button type="button" className="primary-button" disabled={rules.length !== 8 || lateGraceMinutes < 0 || lateGraceMinutes > 1440 || publishRules.isPending} onClick={() => publishRules.mutate()}>Publish new rule version</button></div>
       <p className="status">Published versions: {(ruleHistory.data?.data ?? []).map((item) => `v${item.version ?? '?'} ${item.status ?? 'unknown'}`).join(' · ') || 'None'}</p>

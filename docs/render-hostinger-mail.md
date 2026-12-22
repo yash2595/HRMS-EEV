@@ -18,7 +18,7 @@ Set these variables in the Render service. Keep the mailbox password in Render's
 | `MAIL_USERNAME` | The full Hostinger mailbox address |
 | `MAIL_PASSWORD` | The mailbox password |
 | `MAIL_FROM_ADDRESS` | The same managed mailbox address |
-| `MAIL_FROM_NAME` | `EEV Workforce` |
+| `MAIL_FROM_NAME` | `E2V Workforce` |
 | `INVITATION_URL` | Optional — blank derives `https://hrms-eev.onrender.com/activate-invitation` from `APP_URL` |
 
 The app preserves an explicit `MAIL_MAILER=smtp` selection. If an older deployment still says `hostinger` but has no API token, it falls back to SMTP when the complete SMTP mailbox is configured. With `log` or `array`, production also selects SMTP when all SMTP settings are present (unless an API token is set, in which case it selects the API transport).
@@ -32,10 +32,30 @@ Use the HTTPS API instead of SMTP because the free plan blocks SMTP ports:
 | `MAIL_MAILER` | `hostinger` |
 | `HOSTINGER_MAIL_API_TOKEN` | A Hostinger Mail API token with access to the sender mailbox |
 | `MAIL_FROM_ADDRESS` | The exact Hostinger mailbox address that sends mail |
-| `MAIL_FROM_NAME` | `EEV Workforce` |
+| `MAIL_FROM_NAME` | `E2V Workforce` |
 | `INVITATION_URL` | Optional — blank derives `https://hrms-eev.onrender.com/activate-invitation` from `APP_URL` |
 
 `HOSTINGER_MAILBOX_RESOURCE_ID` is optional. If it is blank, the app reads the token's managed mailbox list and chooses the mailbox matching `MAIL_FROM_ADDRESS`. The mailbox password used by SMTP is not an API token.
+
+### Exact setup steps (free Render service)
+
+1. In Hostinger hPanel, open **Emails**, choose the sender domain, then
+   **Agentic Mail → API access** in that domain's sidebar.
+2. Create a token scoped to the sender mailbox (`MAIL_FROM_ADDRESS`).
+   The token is shown only once — copy it immediately. Never paste it in
+   chat, source control, or a screenshot.
+3. In the Render dashboard, open the `hrms-eev` web service →
+   **Environment**, and set `MAIL_MAILER=hostinger`,
+   `HOSTINGER_MAIL_API_TOKEN` to the copied token, and
+   `MAIL_FROM_ADDRESS` to the exact mailbox the token manages.
+   Leave `HOSTINGER_MAILBOX_RESOURCE_ID` blank unless the token manages
+   several mailboxes and auto-resolution picks the wrong one.
+4. Save. Render redeploys automatically; wait until the deploy is Live,
+   then verify as below with an invitation to a mailbox you control.
+
+Until step 3 is done, mail cannot deliver on the free plan: SMTP ports
+465/587 are blocked there, and the app reports `mail_not_configured`
+instead of silently dropping messages.
 
 ## Verify delivery
 
