@@ -242,7 +242,6 @@ class ProjectManagementTest extends TestCase
         ])->assertCreated()->json('data');
         $url = '/api/v1/projects/'.$project['id'].'/tasks/'.$task['id'];
         $this->patchJson($url, ['due_on' => now()->addYear()->toDateString()])->assertUnprocessable();
-        config(['employee-documents.scanner_binary' => null]);
         $this->post($url.'/attachments', ['file' => UploadedFile::fake()->createWithContent(
             'synthetic.pdf', "%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n")], ['Accept' => 'application/json'])
             ->assertStatus(503);
@@ -814,59 +813,6 @@ class ProjectManagementTest extends TestCase
             DB::table('departments')->where('id', $org['designation']->department_id)->delete();
             DB::beginTransaction(); // Match the existing test fixture's tearDown contract.
         }
-    }
-
-    public function test_kpi_drafts_require_approved_weights_and_owner_actuals(): void
-    {
-        $org = $this->organization();
-        $hr = $this->employee($org, 'HR');
-        $worker = $this->employee($org, 'Employee');
-        $outsider = $this->employee($org, 'Employee');
-
-        $this->authenticate($hr['user'], 'HR');
-        $template = $this->postJson('/api/v1/performance/kpi-templates', [
-            'code' => $this->code('KPI'), 'name' => 'Synthetic completed deliverables',
-            'measurement_type' => 'numeric', 'default_target' => 10,
-        ])->assertCreated()->assertJsonPath('data.status', 'inactive')->json('data');
-        $this->postJson('/api/v1/performance/kpi-templates/'.$template['id'].'/activate', [
-            'approval_reason' => 'Synthetic HR approval for this exact KPI version.',
-        ])->assertOk()->assertJsonPath('data.status', 'active');
-
-        $cyclePayload = [
-            'code' => $this->code('CYCLE'), 'name' => 'Synthetic review cycle',
-            'starts_on' => now()->startOfMonth()->toDateString(), 'ends_on' => now()->endOfMonth()->toDateString(),
-        ];
-        $this->postJson('/api/v1/performance/cycles', [
-            ...$cyclePayload, 'score_component_weights' => ['kpi' => 60, 'manager_evaluation' => 30],
-        ])->assertUnprocessable()->assertJsonValidationErrors('score_component_weights');
-        $cycle = $this->postJson('/api/v1/performance/cycles', [
-            ...$cyclePayload, 'score_component_weights' => ['kpi' => 70, 'manager_evaluation' => 30],
-        ])->assertCreated()->assertJsonPath('data.status', 'draft')->json('data');
-        $this->postJson('/api/v1/performance/cycles/'.$cycle['id'].'/open', [
-            'approval_reason' => 'Synthetic HR approval for this cycle weighting model.',
-        ])->assertOk()->assertJsonPath('data.status', 'open');
-        $record = $this->postJson('/api/v1/performance/kpis', [
-            'employee_id' => $worker['employee']->id, 'performance_cycle_id' => $cycle['id'],
-            'kpi_template_id' => $template['id'], 'target_value' => 10, 'weight_percent' => 100,
-        ])->assertCreated()->json('data');
-        $this->postJson('/api/v1/performance/kpis', [
-            'employee_id' => $worker['employee']->id, 'performance_cycle_id' => $cycle['id'],
-            'kpi_template_id' => $template['id'], 'target_value' => 10, 'weight_percent' => 100,
-        ])->assertStatus(409);
-
-        $this->authenticate($outsider['user'], 'Employee');
-        $this->putJson('/api/v1/performance/kpis/'.$record['id'].'/actual', ['actual_value' => 8])->assertNotFound();
-        $this->getJson('/api/v1/performance/cycles/'.$cycle['id'].'/kpis?employee_id='.$worker['employee']->id)->assertNotFound();
-        $this->authenticate($worker['user'], 'Employee');
-        $this->putJson('/api/v1/performance/kpis/'.$record['id'].'/actual', ['actual_value' => 8])
-            ->assertOk()->assertJsonPath('data.actual_value', '8.0000');
-        $this->postJson('/api/v1/performance/cycles/'.$cycle['id'].'/submit')->assertOk();
-        $this->postJson('/api/v1/performance/cycles/'.$cycle['id'].'/submit')->assertStatus(409);
-        $this->authenticate($hr['user'], 'HR');
-        $this->postJson('/api/v1/performance/kpis/'.$record['id'].'/review', [
-            'reviewer_comments' => 'Synthetic achievement evidence reviewed.',
-        ])->assertOk()->assertJsonPath('data.status', 'reviewed');
-        $this->assertNull(DB::table('employee_kpi_records')->where('id', $record['id'])->value('weighted_score'));
     }
 
     public function test_asset_assignment_preserves_transfer_history_and_rejects_duplicate_issue(): void

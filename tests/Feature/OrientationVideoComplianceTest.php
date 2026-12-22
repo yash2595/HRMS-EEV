@@ -239,7 +239,7 @@ class OrientationVideoComplianceTest extends TestCase
         ]);
 
         DB::table('onboarding_orientation_configs')->insert([
-            'title' => 'EEV Mandatory Orientation',
+            'title' => 'E2V Mandatory Orientation',
             'version' => 'orient-test-v1',
             'provider' => 'youtube',
             'youtube_video_id' => 'dQw4w9WgXcQ',

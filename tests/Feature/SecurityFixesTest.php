@@ -166,8 +166,8 @@ class SecurityFixesTest extends TestCase
 
     public function test_biometric_token_ttl_is_thirty_days(): void
     {
-        // L3: ADMS biometric tokens live 30 days, not 90.
-        $this->assertSame(30, (int) config('adms.credential_ttl_days'));
+        // Biometric device-ingestion tokens live 30 days, not 90.
+        $this->assertSame(30, (int) config('biometric.credential_ttl_days'));
     }
 
     public function test_device_revoke_clears_desktop_session_binding(): void

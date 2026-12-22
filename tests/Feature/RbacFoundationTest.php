@@ -212,8 +212,6 @@ class RbacFoundationTest extends TestCase
             'overtime.requests.review.direct',
             'overtime.requests.review.team',
             'performance.appraisals.manage',
-            'performance.kpi.manage',
-            'performance.kpi.update-own',
             'performance.manage.all',
             'performance.manage.team',
             'performance.records.acknowledge-own',
@@ -257,7 +255,7 @@ class RbacFoundationTest extends TestCase
         sort($expectedPermissions, SORT_STRING);
         $this->assertSame($expectedPermissions, $permissions);
         $this->assertSame(0, DB::table('model_has_roles')->count());
-        $this->assertSame(383, DB::table('role_has_permissions')->count());
+        $this->assertSame(376, DB::table('role_has_permissions')->count());
         $this->assertTrue(Role::findByName('Admin', 'web')->hasPermissionTo('system.configuration.manage'));
         foreach (['Employee', 'Team Leader', 'Manager', 'HR'] as $roleName) {
             $this->assertFalse(Role::findByName($roleName, 'web')->hasPermissionTo('system.configuration.manage'));
@@ -295,7 +293,6 @@ class RbacFoundationTest extends TestCase
             $this->assertTrue(Role::findByName($roleName, 'web')->hasPermissionTo('tcr.manage.own'));
             $this->assertTrue(Role::findByName($roleName, 'web')->hasPermissionTo('tcr.view.own'));
             $this->assertTrue(Role::findByName($roleName, 'web')->hasPermissionTo('performance.view.own'));
-            $this->assertTrue(Role::findByName($roleName, 'web')->hasPermissionTo('performance.kpi.update-own'));
             $this->assertTrue(Role::findByName($roleName, 'web')->hasPermissionTo('salary.records.view.own'));
             $this->assertTrue(Role::findByName($roleName, 'web')->hasPermissionTo('assets.view.own'));
         }
@@ -305,7 +302,6 @@ class RbacFoundationTest extends TestCase
             $this->assertTrue(Role::findByName($roleName, 'web')->hasPermissionTo('employees.import.confirm'));
             $this->assertTrue(Role::findByName($roleName, 'web')->hasPermissionTo('hr.configuration.manage'));
         }
-        $this->assertTrue(Role::findByName('HR', 'web')->hasPermissionTo('performance.kpi.manage'));
         $this->assertTrue(Role::findByName('Admin', 'web')->hasPermissionTo('performance.review.all'));
         $this->assertFalse(Role::findByName('Employee', 'web')->hasPermissionTo('performance.review.all'));
         $this->assertTrue(Role::findByName('Manager', 'web')->hasPermissionTo('overtime.requests.review.direct'));

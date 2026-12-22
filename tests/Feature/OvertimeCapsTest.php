@@ -233,6 +233,35 @@ class OvertimeCapsTest extends TestCase
         self::assertSame('submitted', $this->submit($dayId, $secondId, 180)->status);
     }
 
+    public function test_cancel_and_reject_release_session_allocation_for_resubmit(): void
+    {
+        // Cancel: the same session can be resubmitted afterwards.
+        [$dayId, $sessionId] = $this->overtimeSession('2026-12-14', 120);
+        $request = $this->submit($dayId, $sessionId, 120);
+        app(OvertimeRequestService::class)->cancel($this->act('emp'), (int) $request->getKey());
+        self::assertSame(0, DB::table('overtime_request_sessions')
+            ->where('attendance_session_id', $sessionId)->count());
+        $resubmitted = $this->submit($dayId, $sessionId, 120);
+        self::assertSame('submitted', $resubmitted->status);
+
+        // Reject: allocation released again, resubmit works, and the
+        // approved resubmission then locks the session for good.
+        app(OvertimeRequestService::class)
+            ->decide($this->act('tl'), (int) $resubmitted->getKey(), 'rejected', null, 'Wrong summary.');
+        self::assertSame(0, DB::table('overtime_request_sessions')
+            ->where('attendance_session_id', $sessionId)->count());
+        $third = $this->submit($dayId, $sessionId, 120);
+        app(OvertimeRequestService::class)
+            ->decide($this->act('tl'), (int) $third->getKey(), 'approved', 120, null);
+        try {
+            $this->submit($dayId, $sessionId, 60);
+            self::fail('Approved allocation must keep blocking the session.');
+        } catch (\Symfony\Component\HttpKernel\Exception\ConflictHttpException) {
+            self::assertSame(1, DB::table('overtime_request_sessions')
+                ->where('attendance_session_id', $sessionId)->count());
+        }
+    }
+
     public function test_requester_cannot_approve_or_reject_their_own_overtime(): void
     {
         [$dayId, $sessionId] = $this->overtimeSession('2026-12-14', 120);

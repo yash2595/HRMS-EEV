@@ -15,7 +15,6 @@ use App\Services\Employees\ExitStatusLabel;
 use App\Services\Employees\OnboardingOrientationService;
 use App\Services\Employees\OnboardingPolicyService;
 use App\Services\Employees\OrganizationAudit;
-use App\Services\Employees\PerformanceManagementService;
 use App\Services\Employees\PolicySettings;
 use App\Services\Employees\SalaryDocumentService;
 use App\Services\Employees\WorkflowEventNotifier;
@@ -52,7 +51,7 @@ class SpecComplianceWorker2Test extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        config(['app.business_timezone' => 'Asia/Kolkata', 'employee-documents.skip_scanner' => true]);
+        config(['app.business_timezone' => 'Asia/Kolkata']);
         $this->createMinimalSchema();
         $this->createWorker2Schema();
         $this->seedRolesAndPeople();
@@ -297,35 +296,6 @@ class SpecComplianceWorker2Test extends TestCase
         $this->assertSame(1, $this->notificationCount('tl', 'employee.exit_completed'));
     }
 
-    public function test_kpi_submitted_notifies_reviewer_and_review_notifies_employee(): void
-    {
-        $this->reportsTo('emp', 'tl');
-        $this->seedTeam($this->employeeId('emp'), $this->employeeId('tl'), $this->userId('admin'));
-        $cycleId = DB::table('performance_cycles')->insertGetId([
-            'code' => 'C1', 'name' => 'Cycle 1', 'status' => 'open',
-            'created_at' => now('UTC'), 'updated_at' => now('UTC'),
-        ]);
-        $templateId = DB::table('kpi_templates')->insertGetId([
-            'code' => 'K1', 'name' => 'Delivery', 'measurement_type' => 'percentage', 'status' => 'active',
-            'created_at' => now('UTC'), 'updated_at' => now('UTC'),
-        ]);
-        $recordId = DB::table('employee_kpi_records')->insertGetId([
-            'employee_id' => $this->employeeId('emp'), 'performance_cycle_id' => $cycleId,
-            'kpi_template_id' => $templateId, 'target_value' => 100, 'actual_value' => 90,
-            'weight_percent' => 100, 'status' => 'draft',
-            'created_at' => now('UTC'), 'updated_at' => now('UTC'),
-        ]);
-
-        $service = app(PerformanceManagementService::class);
-        $this->actAs('emp');
-        $service->submitCycleKpis($this->people['emp']['user'], $cycleId);
-        $this->assertSame(1, $this->notificationCount('tl', 'performance.kpi_submitted'));
-
-        $this->actAs('tl');
-        $service->reviewKpi($this->people['tl']['user'], $recordId, 'Good delivery this cycle.');
-        $this->assertSame(1, $this->notificationCount('emp', 'performance.kpi_reviewed'));
-    }
-
     public function test_task_deadline_reminder_is_lazy_on_inbox_load_and_deduped(): void
     {
         $today = CarbonImmutable::now('Asia/Kolkata')->toDateString();
@@ -404,11 +374,11 @@ class SpecComplianceWorker2Test extends TestCase
 
         $this->authenticateAs('admin');
         $profileId = (int) $this->postJson('/api/v1/admin/company-profiles', [
-            'code' => 'EEV', 'legal_name' => 'Employment Express Verband LLP',
-            'display_name' => 'EEV', 'support_email' => 'support@example.test',
+            'code' => 'E2V', 'legal_name' => 'Employment Express Verband LLP',
+            'display_name' => 'E2V', 'support_email' => 'support@example.test',
         ])->assertCreated()->assertJsonPath('data.business_timezone', 'Asia/Kolkata')->json('data.id');
-        $this->patchJson('/api/v1/admin/company-profiles/'.$profileId, ['display_name' => 'EEV Workforce'])
-            ->assertOk()->assertJsonPath('data.display_name', 'EEV Workforce');
+        $this->patchJson('/api/v1/admin/company-profiles/'.$profileId, ['display_name' => 'E2V Workforce'])
+            ->assertOk()->assertJsonPath('data.display_name', 'E2V Workforce');
         $this->getJson('/api/v1/admin/company-profiles')->assertOk()->assertJsonCount(1, 'data');
 
         $ruleV1 = (int) $this->postJson('/api/v1/admin/incentive-rules', [
@@ -564,8 +534,8 @@ class SpecComplianceWorker2Test extends TestCase
     private function seedRolesAndPeople(): void
     {
         $own = ['salary.records.view.own', 'assets.view.own', 'performance.records.view.own',
-            'performance.records.acknowledge-own', 'performance.view.own', 'performance.kpi.update-own',
-            'employees.profile.view-own', 'employees.profile.manage-own'];
+            'employees.profile.view-own', 'employees.profile.manage-own',
+            'performance.records.acknowledge-own'];
         $rolePermissions = [
             'Admin' => [...$own, 'system.configuration.manage', 'performance.records.manage.all',
                 'performance.review.all', 'assets.manage', 'assets.view.all', 'salary.records.view.all',

@@ -91,6 +91,16 @@ class OrientationGreetingAcknowledgementTest extends TestCase
             $table->timestamps();
         });
 
+        Schema::create('designations', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('department_id')->nullable();
+            $table->string('code')->nullable();
+            $table->string('name');
+            $table->string('status')->default('active');
+            $table->softDeletes();
+            $table->timestamps();
+        });
+
         Schema::create('employee_onboarding_records', function (Blueprint $table): void {
             $table->id();
             $table->unsignedBigInteger('employee_id');
@@ -244,6 +254,7 @@ class OrientationGreetingAcknowledgementTest extends TestCase
         $migration->up();
         $greetingMigration = require base_path('database/migrations/2026_12_13_210000_create_orientation_greeting_audios.php');
         $greetingMigration->up();
+        (require base_path('database/migrations/2026_12_17_100000_add_greeting_identity_to_orientation_greeting_audios.php'))->up();
     }
 
     private function seedRolesAndEmployee(): array
@@ -288,8 +299,10 @@ class OrientationGreetingAcknowledgementTest extends TestCase
         $empUser = User::factory()->create(['name' => 'Orientation Tester', 'account_status' => 'active', 'must_change_password' => false, 'email_verified_at' => now()]);
         $empUser->assignRole('Employee');
 
+        $designationId = DB::table('designations')->insertGetId(['name' => 'Web Developer Intern', 'status' => 'active', 'created_at' => now(), 'updated_at' => now()]);
         $empId = DB::table('employees')->insertGetId([
             'user_id' => $empUser->id,
+            'designation_id' => $designationId,
             'employee_number' => 'EEV-9001',
             'mobile_number' => '9999900099',
             'joining_date' => now()->toDateString(),
@@ -327,7 +340,7 @@ class OrientationGreetingAcknowledgementTest extends TestCase
         ]);
 
         DB::table('onboarding_orientation_configs')->insert([
-            'title' => 'EEV Mandatory Orientation',
+            'title' => 'E2V Mandatory Orientation',
             'version' => 'orient-test-v1',
             'provider' => 'youtube',
             'youtube_video_id' => 'dQw4w9WgXcQ',
@@ -552,11 +565,18 @@ class OrientationGreetingAcknowledgementTest extends TestCase
         self::assertNotNull($first->json('data.greeting.audio_url'));
         self::assertFalse($first->json('data.greeting.audio_missing'));
         self::assertTrue($first->json('data.greeting.voice_configured'));
+        self::assertSame('Orientation', $first->json('data.greeting.first_name'));
+        self::assertSame('Web Developer Intern', $first->json('data.greeting.designation'));
+        self::assertSame('Welcome Orientation, Web Developer Intern.', $first->json('data.greeting.greeting_text'));
+        Http::assertSent(fn ($request) => ($request->data()['text'] ?? null) === 'Welcome Orientation, Web Developer Intern.');
 
         $row = DB::table('orientation_greeting_audios')->first();
         self::assertNotNull($row);
         self::assertSame('generated', $row->source);
         self::assertSame('Orientation Tester', $row->candidate_name);
+        self::assertSame('Web Developer Intern', $row->designation_name);
+        self::assertSame('Welcome Orientation, Web Developer Intern.', $row->greeting_text);
+        self::assertNotNull($row->greeting_identity);
         self::assertSame('audio/mpeg', $row->mime);
         self::assertNull($row->uploaded_by_user_id);
         self::assertSame(1, DB::table('orientation_greeting_audios')->count());
@@ -575,6 +595,27 @@ class OrientationGreetingAcknowledgementTest extends TestCase
         $ranged = $this->call('GET', '/api/v1/onboarding/orientation/greeting-audio', [], [], [], ['HTTP_RANGE' => 'bytes=0-2']);
         $ranged->assertStatus(206)->assertHeader('Content-Range', 'bytes 0-2/'.strlen($generated));
         self::assertSame(substr($generated, 0, 3), $ranged->streamedContent());
+    }
+
+    public function test_designation_change_regenerates_greeting_instead_of_stale_clip(): void
+    {
+        [, , $empUser, $employee] = $this->seedRolesAndEmployee();
+        $this->configureElevenLabs();
+        $this->fakeElevenLabs($this->mp3Bytes());
+        $this->actAs($empUser, 'Employee');
+        $this->getJson('/api/v1/onboarding/orientation')->assertOk()
+            ->assertJsonPath('data.greeting.greeting_text', 'Welcome Orientation, Web Developer Intern.');
+        Http::assertSentCount(1);
+
+        $newDesignationId = DB::table('designations')->insertGetId(['name' => 'Software Engineer', 'status' => 'active', 'created_at' => now(), 'updated_at' => now()]);
+        DB::table('employees')->where('id', $employee->id)->update(['designation_id' => $newDesignationId]);
+
+        $this->getJson('/api/v1/onboarding/orientation')->assertOk()
+            ->assertJsonPath('data.greeting.designation', 'Software Engineer')
+            ->assertJsonPath('data.greeting.greeting_text', 'Welcome Orientation, Software Engineer.')
+            ->assertJsonPath('data.greeting.audio_missing', false);
+        Http::assertSentCount(2);
+        self::assertSame(2, DB::table('orientation_greeting_audios')->count());
     }
 
     public function test_resolver_returns_null_and_audio_missing_when_unconfigured(): void
@@ -680,7 +721,7 @@ class OrientationGreetingAcknowledgementTest extends TestCase
         Http::assertSentCount(1);
     }
 
-    public function test_batch_clip_resolves_second_name_case_insensitively(): void
+    public function test_batch_clip_does_not_serve_wrong_name_or_designation(): void
     {
         [$hr, , $empUser, $employee, $policyId] = $this->seedRolesAndEmployee();
         Http::fake();
@@ -694,13 +735,12 @@ class OrientationGreetingAcknowledgementTest extends TestCase
         [$secondUser] = $this->makeOrientationReadyEmployee('Second Candidate', 'EEV-9002', $policyId);
         $this->actAs($secondUser, 'Employee');
         $show = $this->getJson('/api/v1/onboarding/orientation')->assertOk();
+        // A clip spoken for another name/designation must never play for
+        // this candidate; with no voice configured she gets the name card.
         $show->assertJsonPath('data.greeting.candidate_name', 'Second Candidate')
-            ->assertJsonPath('data.greeting.audio_missing', false);
-        self::assertNotNull($show->json('data.greeting.audio_url'));
-
-        $stream = $this->get('/api/v1/onboarding/orientation/greeting-audio');
-        $stream->assertOk();
-        self::assertSame($this->mp3Bytes(), $stream->streamedContent());
+            ->assertJsonPath('data.greeting.audio_missing', true);
+        self::assertNull($show->json('data.greeting.audio_url'));
+        $this->get('/api/v1/onboarding/orientation/greeting-audio')->assertNotFound();
         Http::assertNothingSent();
     }
 
