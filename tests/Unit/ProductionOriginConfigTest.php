@@ -42,7 +42,7 @@ class ProductionOriginConfigTest extends TestCase
         $this->assertSame('https://hrms.e2vllp.com', $env['APP_URL'] ?? null);
         $this->assertSame('hrms.e2vllp.com', $env['SANCTUM_STATEFUL_DOMAINS'] ?? null);
         $this->assertSame('https://hrms.e2vllp.com', $env['CORS_ALLOWED_ORIGINS'] ?? null);
-        $this->assertSame('/downloads/EEV-Workforce-Setup.exe', $env['VITE_EEV_DESKTOP_DOWNLOAD_URL'] ?? null);
+        $this->assertSame('/downloads/E2V-Workforce-Setup.exe', $env['VITE_EEV_DESKTOP_DOWNLOAD_URL'] ?? null);
         $this->assertSame('false', $env['EEV_DESKTOP_ALLOW_LOOPBACK_HTTP'] ?? null);
     }
 

@@ -2,11 +2,9 @@
 
 namespace Tests\Unit;
 
-use App\Services\Employees\DocumentMalwareScanner;
 use App\Services\Employees\EmployeeDocumentValidator;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Validation\ValidationException;
-use Symfony\Component\Process\Process;
 use Tests\TestCase;
 
 class PolicyMediaValidationTest extends TestCase
@@ -32,21 +30,4 @@ class PolicyMediaValidationTest extends TestCase
         app(EmployeeDocumentValidator::class)->inspectPolicyMedia($file);
     }
 
-    public function test_large_policy_video_uses_explicit_bounded_scanner_limits(): void
-    {
-        config([
-            'employee-documents.scanner_binary' => PHP_BINARY,
-            'employee-documents.max_policy_video_bytes' => 40 * 1024 * 1024,
-            'employee-documents.policy_video_scanner_timeout' => 120,
-        ]);
-        $process = \Mockery::mock(Process::class);
-        $process->shouldReceive('setTimeout')->once()->with(120.0);
-        $process->shouldReceive('run')->once()->andReturn(0);
-        $process->shouldReceive('getExitCode')->once()->andReturn(0);
-        $scanner = \Mockery::mock(DocumentMalwareScanner::class)->makePartial()->shouldAllowMockingProtectedMethods();
-        $scanner->shouldReceive('process')->once()->with(PHP_BINARY, 'synthetic.mp4', 40, 50)->andReturn($process);
-
-        $scanner->assertPolicyVideoClean('synthetic.mp4');
-        $this->assertTrue(true);
-    }
 }

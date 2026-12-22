@@ -68,6 +68,37 @@ class WfhRequestPeriodTest extends TestCase
         ];
     }
 
+    public function test_same_day_full_day_emergency_wfh_may_start_earlier_today(): void
+    {
+        // Emergency at 10:30 IST: full-day WFH for today starts at the
+        // 09:00 shift start (already past) and ends 18:00 today.
+        $period = WfhRequestPeriod::fromInput(
+            'full_day',
+            '2026-12-19T09:00:00+05:30',
+            '2026-12-19T18:00:00+05:30',
+            CarbonImmutable::parse('2026-12-19T10:30:00+05:30'),
+        );
+        $this->assertSame('2026-12-19 03:30:00', $period->startsAtUtc->format('Y-m-d H:i:s'));
+        $this->assertSame('2026-12-19 12:30:00', $period->endsAtUtc->format('Y-m-d H:i:s'));
+
+        // Past-day full-day, same-day partial-day with a past start,
+        // and a same-day full-day that already ended stay rejected.
+        foreach ([
+            ['full_day', '2026-12-18T09:00:00+05:30', '2026-12-18T18:00:00+05:30'],
+            ['partial_day', '2026-12-19T09:00:00+05:30', '2026-12-19T13:00:00+05:30'],
+            ['multi_day', '2026-12-19T09:00:00+05:30', '2026-12-21T18:00:00+05:30'],
+            ['full_day', '2026-12-19T09:00:00+05:30', '2026-12-19T10:00:00+05:30'],
+        ] as [$type, $start, $end]) {
+            try {
+                WfhRequestPeriod::fromInput($type, $start, $end,
+                    CarbonImmutable::parse('2026-12-19T10:30:00+05:30'));
+                $this->fail("Expected {$type} {$start} to be rejected.");
+            } catch (InvalidArgumentException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+    }
+
     public function test_only_valid_status_transitions_are_allowed(): void
     {
         $request = new EmployeeWfhRequest;

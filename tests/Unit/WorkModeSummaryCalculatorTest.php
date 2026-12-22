@@ -373,4 +373,33 @@ class WorkModeSummaryCalculatorTest extends TestCase
             [['mode' => 'NON_SYSTEM_WORK', 'started_at_utc' => '2026-12-01T11:00:00Z', 'ended_at_utc' => '2026-12-01T12:30:00Z']],
         );
     }
+
+    public function test_system_work_seconds_uses_post_adjustment_idle(): void
+    {
+        // QA D3: system_work must equal active + counted idle + excluded
+        // idle + offline AFTER the admin idle adjustment, not the raw
+        // pre-adjustment idle total.
+        $result = (new WorkModeSummaryCalculator)->calculateActivity(
+            [['started_at_utc' => '2026-12-09T09:00:00Z', 'ended_at_utc' => '2026-12-09T11:00:00Z']],
+            [],
+            [['mode' => 'SYSTEM_WORK', 'started_at_utc' => '2026-12-09T09:00:00Z', 'ended_at_utc' => '2026-12-09T11:00:00Z']],
+            [
+                ['activity_state' => 'system_active', 'connection_state' => 'connected', 'policy_countable' => true, 'started_at_utc' => '2026-12-09T09:00:00Z', 'ended_at_utc' => '2026-12-09T10:00:00Z'],
+                ['activity_state' => 'system_idle', 'connection_state' => 'connected', 'policy_countable' => true, 'started_at_utc' => '2026-12-09T10:00:00Z', 'ended_at_utc' => '2026-12-09T10:10:00Z'],
+            ],
+            null,
+            null,
+            0,
+            300,
+            600,
+        );
+
+        self::assertSame(600, $result['idle_adjustment_seconds']);
+        self::assertSame(
+            $result['system_active_seconds'] + $result['system_idle_seconds']
+                + $result['approved_excluded_idle_seconds'] + $result['offline_seconds'],
+            $result['system_work_seconds'],
+        );
+        self::assertSame(3600 + 1200, $result['system_work_seconds']);
+    }
 }

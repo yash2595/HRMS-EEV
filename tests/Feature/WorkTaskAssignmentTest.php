@@ -651,6 +651,139 @@ class WorkTaskAssignmentTest extends TestCase
     }
 
     // ------------------------------------------------------------------
+    // Batch A3: extension decider, decide revalidation, for-date, reassign
+    // ------------------------------------------------------------------
+
+    public function test_cross_team_extension_decider_is_assignee_tl_not_assigner(): void
+    {
+        // Colleague empB assigns; extension decider must be empA's TL.
+        $this->authenticateAs('empB');
+        $task = $this->postJson('/api/v1/work-tasks', [
+            'title' => 'Cross-team extension', 'assignee_employee_id' => $this->employeeId('empA'),
+            'due_date' => $this->date(2), 'priority' => 'medium',
+        ])->assertCreated()->json('data');
+
+        $this->authenticateAs('empA');
+        $extension = $this->postJson('/api/v1/work-tasks/'.$task['id'].'/extension-requests', [
+            'reason' => 'Dependency slipped', 'progress_percent' => 40,
+            'proposed_due_date' => $this->date(6),
+        ])->assertCreated()
+            ->assertJsonPath('data.status', 'pending_decision')
+            ->assertJsonPath('data.decider_employee_id', $this->employeeId('tlA'))
+            ->json('data');
+
+        // The assigner cannot decide; the TL can.
+        $this->authenticateAs('empB');
+        $this->postJson('/api/v1/work-tasks/extension-requests/'.$extension['id'].'/approve', [])
+            ->assertForbidden();
+        $this->authenticateAs('tlA');
+        $this->getJson('/api/v1/work-tasks/extension-requests?scope=pending_for_me')->assertOk()
+            ->assertJsonPath('data.0.id', $extension['id']);
+        $this->postJson('/api/v1/work-tasks/extension-requests/'.$extension['id'].'/approve', [])
+            ->assertOk()->assertJsonPath('data.status', 'approved');
+        $this->assertSame($this->date(6),
+            substr((string) DB::table('work_tasks')->where('id', $task['id'])->value('due_date'), 0, 10));
+        // Assigner is told the outcome.
+        $this->assertSame(1, $this->notificationCount('empB', 'work_task.extension.approved'));
+    }
+
+    public function test_extension_approve_revalidates_subject_state_and_due(): void
+    {
+        $this->authenticateAs('tlA');
+        $task = $this->postJson('/api/v1/work-tasks', [
+            'title' => 'Stale extension', 'assignee_employee_id' => $this->employeeId('empA'),
+            'due_date' => $this->date(2), 'priority' => 'medium',
+        ])->assertCreated()->json('data');
+        $this->authenticateAs('empA');
+        $extension = $this->postJson('/api/v1/work-tasks/'.$task['id'].'/extension-requests', [
+            'reason' => 'Need time', 'progress_percent' => 50,
+            'proposed_due_date' => $this->date(6),
+        ])->assertCreated()->json('data');
+
+        // Due date edited after the request: approve is stale (422),
+        // the request stays pending, and rejection can still close it.
+        $this->authenticateAs('tlA');
+        $this->patchJson('/api/v1/work-tasks/'.$task['id'].'/details', [
+            'due_date' => $this->date(4),
+        ])->assertOk();
+        $this->postJson('/api/v1/work-tasks/extension-requests/'.$extension['id'].'/approve', [])
+            ->assertUnprocessable();
+        $this->assertSame('pending_decision',
+            DB::table('deadline_extension_requests')->where('id', $extension['id'])->value('status'));
+        $this->assertSame($this->date(4),
+            substr((string) DB::table('work_tasks')->where('id', $task['id'])->value('due_date'), 0, 10));
+        $this->postJson('/api/v1/work-tasks/extension-requests/'.$extension['id'].'/reject', [
+            'reason' => 'Stale request',
+        ])->assertOk()->assertJsonPath('data.status', 'rejected');
+
+        // Task done after the request: approve blocked too.
+        $second = $this->postJson('/api/v1/work-tasks', [
+            'title' => 'Done before decision', 'assignee_employee_id' => $this->employeeId('empA'),
+            'due_date' => $this->date(2), 'priority' => 'low',
+        ])->assertCreated()->json('data');
+        $this->authenticateAs('empA');
+        $extension2 = $this->postJson('/api/v1/work-tasks/'.$second['id'].'/extension-requests', [
+            'reason' => 'Need time', 'progress_percent' => 90,
+            'proposed_due_date' => $this->date(5),
+        ])->assertCreated()->json('data');
+        $this->patchJson('/api/v1/work-tasks/'.$second['id'], ['status' => 'done'])->assertOk();
+        $this->authenticateAs('tlA');
+        $this->postJson('/api/v1/work-tasks/extension-requests/'.$extension2['id'].'/approve', [])
+            ->assertUnprocessable();
+        $this->assertSame($this->date(2),
+            substr((string) DB::table('work_tasks')->where('id', $second['id'])->value('due_date'), 0, 10));
+    }
+
+    public function test_for_date_includes_overdue_active_and_filters_by_completed_at(): void
+    {
+        $today = CarbonImmutable::now('Asia/Kolkata')->toDateString();
+        $mk = function (string $title, string $status, string $due, ?string $completedAtUtc): void {
+            DB::table('work_tasks')->insert([
+                'title' => $title, 'description' => null,
+                'assigner_employee_id' => $this->employeeId('tlA'),
+                'assignee_employee_id' => $this->employeeId('empA'), 'project_id' => null,
+                'due_date' => $due, 'original_due_date' => $due, 'priority' => 'medium',
+                'status' => $status, 'progress_percent' => $status === 'done' ? 100 : 10,
+                'can_decline' => 0, 'completed_at_utc' => $completedAtUtc,
+                'created_at' => CarbonImmutable::now('UTC')->subDays(5),
+                'updated_at' => CarbonImmutable::now('UTC')->subDays(5),
+            ]);
+        };
+        $mk('Overdue active', 'in_progress', $this->date(-3), null);
+        $mk('Done yesterday', 'done', $this->date(2),
+            CarbonImmutable::now('Asia/Kolkata')->subDay()->setTime(12, 0)->utc()->format('Y-m-d H:i:s'));
+        $mk('Done today', 'done', $this->date(-1),
+            CarbonImmutable::now('Asia/Kolkata')->setTime(10, 0)->utc()->format('Y-m-d H:i:s'));
+
+        $this->authenticateAs('empA');
+        $titles = collect($this->getJson('/api/v1/work-tasks/for-date/'.$today)
+            ->assertOk()->json('data'))->pluck('title')->all();
+        $this->assertContains('Overdue active', $titles);
+        $this->assertContains('Done today', $titles);
+        $this->assertNotContains('Done yesterday', $titles);
+    }
+
+    public function test_reassigning_done_task_resets_it_for_new_assignee(): void
+    {
+        $this->authenticateAs('tlA');
+        $task = $this->postJson('/api/v1/work-tasks', [
+            'title' => 'Redo by someone else', 'assignee_employee_id' => $this->employeeId('empA'),
+            'due_date' => $this->date(3), 'priority' => 'medium',
+        ])->assertCreated()->json('data');
+        $this->authenticateAs('empA');
+        $this->patchJson('/api/v1/work-tasks/'.$task['id'], ['status' => 'done'])->assertOk();
+
+        $this->authenticateAs('tlA');
+        $this->patchJson('/api/v1/work-tasks/'.$task['id'].'/details', [
+            'assignee_employee_id' => $this->employeeId('empB'),
+        ])->assertOk()
+            ->assertJsonPath('data.status', 'not_started')
+            ->assertJsonPath('data.progress_percent', 0)
+            ->assertJsonPath('data.assignee_employee_id', $this->employeeId('empB'));
+        $this->assertNull(DB::table('work_tasks')->where('id', $task['id'])->value('completed_at_utc'));
+    }
+
+    // ------------------------------------------------------------------
     // Colleague picker (gap-fix 2026-12-14)
     // ------------------------------------------------------------------
 

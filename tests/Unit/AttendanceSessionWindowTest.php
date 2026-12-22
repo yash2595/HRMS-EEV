@@ -55,6 +55,38 @@ class AttendanceSessionWindowTest extends TestCase
         $this->assertFalse($first->overlaps($adjacent));
     }
 
+    public function test_open_ended_sessions_overlap_as_infinite_ranges(): void
+    {
+        // Null check-out = still open (+infinity): overlaps anything at
+        // or after check-in, nothing that ended at/before check-in.
+        $open = AttendanceSessionWindow::fromUtc('2026-12-01 09:00:00', null);
+        $later = AttendanceSessionWindow::fromUtc('2026-12-01 17:00:00', '2026-12-01 18:00:00');
+        $earlier = AttendanceSessionWindow::fromUtc('2026-12-01 07:00:00', '2026-12-01 08:00:00');
+        $adjacentBefore = AttendanceSessionWindow::fromUtc('2026-12-01 07:00:00', '2026-12-01 09:00:00');
+        $this->assertTrue($open->overlaps($later));
+        $this->assertTrue($later->overlaps($open));
+        $this->assertFalse($open->overlaps($earlier));
+        $this->assertFalse($open->overlaps($adjacentBefore));
+
+        // Null check-in = punch-out-only row (-infinity): overlaps
+        // anything before check-out, nothing at/after it.
+        $punchOutOnly = AttendanceSessionWindow::fromUtc(null, '2026-12-01 18:00:00');
+        $morning = AttendanceSessionWindow::fromUtc('2026-12-01 09:00:00', '2026-12-01 10:00:00');
+        $evening = AttendanceSessionWindow::fromUtc('2026-12-01 19:00:00', '2026-12-01 20:00:00');
+        $adjacentAfter = AttendanceSessionWindow::fromUtc('2026-12-01 18:00:00', '2026-12-01 19:00:00');
+        $this->assertTrue($punchOutOnly->overlaps($morning));
+        $this->assertTrue($morning->overlaps($punchOutOnly));
+        $this->assertFalse($punchOutOnly->overlaps($evening));
+        $this->assertFalse($punchOutOnly->overlaps($adjacentAfter));
+
+        // Both open-ended: overlap only when the finite bounds cross.
+        $this->assertTrue($punchOutOnly->overlaps($open));
+        $this->assertFalse(
+            AttendanceSessionWindow::fromUtc(null, '2026-12-01 08:00:00')
+                ->overlaps(AttendanceSessionWindow::fromUtc('2026-12-01 09:00:00', null)),
+        );
+    }
+
     public function test_a_session_cannot_have_both_boundaries_missing(): void
     {
         $this->expectException(InvalidArgumentException::class);

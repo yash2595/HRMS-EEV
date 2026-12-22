@@ -239,7 +239,7 @@ class OfficeGeofenceServiceTest extends TestCase
         $office = new Office;
         $office->forceFill([
             'id' => 7,
-            'name' => 'EEV Headquarters',
+            'name' => 'E2V Headquarters',
             'status' => 'active',
             'latitude' => 28.614679,
             'longitude' => 77.366101,

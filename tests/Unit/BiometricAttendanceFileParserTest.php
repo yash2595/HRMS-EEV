@@ -22,8 +22,8 @@ class BiometricAttendanceFileParserTest extends TestCase
 
         $this->assertSame([
             '__file_row_number' => 2,
-            'timestamp' => '2026-11-30 09:15:00',
             'employee_identifier' => 'EMP-42',
+            'timestamp' => '2026-11-30 09:15:00',
             'timezone' => 'Asia/Kolkata',
         ], $rows[0]);
     }
@@ -40,7 +40,7 @@ class BiometricAttendanceFileParserTest extends TestCase
         }
     }
 
-    public function test_xlsx_accepts_text_cells_and_rejects_numeric_timestamp_cells(): void
+    public function test_xlsx_numeric_excel_date_cells_are_converted_to_timestamps(): void
     {
         $path = $this->workbook([
             'xl/worksheets/sheet1.xml' => $this->worksheetXml([
@@ -56,9 +56,9 @@ class BiometricAttendanceFileParserTest extends TestCase
             @unlink($path);
         }
 
-        $this->assertSame('text_only_cells_required', $rows[0]['__file_error']);
+        // Excel serial 46000 = 2025-12-09 00:00:00 (Manager Excel dates).
+        $this->assertSame('2025-12-09 00:00:00', $rows[0]['timestamp']);
         $this->assertSame(2, $rows[0]['__file_row_number']);
-        $this->assertArrayNotHasKey('timestamp', $rows[0]);
     }
 
     public function test_xlsx_text_only_rows_are_mapped_to_the_shared_ingestion_contract(): void
@@ -85,6 +85,69 @@ class BiometricAttendanceFileParserTest extends TestCase
             'event_type' => '0',
             'source_record_id' => 'XLSX-REC-1',
         ], $rows[0]);
+    }
+
+    public function test_manager_excel_clock_in_out_columns_expand_to_a_punch_pair(): void
+    {
+        $file = $this->uploaded('attendance.csv', "Employee Code,Date,Clock In,Clock Out,Timezone,Record ID\nEEV-003,2026-12-11,09:00,18:00,Asia/Kolkata,DAY-1\n");
+
+        try {
+            $rows = (new BiometricAttendanceFileParser)->parse($file);
+        } finally {
+            @unlink($file->getRealPath());
+        }
+
+        $this->assertCount(2, $rows);
+        $this->assertSame('EEV-003', $rows[0]['employee_identifier']);
+        $this->assertSame('2026-12-11 09:00:00', $rows[0]['timestamp']);
+        $this->assertSame('check_in', $rows[0]['event_type']);
+        $this->assertSame('DAY-1-CHECK_IN', $rows[0]['source_record_id']);
+        $this->assertSame('2026-12-11 18:00:00', $rows[1]['timestamp']);
+        $this->assertSame('check_out', $rows[1]['event_type']);
+        $this->assertSame('DAY-1-CHECK_OUT', $rows[1]['source_record_id']);
+    }
+
+
+    public function test_easy_timepro_first_last_report_format_is_supported_exactly(): void
+    {
+        // Synthetic easy TimePro "First & Last Report": 5 title rows,
+        // header row 6, 11 columns, DD-MM-YYYY dates, HH:MM punches,
+        // leading-zero text ID, and a single-punch row (First = Last).
+        $path = $this->workbook([
+            'xl/worksheets/sheet1.xml' => $this->worksheetXml([
+                ['First & Last Report'],
+                ['From November 01 2026 To November 30 2026'],
+                [],
+                ['Company : Example LLP', '', '', '', '', '', 'Generated On : example'],
+                [],
+                ['No.', 'Employee ID', 'First Name', 'Department', 'Date', 'Weekday', 'First Punch', 'Last Punch', 'Total Time', 'IN Temp', 'OUT Temp'],
+                ['1', '007', 'Synthetic', 'Ops', '02-11-2026', 'Monday', '09:00', '18:00', '09:00', '', ''],
+                ['2', '007', 'Synthetic', 'Ops', '03-11-2026', 'Tuesday', '09:05', '09:05', '00:00', '', ''],
+                ['3', 'AB12', 'Synthetic', 'Ops', '03-11-2026', 'Tuesday', '09:10', '17:10', '08:00', '', ''],
+            ]),
+        ]);
+        $file = new UploadedFile($path, 'First___Last_Report.xlsx', null, UPLOAD_ERR_OK, true);
+        try {
+            $rows = (new BiometricAttendanceFileParser)->parse($file);
+        } finally {
+            @unlink($path);
+        }
+
+        $this->assertCount(5, $rows); // 2 + 1 single + 2
+        $this->assertSame('007', $rows[0]['employee_identifier']); // leading zeros preserved
+        $this->assertSame(7, $rows[0]['__file_row_number']);
+        $this->assertSame('2026-11-02 09:00:00', $rows[0]['timestamp']);
+        $this->assertSame('check_in', $rows[0]['event_type']);
+        $this->assertSame('2026-11-02 18:00:00', $rows[1]['timestamp']);
+        $this->assertSame('check_out', $rows[1]['event_type']);
+        // Single punch = clock-in only, flagged, no fake clock-out.
+        $this->assertSame('2026-11-03 09:05:00', $rows[2]['timestamp']);
+        $this->assertSame('check_in', $rows[2]['event_type']);
+        $this->assertTrue($rows[2]['__missing_clock_out']);
+        $this->assertSame('AB12', $rows[3]['employee_identifier']);
+        // Deterministic source ids: re-upload dedupes exactly.
+        $this->assertNotEmpty($rows[0]['source_record_id']);
+        $this->assertNotSame($rows[0]['source_record_id'], $rows[1]['source_record_id']);
     }
 
     public function test_xlsx_formula_cells_are_rejected_without_returning_cached_values(): void

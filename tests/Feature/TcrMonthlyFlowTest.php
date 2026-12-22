@@ -6,6 +6,7 @@ use App\Models\User;
 use App\Services\Attendance\AttendanceService;
 use App\Services\Attendance\TcrDraftService;
 use App\Services\Attendance\TcrMonthlyService;
+use App\Services\Attendance\TcrWorkflowService;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Request;
@@ -315,6 +316,91 @@ class TcrMonthlyFlowTest extends TestCase
         self::assertSame(480, (int) DB::table('tcr_entries')
             ->where('employee_id', $this->employeeId('empA'))->where('duration_minutes', 480)
             ->where('work_description', 'Feature work')->sum('duration_minutes'));
+    }
+
+    public function test_month_lock_blocks_prepare_submit_revise_and_review(): void
+    {
+        // Daily states inside November before the month locks: Nov 3
+        // draft (submit target), Nov 4 approved (revise target),
+        // Nov 6 submitted (review target).
+        DB::table('daily_tcr_reports')->where('employee_id', $this->employeeId('empA'))
+            ->where('work_date', '2026-11-04')->update(['status' => 'approved']);
+        $this->seedEntries('empA', '2026-11-06', [['Feature work', 480]]);
+        DB::table('daily_tcr_reports')->where('employee_id', $this->employeeId('empA'))
+            ->where('work_date', '2026-11-06')
+            ->update(['status' => 'submitted', 'submitted_by_user_id' => $this->userId('empA')]);
+        $reportId = fn (string $date): int => (int) DB::table('daily_tcr_reports')
+            ->where('employee_id', $this->employeeId('empA'))->where('work_date', $date)->value('id');
+
+        $this->submitEmpA();
+
+        $attempts = [
+            'prepareFromEvidence' => fn () => app(TcrDraftService::class)
+                ->prepareFromEvidence($this->act('empA'), '2026-11-10'),
+            'submit' => fn () => app(TcrWorkflowService::class)
+                ->submit($this->act('empA'), $reportId('2026-11-03')),
+            'revise' => fn () => app(TcrWorkflowService::class)
+                ->revise($this->act('empA'), $reportId('2026-11-04'), 'Fixing a mistake'),
+            'review' => fn () => app(TcrWorkflowService::class)
+                ->review($this->act('tlA'), $reportId('2026-11-06'), 'approved', null),
+        ];
+        foreach ($attempts as $name => $attempt) {
+            try {
+                $attempt();
+                self::fail($name.' in a submitted month must be blocked.');
+            } catch (ValidationException $exception) {
+                self::assertStringContainsString('TCR_MONTH_LOCKED',
+                    $exception->errors()['month_locked'][0], $name);
+            }
+        }
+        // Nothing mutated: no Nov 10 draft, no new version, statuses kept.
+        self::assertSame(0, DB::table('daily_tcr_reports')
+            ->where('employee_id', $this->employeeId('empA'))->where('work_date', '2026-11-10')->count());
+        self::assertSame('draft', DB::table('daily_tcr_reports')->where('id', $reportId('2026-11-03'))->value('status'));
+        self::assertSame(1, DB::table('daily_tcr_reports')
+            ->where('employee_id', $this->employeeId('empA'))->where('work_date', '2026-11-04')->count());
+        self::assertSame('submitted', DB::table('daily_tcr_reports')->where('id', $reportId('2026-11-06'))->value('status'));
+    }
+
+    public function test_submit_month_last_day_waits_for_day_end_and_clock_out(): void
+    {
+        // Last day of December, 10:30 IST: working day not over.
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-31 05:00:00', 'UTC'));
+        self::assertFalse($this->monthly()->ownMonth($this->act('empA'), '2026-12')['can_submit']);
+        try {
+            $this->monthly()->submitMonth($this->act('empA'), '2026-12');
+            self::fail('Last-day submit before office hours end must be blocked.');
+        } catch (ValidationException $exception) {
+            self::assertStringContainsString('working day ends', $exception->errors()['month'][0]);
+        }
+
+        // 18:30 IST but a session is still open: blocked until clock-out.
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-31 13:00:00', 'UTC'));
+        $dayId = (int) DB::table('attendance_days')->insertGetId([
+            'employee_id' => $this->employeeId('empA'), 'shift_id' => null, 'office_id' => null,
+            'work_date' => '2026-12-31', 'work_timezone' => 'Asia/Kolkata', 'status' => 'open',
+        ]);
+        $sessionId = (int) DB::table('attendance_sessions')->insertGetId([
+            'attendance_day_id' => $dayId, 'employee_id' => $this->employeeId('empA'),
+            'session_number' => 1, 'check_in_at_utc' => '2026-12-31 03:30:00',
+            'check_out_at_utc' => null, 'check_in_source' => 'manual_entry',
+            'check_out_source' => null, 'work_mode' => 'office', 'office_id' => null,
+            'status' => 'active',
+        ]);
+        self::assertFalse($this->monthly()->ownMonth($this->act('empA'), '2026-12')['can_submit']);
+        try {
+            $this->monthly()->submitMonth($this->act('empA'), '2026-12');
+            self::fail('Submit with an open session must be blocked.');
+        } catch (ValidationException $exception) {
+            self::assertStringContainsString('still open', $exception->errors()['month'][0]);
+        }
+
+        // Clocked out after day end: submit succeeds and locks.
+        DB::table('attendance_sessions')->where('id', $sessionId)
+            ->update(['check_out_at_utc' => '2026-12-31 12:30:00', 'check_out_source' => 'manual_entry']);
+        $month = $this->monthly()->submitMonth($this->act('empA'), '2026-12');
+        self::assertSame('submitted', $month['submission']['status']);
+        self::assertTrue($month['submission']['locked']);
     }
 
     public function test_daily_edit_before_submit_is_audit_recorded(): void
