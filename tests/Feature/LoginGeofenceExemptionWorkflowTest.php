@@ -63,6 +63,50 @@ class LoginGeofenceExemptionWorkflowTest extends TestCase
         $this->assertSame(1, Employee::query()->whereKey($employee->getKey())->count());
     }
 
+    public function test_beneficiary_reviewer_cannot_approve_their_own_exemption(): void
+    {
+        // Regression: decide() only blocked requested_by == actor. An
+        // Admin could file a request FOR an HR beneficiary, and that
+        // beneficiary (also a reviewer) could then approve their own
+        // exemption. The beneficiary must be blocked too.
+        [$beneficiary, $beneficiaryEmployee] = $this->identity('beneficiary-hr@example.test', 'HR');
+        [$requester] = $this->identity('filing-admin@example.test', 'Admin');
+        [$otherReviewer] = $this->identity('other-admin@example.test', 'Admin');
+        $notifications = \Mockery::mock(NotificationPublisher::class);
+        $notifications->shouldReceive('publish')->andReturn(true);
+        app()->instance(NotificationPublisher::class, $notifications);
+
+        $now = CarbonImmutable::now('UTC');
+        $id = DB::table('login_geofence_exemptions')->insertGetId([
+            'employee_id' => $beneficiaryEmployee->getKey(), 'requested_by_user_id' => $requester->getKey(),
+            'reason' => 'Filed by Admin for the HR beneficiary', 'valid_from_utc' => $now->addMinutes(1),
+            'valid_to_utc' => $now->addHours(2), 'status' => 'pending', 'created_at' => $now, 'updated_at' => $now,
+        ]);
+
+        try {
+            app(LoginGeofenceExemptionController::class)->approve(
+                $this->request($beneficiary, 'POST', '/api/v1/admin/login-geofence-exemptions/'.$id.'/approve', []),
+                (int) $id, app(OrganizationAudit::class), $notifications,
+            );
+            $this->fail('The beneficiary must not approve their own exemption.');
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $exception) {
+            $this->assertSame(403, $exception->getStatusCode());
+        }
+        $this->assertSame('pending', DB::table('login_geofence_exemptions')->where('id', $id)->value('status'));
+        $this->assertSame(
+            'beneficiary_self_approval',
+            DB::table('login_geofence_exemption_audit')->where('exemption_id', $id)->where('action', 'denied')->value('reason'),
+        );
+
+        // A different reviewer can still approve it.
+        $approved = app(LoginGeofenceExemptionController::class)->approve(
+            $this->request($otherReviewer, 'POST', '/api/v1/admin/login-geofence-exemptions/'.$id.'/approve', []),
+            (int) $id, app(OrganizationAudit::class), $notifications,
+        );
+        $this->assertSame('approved', json_decode($approved->getContent(), true, flags: JSON_THROW_ON_ERROR)['data']['status']);
+        $this->assertSame((int) $otherReviewer->getKey(), (int) DB::table('login_geofence_exemptions')->where('id', $id)->value('decided_by_user_id'));
+    }
+
     public function test_only_approved_and_unexpired_exemptions_satisfy_location_decision(): void
     {
         [, $employee] = $this->identity('expiry-worker@example.test', 'Employee');

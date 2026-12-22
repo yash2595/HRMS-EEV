@@ -2,9 +2,11 @@
 
 namespace Tests\Feature;
 
+use App\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Laravel\Sanctum\Sanctum;
 use Tests\Feature\Concerns\BuildsLoginTestSchema;
 use Tests\TestCase;
 
@@ -180,6 +182,79 @@ class MySessionsTest extends TestCase
             ->postJson('/api/v1/me/sessions/'.$foreignSessionId.'/revoke')
             ->assertNotFound();
         $this->assertSame('active', DB::table('system_access_sessions')->where('id', $foreignSessionId)->value('status'));
+    }
+
+    public function test_mfa_enrolled_cookie_user_can_list_and_revoke_sessions(): void
+    {
+        // Regression: canAuthenticate() is false for MFA-enrolled users
+        // by design, so the controller 401d every fully signed-in MFA
+        // cookie user. A verified MFA web session must pass instead.
+        [$user] = $this->createActiveEmployee('sessions-mfa@example.test');
+        $user = $this->asRole($user, 'Employee');
+        $user->forceFill([
+            'two_factor_secret' => 'mfa-test-secret',
+            'two_factor_confirmed_at' => now('UTC'),
+        ])->save();
+        $user = $user->fresh();
+        $this->assertFalse($user->canAuthenticate());
+
+        $token = $user->createToken('mfa-device');
+        $employeeId = $user->employee->getKey();
+        $revokedSessionId = DB::table('system_access_sessions')->insertGetId([
+            'employee_id' => $employeeId,
+            'session_fingerprint' => hash('sha256', 'mfa-revoked-session'),
+            'web_session_id' => 'mfa-revoked-session',
+            'logged_in_at_utc' => CarbonImmutable::now('UTC')->subHours(2),
+            'logged_out_at_utc' => CarbonImmutable::now('UTC')->subHour(),
+            'status' => 'revoked',
+            'closure_reason' => 'revoked_by_user',
+            'created_at' => CarbonImmutable::now('UTC'),
+            'updated_at' => CarbonImmutable::now('UTC'),
+        ]);
+        $otherSessionId = DB::table('system_access_sessions')->insertGetId([
+            'employee_id' => $employeeId,
+            'session_fingerprint' => hash('sha256', 'mfa-other-session'),
+            'web_session_id' => 'mfa-other-session',
+            'logged_in_at_utc' => CarbonImmutable::now('UTC')->subHour(),
+            'status' => 'active',
+            'created_at' => CarbonImmutable::now('UTC'),
+            'updated_at' => CarbonImmutable::now('UTC'),
+        ]);
+
+        // Bearer token without an MFA session proof still fails closed.
+        $this->withToken($token->plainTextToken)->getJson('/api/v1/me/sessions')->assertUnauthorized();
+
+        // Cookie session without the MFA proof also fails closed.
+        Auth::forgetGuards();
+        Sanctum::actingAs($user, [], 'web');
+        $this->getJson('/api/v1/me/sessions')->assertUnauthorized();
+
+        // Verified MFA cookie session: list (incl. closure_reason),
+        // revoke web session, revoke API token, revoke-all all work.
+        $this->withSession(['auth.mfa_verified' => $this->mfaProof($user)]);
+        $data = $this->getJson('/api/v1/me/sessions')->assertOk()->json('data');
+        $revokedRow = collect($data['web_sessions'])->firstWhere('id', $revokedSessionId);
+        $this->assertSame('revoked_by_user', $revokedRow['closure_reason']);
+        $activeRow = collect($data['web_sessions'])->firstWhere('id', $otherSessionId);
+        $this->assertNull($activeRow['closure_reason']);
+
+        $this->postJson('/api/v1/me/sessions/'.$otherSessionId.'/revoke')->assertOk();
+        $this->assertSame('revoked', DB::table('system_access_sessions')->where('id', $otherSessionId)->value('status'));
+
+        $this->postJson('/api/v1/me/api-tokens/'.$token->accessToken->getKey().'/revoke')->assertOk();
+        $this->assertDatabaseMissing('personal_access_tokens', ['id' => $token->accessToken->getKey()]);
+
+        $this->postJson('/api/v1/me/sessions/revoke-all')->assertOk();
+    }
+
+    /** @return array{user_id: int, secret_digest: string, confirmed_at: string} */
+    private function mfaProof(User $user): array
+    {
+        return [
+            'user_id' => $user->getKey(),
+            'secret_digest' => hash('sha256', (string) $user->two_factor_secret),
+            'confirmed_at' => $user->two_factor_confirmed_at->format('Y-m-d H:i:s.u'),
+        ];
     }
 
     public function test_sessions_endpoints_require_authentication(): void

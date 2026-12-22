@@ -256,10 +256,10 @@ class EmployeeProfileRoutesTest extends TestCase
         $this->login($user);
         $uri = '/api/v1/employees/'.$employee->id.'/emergency-contacts';
         $first = $this->postJson($uri, [
-            'contact_name' => 'Example Sister', 'relationship' => 'sister', 'phone_number' => '+910000000001', 'is_primary' => true,
+            'contact_name' => 'Example Sister', 'relationship' => 'sister', 'phone_number' => '+910000000001', 'alternate_phone_number' => '+910000000011', 'is_primary' => true,
         ])->assertCreated()->json('data.id');
         $second = $this->postJson($uri, [
-            'contact_name' => 'Example Brother', 'relationship' => 'brother', 'phone_number' => '+910000000002', 'is_primary' => true,
+            'contact_name' => 'Example Brother', 'relationship' => 'brother', 'phone_number' => '+910000000002', 'alternate_phone_number' => '+910000000012', 'is_primary' => true,
         ])->assertCreated()->json('data.id');
         $this->assertDatabaseHas('employee_emergency_contacts', ['id' => $first, 'is_primary' => false]);
         $this->assertDatabaseHas('employee_emergency_contacts', ['id' => $second, 'is_primary' => true]);

@@ -292,7 +292,9 @@ class IdleExceptionTest extends TestCase
 
         $this->authenticate($tl['user'], 'Team Leader');
         $this->getJson('/api/v1/attendance/idle-exceptions/review-queue')
-            ->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.status', 'pending');
+            ->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.status', 'pending')
+            ->assertJsonPath('data.0.employee_name', $emp['user']->name)
+            ->assertJsonPath('data.0.employee_number', 'EEV-IDLE-41');
         $this->getJson('/api/v1/attendance/idle-exceptions/review-queue?status=approved')
             ->assertOk()->assertJsonCount(0, 'data');
     }

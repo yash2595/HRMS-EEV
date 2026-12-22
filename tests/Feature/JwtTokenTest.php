@@ -2,10 +2,12 @@
 
 namespace Tests\Feature;
 
+use App\Models\User;
 use App\Services\Auth\JwtTokenService;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Laravel\Sanctum\Sanctum;
 use Tests\Feature\Concerns\BuildsLoginTestSchema;
 use Tests\TestCase;
 
@@ -149,6 +151,53 @@ class JwtTokenTest extends TestCase
 
         Auth::forgetGuards();
         $this->withToken($issued['token'])->getJson('/api/v1/auth/jwt/me')->assertOk();
+    }
+
+    public function test_mfa_enrolled_cookie_user_can_issue_use_and_revoke_a_jwt(): void
+    {
+        // Regression: same canAuthenticate() trap as MySessions — an
+        // MFA-enrolled, fully signed-in cookie user 401d on JWT
+        // issue/revoke, and AuthenticateJwt rejected their JWT too.
+        [$user] = $this->createActiveEmployee('jwt-mfa@example.test');
+        $user = $this->asRole($user, 'Employee');
+        $user->forceFill([
+            'two_factor_secret' => 'jwt-mfa-test-secret',
+            'two_factor_confirmed_at' => now('UTC'),
+        ])->save();
+        $user = $user->fresh();
+        $this->assertFalse($user->canAuthenticate());
+        $sanctum = $user->createToken('api-client')->plainTextToken;
+
+        // Bearer-only (no MFA session proof) still fails closed.
+        $this->withToken($sanctum)->postJson('/api/v1/auth/jwt/token', [])->assertUnauthorized();
+
+        // Verified MFA cookie session can issue...
+        Auth::forgetGuards();
+        Sanctum::actingAs($user, [], 'web');
+        $this->withSession(['auth.mfa_verified' => $this->mfaProof($user)]);
+        $issued = $this->postJson('/api/v1/auth/jwt/token', ['abilities' => ['read:me']])
+            ->assertCreated()->json('data');
+
+        // ...use the JWT while the MFA web session is present...
+        $this->withToken($issued['token'])
+            ->getJson('/api/v1/auth/jwt/me')
+            ->assertOk()
+            ->assertJsonPath('data.user_id', (int) $user->getKey());
+
+        // ...and revoke it; afterwards the JWT is dead.
+        $this->postJson('/api/v1/auth/jwt/revoke', ['token' => $issued['token']])->assertOk();
+        $this->assertDatabaseHas('jwt_revoked_tokens', ['jti' => $issued['jti']]);
+        $this->withToken($issued['token'])->getJson('/api/v1/auth/jwt/me')->assertUnauthorized();
+    }
+
+    /** @return array{user_id: int, secret_digest: string, confirmed_at: string} */
+    private function mfaProof(User $user): array
+    {
+        return [
+            'user_id' => $user->getKey(),
+            'secret_digest' => hash('sha256', (string) $user->two_factor_secret),
+            'confirmed_at' => $user->two_factor_confirmed_at->format('Y-m-d H:i:s.u'),
+        ];
     }
 
     public function test_jwt_service_verifies_claims_directly(): void

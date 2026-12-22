@@ -252,7 +252,7 @@ class EmployeeFoundationTest extends TestCase
         $this->created['employees'][] = (int) $employee->getKey();
         $this->created['users'][] = (int) $employee->user_id;
 
-        $this->assertMatchesRegularExpression('/^EEV-[A-F0-9]{24}$/', $employee->employee_number);
+        $this->assertSame($payload['easy_timepro_id'], $employee->employee_number);
         $this->assertSame('pending', $employee->user->account_status);
         $this->assertNull($employee->user->email_verified_at);
         $this->assertTrue($employee->user->must_change_password);
@@ -364,10 +364,13 @@ class EmployeeFoundationTest extends TestCase
                 'district' => 'Pune', 'state' => 'Maharashtra', 'postal_code' => '411001', 'country_code' => 'IN',
             ],
         ])->assertOk();
+        // Regression (live 2026-12-21): the first saved contact must become
+        // primary even when the form sends is_primary=false, otherwise the
+        // candidate is stuck and Next section never unlocks.
         $this->postJson('/api/v1/employees/'.$employee->id.'/emergency-contacts', [
             'contact_name' => 'Synthetic Emergency Contact', 'relationship' => 'Parent',
-            'phone_number' => '9876543211', 'is_primary' => true,
-        ])->assertCreated();
+            'phone_number' => '9876543211', 'alternate_phone_number' => '9876543212', 'is_primary' => false,
+        ])->assertCreated()->assertJsonPath('data.is_primary', true);
         $this->postJson('/api/v1/onboarding/submit')->assertUnprocessable();
         $policyId = DB::table('policy_documents')->insertGetId([
             'policy_type' => $this->code('POL'), 'version' => '1', 'title' => 'Onboarding policy',
@@ -562,15 +565,15 @@ class EmployeeFoundationTest extends TestCase
         Event::listen(EmployeeInvitationIssued::class, static function () use (&$events): void {
             $events++;
         });
-        $headers = ['full_name', 'official_email', 'mobile_number', 'department_id', 'designation_id', 'office_id',
+        $headers = ['full_name', 'easy_timepro_id', 'official_email', 'mobile_number', 'department_id', 'designation_id', 'office_id',
             'reporting_manager_employee_id', 'team_id', 'joining_date', 'pre_onboarding_date', 'employment_type'];
         $email = 'import-'.strtolower(bin2hex(random_bytes(5))).'@example.test';
         $joining = CarbonImmutable::now('UTC')->toDateString();
         $prior = CarbonImmutable::now('UTC')->subDay()->toDateString();
-        $validRow = ['Imported Synthetic Employee', $email, '+91 12345 67890', (string) $organization['department']->id,
+        $validRow = ['Imported Synthetic Employee', 'TP-IMPORT-'.strtoupper(bin2hex(random_bytes(3))), $email, '+91 12345 67890', (string) $organization['department']->id,
             (string) $organization['designation']->id, (string) $organization['office']->id, (string) $manager->id,
             (string) $organization['team']->id, $joining, $prior, 'Full-time'];
-        $duplicateRow = ['Duplicate Synthetic Employee', $existingUser->email, '+91 12345 67891',
+        $duplicateRow = ['Duplicate Synthetic Employee', 'TP-IMPORT-DUP-'.strtoupper(bin2hex(random_bytes(3))), $existingUser->email, '+91 12345 67891',
             (string) $organization['department']->id, (string) $organization['designation']->id,
             (string) $organization['office']->id, (string) $manager->id, '', $joining, $prior, 'Full-time'];
         $encodeRow = static fn (array $cells): string => implode(',', array_map(
@@ -1858,6 +1861,7 @@ class EmployeeFoundationTest extends TestCase
 
         return [
             'full_name' => 'New Hire '.$this->suffix(),
+            'easy_timepro_id' => 'TP-'.strtoupper($this->suffix()),
             'official_email' => 'new-hire-'.$this->suffix().'@example.test',
             'mobile_number' => '+91 98765 43210',
             'department_id' => (int) $organization['department']->getKey(),

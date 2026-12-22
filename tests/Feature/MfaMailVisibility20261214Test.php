@@ -362,6 +362,13 @@ class MfaMailVisibility20261214Test extends TestCase
         $this->defaultCookies = [];
         $this->unencryptedCookies = [];
 
+        // The re-login presents a genuinely new location reading: on a
+        // fast run both logins land in the same second with identical
+        // coordinates, which the replay guard correctly rejects as a
+        // replayed reading (422 location_invalid). Advance past that
+        // second so the test does not depend on wall-clock luck.
+        $this->travel(2)->seconds();
+
         $challenge = $this->postJson('/login', ['email' => $user->email, 'password' => $password, ...$location()])
             ->assertAccepted();
         $this->postJson('/two-factor-challenge', [

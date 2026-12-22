@@ -167,6 +167,95 @@ class LeaveApplicationHttpTest extends TestCase
             ->where('request_type', 'leave_application')->where('request_id', $applicationId)->value('decision'));
     }
 
+    public function test_sick_leave_approved_after_shift_start_but_casual_is_not(): void
+    {
+        // Monday 10:30 IST: today's 09:00 shift has already started.
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-21 05:00:00', 'UTC'));
+        // Approve marks attendance leave; the minimal schema omits it.
+        Schema::create('attendance_days', function (Blueprint $table): void {
+            $table->id(); $table->unsignedBigInteger('employee_id');
+            $table->unsignedBigInteger('shift_id')->nullable();
+            $table->unsignedBigInteger('office_id')->nullable();
+            $table->date('work_date'); $table->string('work_timezone')->default('Asia/Kolkata');
+            $table->string('status')->default('open');
+            $table->unsignedBigInteger('leave_application_id')->nullable();
+            $table->string('leave_status')->nullable(); $table->timestamps();
+            $table->unique(['employee_id', 'work_date']);
+        });
+        try {
+            [$user, $employeeId] = $this->makeEmployee('leave-sick@example.test', 'EEV-LV-SICK');
+            $this->makeHrReviewer();
+            $hr = User::query()->where('email', 'leave-hr@example.test')->firstOrFail();
+
+            // Sick Leave type on the same policy, advance-exempt.
+            $sickTypeId = (int) DB::table('leave_types')->insertGetId([
+                'code' => 'SL', 'name' => 'Sick Leave', 'is_paid' => 1,
+                'requires_supporting_document' => 0, 'status' => 'active',
+                'created_at' => now(), 'updated_at' => now(),
+            ]);
+            DB::table('leave_policy_leave_types')->insert([
+                'leave_policy_id' => $this->policyId, 'leave_type_id' => $sickTypeId,
+                'minimum_service_months' => 0, 'annual_entitlement_days' => '12.000',
+                'monthly_accrual_days' => '1.000', 'maximum_carry_forward_days' => '0.000',
+                'allow_half_day' => 1, 'created_at' => now(), 'updated_at' => now(),
+            ]);
+            $rules = json_decode((string) DB::table('system_settings')
+                ->where('setting_key', 'leave.policy.'.$this->policyId.'.application_rules')
+                ->value('setting_value'), true);
+            $rules['advance_exempt_type_codes'] = ['SL'];
+            DB::table('system_settings')
+                ->where('setting_key', 'leave.policy.'.$this->policyId.'.application_rules')
+                ->update(['setting_value' => json_encode($rules)]);
+            foreach ([$this->leaveTypeId, $sickTypeId] as $typeId) {
+                DB::table('leave_balances')->insert([
+                    'employee_id' => $employeeId, 'leave_type_id' => $typeId,
+                    'leave_policy_id' => $this->policyId, 'period_year' => 2026,
+                    'opening_days' => '5.000', 'accrued_days' => '0.000', 'used_days' => '0.000',
+                    'pending_days' => '0.000', 'adjusted_days' => '0.000',
+                    'created_at' => now(), 'updated_at' => now(),
+                ]);
+            }
+
+            $this->authenticate($user);
+            $sickId = (int) $this->postJson('/api/v1/leave/applications', [
+                'leave_type_id' => $sickTypeId,
+                'starts_on' => '2026-12-21', 'ends_on' => '2026-12-21',
+                'reason' => 'Down with fever since morning',
+            ])->assertCreated()->json('data.id');
+
+            $this->authenticate($hr, 'HR');
+            $this->postJson("/api/v1/leave/applications/{$sickId}/approve", [])
+                ->assertOk();
+            self::assertSame('approved',
+                DB::table('leave_applications')->where('id', $sickId)->value('status'));
+
+            // Casual leave for today still cannot be approved after
+            // the shift has started (second employee: the first
+            // already has approved leave today).
+            [$user2, $employee2Id] = $this->makeEmployee('leave-casual@example.test', 'EEV-LV-CASUAL');
+            DB::table('leave_balances')->insert([
+                'employee_id' => $employee2Id, 'leave_type_id' => $this->leaveTypeId,
+                'leave_policy_id' => $this->policyId, 'period_year' => 2026,
+                'opening_days' => '5.000', 'accrued_days' => '0.000', 'used_days' => '0.000',
+                'pending_days' => '0.000', 'adjusted_days' => '0.000',
+                'created_at' => now(), 'updated_at' => now(),
+            ]);
+            $this->authenticate($user2);
+            $casualId = (int) $this->postJson('/api/v1/leave/applications', [
+                'leave_type_id' => $this->leaveTypeId,
+                'starts_on' => '2026-12-21', 'ends_on' => '2026-12-21',
+                'reason' => 'Personal work at home today',
+            ])->assertCreated()->json('data.id');
+            $this->authenticate($hr, 'HR');
+            $this->postJson("/api/v1/leave/applications/{$casualId}/approve", [])
+                ->assertConflict();
+            self::assertSame('pending',
+                DB::table('leave_applications')->where('id', $casualId)->value('status'));
+        } finally {
+            CarbonImmutable::setTestNow();
+        }
+    }
+
     private function seedLeavePolicy(): void
     {
         $this->leaveTypeId = (int) DB::table('leave_types')->insertGetId([

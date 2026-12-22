@@ -19,7 +19,7 @@ class HostingerMailApiTransportTest extends TestCase
             'mail.mailers.hostinger.mailbox_resource_id' => '',
             'mail.mailers.hostinger.timeout' => 2,
             'mail.from.address' => 'connect@example.test',
-            'mail.from.name' => 'EEV Workforce',
+            'mail.from.name' => 'E2V Workforce',
         ]);
 
         Mail::purge('hostinger');
@@ -61,7 +61,7 @@ class HostingerMailApiTransportTest extends TestCase
                 && $request['bcc'] === ['audit@example.test']
                 && $request['subject'] === 'Set up your account'
                 && $request['html'] === '<p>Activation link</p>'
-                && $request['displayName'] === 'EEV Workforce';
+                && $request['displayName'] === 'E2V Workforce';
         });
     }
 

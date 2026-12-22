@@ -112,7 +112,7 @@ class EmployeeProfileMySqlTest extends TestCase
     {
         $employee = $this->employee();
         $service = new EmployeeEmergencyContactService;
-        $attributes = ['contact_name' => 'Synthetic Contact', 'relationship' => 'sibling', 'phone_number' => '+910000000001', 'is_primary' => true];
+        $attributes = ['contact_name' => 'Synthetic Contact', 'relationship' => 'sibling', 'phone_number' => '+910000000001', 'alternate_phone_number' => '+910000000011', 'is_primary' => true];
         $contact = $service->create($employee, $attributes);
         $this->assertMySqlRejects(fn () => $service->create($employee, $attributes), 1062);
         $this->assertTrue($contact->fresh()->is_primary);
@@ -196,7 +196,7 @@ class EmployeeProfileMySqlTest extends TestCase
                 $employee = App\Models\Employee::query()->findOrFail((int) getenv('PROFILE_WORKER_EMPLOYEE'));
                 (new App\Services\Employees\EmployeeEmergencyContactService)->create($employee, [
                     'contact_name' => 'Synthetic Contact '.getenv('PROFILE_WORKER_NUMBER'),
-                    'relationship' => 'sibling', 'phone_number' => '+91000000000'.getenv('PROFILE_WORKER_NUMBER'), 'is_primary' => true,
+                    'relationship' => 'sibling', 'phone_number' => '+91000000000'.getenv('PROFILE_WORKER_NUMBER'), 'alternate_phone_number' => '+91000000001'.getenv('PROFILE_WORKER_NUMBER'), 'is_primary' => true,
                 ]);
                 echo 'created';
             } catch (Throwable $exception) {

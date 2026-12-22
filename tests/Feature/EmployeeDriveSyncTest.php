@@ -15,6 +15,7 @@ use App\Services\Drive\EmployeeDriveSyncService;
 use App\Services\Drive\FakeDriveClient;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
@@ -105,7 +106,10 @@ class EmployeeDriveSyncTest extends TestCase
         // Restricted sharing: master admin email only, never public.
         $this->assertCount(1, $this->drive->shares);
         $this->assertSame('master-admin@example.test', $this->drive->shares[0]['email']);
-        $this->assertSame('writer', $this->drive->shares[0]['role']);
+        // Least privilege: master admin only views/downloads employee
+        // folders; HRMS (service/OAuth account) does the writing, so a
+        // compromised master-admin login cannot edit/delete records.
+        $this->assertSame('reader', $this->drive->shares[0]['role']);
         $this->assertNull($this->drive->shares[0]['domain']);
         // Audit: folder created + shared + sync succeeded.
         $actions = DB::table('audit_logs')->pluck('action')->all();
@@ -473,6 +477,96 @@ class EmployeeDriveSyncTest extends TestCase
         $this->assertStringContainsString('client-id-123', $url);
         $this->assertStringNotContainsString('super-secret-value', $url);
         $this->assertStringContainsString('access_type=offline', $url);
+    }
+
+    public function test_oauth_callback_rejects_account_that_is_not_master_admin_email(): void
+    {
+        config(['google-drive.oauth_client_id' => 'client-id-123',
+            'google-drive.oauth_client_secret' => 'super-secret-value',
+            'google-drive.oauth_redirect_uri' => 'https://hrms.example.test/api/v1/admin/drive-sync/oauth/callback']);
+        // Master email in config is master-admin@example.test (setUp).
+        $url = $this->sync->oauthConnectUrl($this->admin);
+        parse_str((string) parse_url($url, PHP_URL_QUERY), $query);
+        Http::fake([
+            'oauth2.googleapis.com/token' => Http::response([
+                'refresh_token' => 'refresh-token-must-not-be-stored',
+                'access_token' => 'access-token',
+            ]),
+            'www.googleapis.com/oauth2/v3/userinfo' => Http::response([
+                'email' => 'someone-else@example.test',
+            ]),
+        ]);
+
+        try {
+            $this->sync->oauthCallback($this->admin, 'auth-code', (string) $query['state']);
+            $this->fail('OAuth connect accepted a non-master Google account');
+        } catch (\App\Services\Drive\DriveSyncException $exception) {
+            $this->assertStringContainsString('does not match the Master Drive admin email',
+                $exception->getMessage());
+        }
+        // Token must NOT be stored for the wrong account.
+        $this->assertNull($this->settings->oauthRefreshToken());
+        $this->assertNull($this->settings->oauthConnectedEmail());
+    }
+
+    public function test_oauth_callback_accepts_master_admin_email_and_stores_token_encrypted(): void
+    {
+        config(['google-drive.oauth_client_id' => 'client-id-123',
+            'google-drive.oauth_client_secret' => 'super-secret-value',
+            'google-drive.oauth_redirect_uri' => 'https://hrms.example.test/api/v1/admin/drive-sync/oauth/callback']);
+        $url = $this->sync->oauthConnectUrl($this->admin);
+        parse_str((string) parse_url($url, PHP_URL_QUERY), $query);
+        Http::fake([
+            'oauth2.googleapis.com/token' => Http::response([
+                'refresh_token' => 'refresh-token-value',
+                'access_token' => 'access-token',
+            ]),
+            'www.googleapis.com/oauth2/v3/userinfo' => Http::response([
+                'email' => 'Master-Admin@Example.Test',
+            ]),
+        ]);
+
+        $this->sync->oauthCallback($this->admin, 'auth-code', (string) $query['state']);
+
+        $this->assertSame('master-admin@example.test', $this->settings->oauthConnectedEmail());
+        $this->assertSame('refresh-token-value', $this->settings->oauthRefreshToken());
+        $stored = DB::table('system_settings')
+            ->where('setting_key', 'drive.oauth_refresh_token_encrypted')->value('setting_value');
+        $this->assertStringNotContainsString('refresh-token-value', (string) $stored,
+            'Refresh token must be stored encrypted, never plain text');
+        // Admin payload never leaks the token.
+        $this->assertStringNotContainsString('refresh-token-value',
+            json_encode($this->settings->adminPayload(), JSON_THROW_ON_ERROR));
+    }
+
+    public function test_changing_master_email_while_oauth_connected_to_other_account_is_rejected(): void
+    {
+        $this->settings->storeOauthConnection($this->admin, 'refresh-token-value', 'master-admin@example.test');
+        try {
+            $this->settings->update($this->admin, [
+                'master_admin_email' => 'new-master@example.test',
+                'master_folder_link' => 'https://drive.google.com/drive/folders/'.$this->masterId,
+                'enabled' => true,
+            ]);
+            $this->fail('Master email changed while OAuth is connected to a different account');
+        } catch (ValidationException $exception) {
+            $this->assertStringContainsString('Disconnect Google Drive first',
+                $exception->errors()['master_admin_email'][0]);
+        }
+        $this->assertSame('master-admin@example.test', $this->settings->masterAdminEmail());
+    }
+
+    public function test_connection_test_fails_when_connected_account_is_not_master_email(): void
+    {
+        // Simulate a pre-fix stored connection to the wrong account.
+        config(['google-drive.driver' => 'google']);
+        $this->settings->storeOauthConnection($this->admin, 'refresh-token-value', 'someone-else@example.test');
+        $result = $this->sync->testConnection($this->admin);
+        $this->assertFalse($result['ok']);
+        $check = collect($result['checks'])->firstWhere('name', 'Connected account');
+        $this->assertNotNull($check);
+        $this->assertFalse($check['ok']);
+        $this->assertStringContainsString('does not match', $check['detail']);
     }
 
     // ------------------------------------------------------------------

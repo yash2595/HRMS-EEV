@@ -7,7 +7,6 @@ use App\Models\Employee;
 use App\Models\EmployeeDocument;
 use App\Models\Office;
 use App\Models\User;
-use App\Services\Employees\DocumentMalwareScanner;
 use App\Services\Employees\EmployeeDocumentService;
 use App\Services\Employees\EmployeeOnboardingService;
 use App\Services\Employees\OnboardingEducationService;
@@ -134,9 +133,8 @@ class EmployeeDocumentStorageTest extends TestCase
 
     private function cleanScanner(): void
     {
-        $scanner = $this->mock(DocumentMalwareScanner::class);
-        $scanner->shouldReceive('assertClean')->andReturnNull();
-        $scanner->shouldReceive('assertCleanStoredFile')->andReturnNull();
+        // No malware scanner anymore: uploads are gated by
+        // type/size/content validation + SHA-256 integrity.
     }
 
     private function file(string $name = 'synthetic.pdf', ?string $content = null): UploadedFile
@@ -260,7 +258,6 @@ class EmployeeDocumentStorageTest extends TestCase
         $employee = $this->experiencedDraft(1);
         $history = $employee->employmentHistory()->create($this->employerPayload('Own Synthetic Employer', '2020-01-01'));
         $foreign = $this->employee()->employmentHistory()->create($this->employerPayload('Foreign Synthetic Employer', '2020-01-01'));
-        $this->mock(DocumentMalwareScanner::class)->shouldNotReceive('assertClean');
         $this->uploadEmployment($employee, $foreign->id, 'foreign')->assertNotFound();
         $this->getJson('/api/v1/onboarding/employment-history/'.$foreign->id.'/documents')->assertNotFound();
         $base = ['document_type' => 'employment_combined_letter', 'employment_history_id' => $history->id,
@@ -280,17 +277,13 @@ class EmployeeDocumentStorageTest extends TestCase
         $this->assertSame(0, $employee->documents()->count());
     }
 
-    public function test_employer_document_scan_and_audit_failures_leave_no_orphaned_versions(): void
+    public function test_employer_document_audit_failure_leaves_no_orphaned_versions(): void
     {
         $this->cleanScanner();
         $employee = $this->experiencedDraft(1);
         $history = $employee->employmentHistory()->create($this->employerPayload('Synthetic Employer', '2020-01-01'));
         $first = $this->uploadEmployment($employee, $history->id, 'original')->assertCreated()->json('data.id');
         $files = Storage::disk('private')->allFiles();
-        $this->mock(DocumentMalwareScanner::class)->shouldReceive('assertClean')->once()
-            ->andThrow(new ServiceUnavailableHttpException(null, 'Synthetic unavailable scanner'));
-        $this->uploadEmployment($employee, $history->id, 'scanner failure', $first)->assertStatus(503);
-        $this->cleanScanner();
         $this->mock(OrganizationAudit::class)->shouldReceive('record')->once()->andThrow(new \RuntimeException('Synthetic audit failure'));
         $this->uploadEmployment($employee, $history->id, 'audit failure', $first)->assertStatus(503);
         $this->assertSame(1, $employee->documents()->count());
@@ -298,18 +291,6 @@ class EmployeeDocumentStorageTest extends TestCase
         $this->assertDatabaseHas('employee_documents', ['id' => $first, 'supersedes_document_id' => null]);
     }
 
-    public function test_employer_identity_change_during_scan_rejects_the_link_and_cleans_the_new_blob(): void
-    {
-        $employee = $this->experiencedDraft(1);
-        $history = $employee->employmentHistory()->create($this->employerPayload('Original Synthetic Employer', '2020-01-01'));
-        $this->mock(DocumentMalwareScanner::class)->shouldReceive('assertClean')->once()->andReturnUsing(function () use ($history): void {
-            DB::table('employment_history')->where('id', $history->id)->update(['company_name' => 'Changed Synthetic Employer']);
-        });
-        $this->uploadEmployment($employee, $history->id, 'context race')->assertConflict();
-        $this->assertSame(0, $employee->documents()->count());
-        $this->assertSame([], Storage::disk('private')->allFiles());
-        $this->assertSame('Changed Synthetic Employer', $history->fresh()->company_name);
-    }
 
     public function test_employer_document_rejected_or_corrupt_duplicate_never_receives_new_verification_credit(): void
     {
@@ -426,17 +407,6 @@ class EmployeeDocumentStorageTest extends TestCase
         $this->putJson('/api/v1/onboarding/employment-history/'.$otherHistory->id.'/documents/999999999/assignment')->assertNotFound();
     }
 
-    public function test_employer_document_real_scanner_upload_link_and_authenticated_download(): void
-    {
-        if (getenv('EEV_REAL_SCANNER_TESTS') !== '1') {
-            $this->markTestSkipped('Real scanner integration requires the explicitly configured local ClamAV runtime.');
-        }
-        $employee = $this->experiencedDraft(1);
-        $history = $employee->employmentHistory()->create($this->employerPayload('Synthetic Real-Scan Employer', '2020-01-01'));
-        $id = $this->uploadEmployment($employee, $history->id, 'real clean scan')->assertCreated()->json('data.id');
-        $this->get('/api/v1/employees/'.$employee->id.'/documents/'.$id.'/download')->assertOk()->assertHeader('X-Content-Type-Options', 'nosniff');
-        $this->assertDatabaseHas('employee_documents', ['id' => $id, 'employment_history_id' => $history->id, 'verification_status' => 'pending']);
-    }
 
     public function test_upload_versions_are_immutable_private_and_audited(): void
     {
@@ -455,34 +425,7 @@ class EmployeeDocumentStorageTest extends TestCase
         $this->assertStringStartsWith('%PDF', $content);
     }
 
-    public function test_missing_scanner_fails_closed_and_removes_file(): void
-    {
-        config(['employee-documents.scanner_binary' => null]);
-        $employee = $this->owner();
-        try {
-            $this->upload($employee);
-            $this->fail('Expected unavailable scanner');
-        } catch (ServiceUnavailableHttpException $e) {
-            $this->assertSame(503, $e->getStatusCode());
-        }
-        $this->assertSame(0, $employee->documents()->count());
-        $this->assertSame([], Storage::disk('private')->allFiles());
-    }
 
-    public function test_malware_rejection_removes_file_and_record(): void
-    {
-        $this->mock(DocumentMalwareScanner::class)->shouldReceive('assertClean')->andThrow(
-            ValidationException::withMessages(['file' => 'Security scan failed.'])
-        );
-        $employee = $this->owner();
-        try {
-            $this->upload($employee);
-            $this->fail('Expected rejected scan');
-        } catch (ValidationException) {
-            $this->assertSame([], Storage::disk('private')->allFiles());
-        }
-        $this->assertSame(0, $employee->documents()->count());
-    }
 
     public function test_audit_failure_rolls_back_database_and_compensates_filesystem(): void
     {
@@ -501,7 +444,6 @@ class EmployeeDocumentStorageTest extends TestCase
     public function test_signature_extension_traversal_and_active_content_are_rejected(): void
     {
         $employee = $this->owner();
-        $this->mock(DocumentMalwareScanner::class)->shouldNotReceive('assertClean');
         foreach ([
             ['x.php.pdf', '%PDF-1.4 %%EOF'], ['../x.pdf', 'executable'],
             ['x.pdf', 'MZ executable'], ['x.pdf', '%PDF-1.4 /JavaScript (bad) %%EOF'],
@@ -606,38 +548,17 @@ class EmployeeDocumentStorageTest extends TestCase
         app(EmployeeDocumentService::class)->download($employee->user, $employee, $document);
     }
 
-    public function test_missing_blob_and_scanner_outage_never_release_stored_documents(): void
+    public function test_missing_blob_never_releases_stored_documents(): void
     {
         $this->cleanScanner();
         $employee = $this->owner();
         $document = $this->upload($employee);
-        $this->app->forgetInstance(DocumentMalwareScanner::class);
-        config(['employee-documents.scanner_binary' => null]);
-        try {
-            app(EmployeeDocumentService::class)->download($employee->user, $employee, $document);
-            $this->fail('Expected scanner outage denial.');
-        } catch (ServiceUnavailableHttpException) {
-            $this->assertTrue(Storage::disk('private')->exists($document->storage_key));
-        }
+        $this->assertTrue(Storage::disk('private')->exists($document->storage_key));
         Storage::disk('private')->delete($document->storage_key);
         $this->expectException(HttpException::class);
         app(EmployeeDocumentService::class)->download($employee->user, $employee, $document);
     }
 
-    public function test_account_revocation_during_scan_rolls_back_upload(): void
-    {
-        $employee = $this->owner();
-        $this->mock(DocumentMalwareScanner::class)->shouldReceive('assertClean')->once()->andReturnUsing(function () use ($employee): void {
-            DB::table('users')->where('id', $employee->user_id)->update(['account_status' => 'disabled']);
-        });
-        try {
-            $this->upload($employee);
-            $this->fail('Revoked account must not commit uploads.');
-        } catch (AuthorizationException) {
-            $this->assertSame(0, $employee->documents()->count());
-            $this->assertSame([], Storage::disk('private')->allFiles());
-        }
-    }
 
     public function test_filesystem_failure_never_creates_document_metadata(): void
     {
@@ -655,50 +576,6 @@ class EmployeeDocumentStorageTest extends TestCase
         }
     }
 
-    public function test_real_scanner_upload_download_and_test_signature_rejection(): void
-    {
-        if (getenv('EEV_REAL_SCANNER_TESTS') !== '1') {
-            $this->markTestSkipped('Real scanner integration requires an explicitly configured local ClamAV runtime.');
-        }
-        $this->assertFileExists(config('employee-documents.scanner_binary'));
-        $this->assertDirectoryExists(config('employee-documents.scanner_database'));
-        $employee = $this->owner();
-        $this->authenticate($employee);
-        $url = '/api/v1/employees/'.$employee->id.'/documents';
-        $response = $this->post($url, ['document_type' => 'identity', 'file' => $this->file()], ['Accept' => 'application/json'])->assertCreated();
-        $id = $response->json('data.id');
-        $this->get($url.'/'.$id.'/download')->assertOk()->assertHeader('X-Content-Type-Options', 'nosniff');
-
-        // A test-only hash signature makes a valid synthetic PDF detectable, so the
-        // actual engine can exercise the entire API rejection/compensation path.
-        // This isolated database never changes the operator's official database.
-        $officialDatabase = config('employee-documents.scanner_database');
-        $fixtureDisk = Storage::fake('scanner-validation');
-        $flagged = "%PDF-1.4\n1 0 obj<</Type /Catalog>>endobj\n% EEV synthetic detection fixture\n%%EOF\n";
-        foreach (glob($officialDatabase.DIRECTORY_SEPARATOR.'*.cvd') as $definition) {
-            $this->assertTrue(copy($definition, $fixtureDisk->path(basename($definition))));
-        }
-        $fixtureDisk->put('eev-test.hdb', md5($flagged).':'.strlen($flagged).":EEV.Synthetic.Document.Test\n");
-        config(['employee-documents.scanner_database' => $fixtureDisk->path('')]);
-        $before = Storage::disk('private')->allFiles();
-        try {
-            $this->post($url, ['document_type' => 'identity', 'file' => $this->file('synthetic-test.pdf', $flagged)], ['Accept' => 'application/json'])
-                ->assertUnprocessable()->assertJsonValidationErrors('file')
-                ->assertJsonPath('errors.file.0', 'The document failed its security scan.');
-            $this->assertSame(1, $employee->documents()->count());
-            $this->assertSame($before, Storage::disk('private')->allFiles());
-        } finally {
-            config(['employee-documents.scanner_database' => $officialDatabase]);
-            $fixtureDisk->delete($fixtureDisk->allFiles());
-        }
-
-        config(['employee-documents.scanner_database' => storage_path('framework/testing/missing-definition-database')]);
-        try {
-            $this->get($url.'/'.$id.'/download', ['Accept' => 'application/json'])->assertStatus(503);
-        } finally {
-            config(['employee-documents.scanner_database' => $officialDatabase]);
-        }
-    }
 
     private function draft(Employee $employee): void
     {
@@ -1255,10 +1132,6 @@ class EmployeeDocumentStorageTest extends TestCase
                     fwrite(STDOUT, "UPDATED\n");
                 } elseif ($operation === 'document') {
                     config(['filesystems.disks.private' => ['driver' => 'local', 'root' => $data['private_root'], 'throw' => true, 'visibility' => 'private']]);
-                    $app->instance(App\Services\Employees\DocumentMalwareScanner::class,
-                        new class extends App\Services\Employees\DocumentMalwareScanner {
-                            public function assertClean(string $path): void {}
-                        });
                     $file = Illuminate\Http\UploadedFile::fake()->createWithContent('synthetic.pdf',
                         "%PDF-1.4\n1 0 obj<</Type /Catalog>>endobj\n% ".$data['marker']."\n%%EOF\n");
                     $target = App\Models\Employee::query()->findOrFail((int) $argv[2]);
@@ -1475,7 +1348,7 @@ class EmployeeDocumentStorageTest extends TestCase
         $this->patchJson('/api/v1/onboarding/personal-information', ['full_name' => 'Other Name'])->assertForbidden();
     }
 
-    public function test_passport_photo_is_scanned_private_and_limited_to_owner_draft(): void
+    public function test_passport_photo_is_private_and_limited_to_owner_draft(): void
     {
         $employee = $this->owner();
         $this->draft($employee);
@@ -1566,8 +1439,25 @@ class EmployeeDocumentStorageTest extends TestCase
         $url = '/api/v1/employees/'.$employee->id.'/emergency-contacts';
         $a = $this->postJson($url, ['contact_name' => 'Synthetic Contact A', 'relationship' => 'Sibling',
             'phone_number' => '9876543210', 'alternate_phone_number' => '9876543211', 'is_primary' => true])->assertCreated()->json('data.id');
+        // Primary emergency contact without an alternate number is
+        // rejected (Yash, 2026-12-21: both emergency numbers compulsory).
+        $this->postJson($url, ['contact_name' => 'Synthetic Contact B', 'relationship' => 'Parent',
+            'phone_number' => '9876543212', 'is_primary' => true])
+            ->assertUnprocessable()->assertJsonValidationErrors('alternate_phone_number');
         $b = $this->postJson($url, ['contact_name' => 'Synthetic Contact B', 'relationship' => 'Parent',
-            'phone_number' => '9876543212', 'is_primary' => true])->assertCreated()->json('data.id');
+            'phone_number' => '9876543212', 'alternate_phone_number' => '9876543213', 'is_primary' => true])->assertCreated()->json('data.id');
+        // Clearing the primary contact's alternate number is rejected too.
+        $this->patchJson($url.'/'.$b, ['alternate_phone_number' => null])
+            ->assertUnprocessable()->assertJsonValidationErrors('alternate_phone_number');
+        // A non-primary contact may omit the alternate, but cannot be
+        // made primary until one is added.
+        $c = $this->postJson($url, ['contact_name' => 'Synthetic Contact C', 'relationship' => 'Sibling',
+            'phone_number' => '9876543214', 'is_primary' => false])->assertCreated()->json('data.id');
+        $this->patchJson($url.'/'.$c, ['is_primary' => true])
+            ->assertUnprocessable()->assertJsonValidationErrors('alternate_phone_number');
+        $this->patchJson($url.'/'.$c, ['alternate_phone_number' => '9876543215'])->assertOk();
+        $this->patchJson($url.'/'.$c, ['is_primary' => true])->assertOk();
+        $this->patchJson($url.'/'.$b, ['is_primary' => true])->assertOk();
         $this->assertSame(1, $employee->emergencyContacts()->whereNull('effective_to')->where('is_primary', true)->count());
         $this->assertFalse($employee->emergencyContacts()->findOrFail($a)->is_primary);
         $this->getJson('/api/v1/onboarding/addresses-and-contacts')->assertOk()
@@ -2114,7 +2004,6 @@ class EmployeeDocumentStorageTest extends TestCase
     public function test_policy_versions_are_private_and_new_publication_requires_a_fresh_acceptance(): void
     {
         Storage::fake('private');
-        $this->mock(DocumentMalwareScanner::class)->shouldReceive('assertClean')->twice()->andReturnNull();
         $hr = $this->owner('HR');
         $this->authenticate($hr, 'HR');
         $upload = fn (string $version) => $this->post('/api/v1/onboarding/policies', [
@@ -2164,7 +2053,6 @@ class EmployeeDocumentStorageTest extends TestCase
     public function test_admin_can_publish_private_mp4_policy_and_employees_can_stream_and_acknowledge_it(): void
     {
         Storage::fake('private');
-        $this->mock(DocumentMalwareScanner::class)->shouldReceive('assertPolicyVideoClean')->once()->andReturnNull();
         $admin = $this->owner('Admin');
         $this->authenticate($admin, 'Admin');
         $mp4 = pack('N', 24).'ftypmp42'.pack('N', 0x200).'mp42isom';
@@ -2204,6 +2092,85 @@ class EmployeeDocumentStorageTest extends TestCase
             ->assertOk()->assertJsonPath('data.read_completed', true);
         $this->postJson('/api/v1/onboarding/policies/'.$policyId.'/accept', ['scroll_acknowledged' => true])
             ->assertOk()->assertJsonPath('data.accepted', true);
+    }
+
+    public function test_publishing_a_policy_retires_only_the_same_policy_type(): void
+    {
+        Storage::fake('private');
+        $hr = $this->owner('HR');
+        $this->authenticate($hr, 'HR');
+        $upload = function (string $type, string $version) {
+            $id = $this->post('/api/v1/onboarding/policies', [
+                'policy_type' => $type, 'version' => $version, 'title' => 'Synthetic '.$type.' '.$version,
+                'mandatory' => true, 'file' => $this->file('synthetic-'.$type.'.pdf', "%PDF-1.4\n1 0 obj<</Type /Catalog>>endobj\n% {$type} {$version}\n%%EOF\n"),
+            ], ['Accept' => 'application/json'])->assertCreated()->json('data.id');
+            $this->created['policy_documents'][] = $id;
+
+            return (int) $id;
+        };
+        $handbook = $upload('employee_handbook', 'v1');
+        $ndaV1 = $upload('nda', 'v1');
+        $this->postJson('/api/v1/onboarding/policies/'.$handbook.'/publish')->assertOk();
+        $this->postJson('/api/v1/onboarding/policies/'.$ndaV1.'/publish')->assertOk();
+        // Publishing the NDA must not retire the handbook.
+        $this->assertDatabaseHas('policy_documents', ['id' => $handbook, 'status' => 'published']);
+
+        $ndaV2 = $upload('nda', 'v2');
+        $this->postJson('/api/v1/onboarding/policies/'.$ndaV2.'/publish')->assertOk();
+        $this->assertDatabaseHas('policy_documents', ['id' => $ndaV1, 'status' => 'retired']);
+        $this->assertDatabaseHas('policy_documents', ['id' => $ndaV2, 'status' => 'published']);
+        $this->assertDatabaseHas('policy_documents', ['id' => $handbook, 'status' => 'published']);
+    }
+
+    public function test_active_employee_can_read_and_accept_a_new_mandatory_policy_after_onboarding(): void
+    {
+        Storage::fake('private');
+        $hr = $this->owner('HR');
+        $this->authenticate($hr, 'HR');
+        $upload = function (string $type, string $version) {
+            $id = $this->post('/api/v1/onboarding/policies', [
+                'policy_type' => $type, 'version' => $version, 'title' => 'Synthetic '.$type.' '.$version,
+                'mandatory' => true, 'file' => $this->file('synthetic-'.$type.'.pdf', "%PDF-1.4\n1 0 obj<</Type /Catalog>>endobj\n% {$type} {$version}\n%%EOF\n"),
+            ], ['Accept' => 'application/json'])->assertCreated()->json('data.id');
+            $this->created['policy_documents'][] = $id;
+            $this->postJson('/api/v1/onboarding/policies/'.$id.'/publish')->assertOk();
+
+            return (int) $id;
+        };
+        $handbook = $upload('employee_handbook', 'v1');
+        $newPolicy = $upload('leave_policy', 'v1');
+
+        // Onboarding finished long ago; the employee is active now.
+        $employee = $this->owner();
+        $this->draft($employee);
+        DB::table('employee_onboarding_records')->where('employee_id', $employee->id)
+            ->update(['status' => 'approved']);
+        DB::table('employees')->where('id', $employee->id)->update(['status' => 'active']);
+        $this->authenticate($employee);
+        $this->withHeader('Origin', 'http://localhost');
+
+        // Accepting before reading the new policy is refused, but the
+        // unread handbook (accepted during onboarding in real life) must
+        // not block accepting this one after reading only it.
+        $this->postJson('/api/v1/onboarding/policies/'.$newPolicy.'/accept', ['scroll_acknowledged' => true])
+            ->assertStatus(422);
+        $this->get('/api/v1/onboarding/policies/'.$newPolicy.'/content')->assertOk();
+        $this->postJson('/api/v1/onboarding/policies/'.$newPolicy.'/read', ['scroll_acknowledged' => true])
+            ->assertOk()->assertJsonPath('data.read_completed', true);
+        // Re-opening the content (e.g. MP4 range fetches) keeps the read.
+        $this->get('/api/v1/onboarding/policies/'.$newPolicy.'/content')->assertOk();
+        $this->getJson('/api/v1/onboarding/policies')->assertOk()
+            ->assertJsonPath('data.policies.1.id', $newPolicy)
+            ->assertJsonPath('data.policies.1.read_completed', true)
+            ->assertJsonPath('data.policies.1.accepted', false);
+        $this->postJson('/api/v1/onboarding/policies/'.$newPolicy.'/accept', ['scroll_acknowledged' => true])
+            ->assertOk()->assertJsonPath('data.accepted', true);
+        $this->assertDatabaseHas('employee_policy_acceptances', [
+            'employee_id' => $employee->id, 'policy_document_id' => $newPolicy,
+        ]);
+        $this->assertDatabaseMissing('employee_policy_acceptances', [
+            'employee_id' => $employee->id, 'policy_document_id' => $handbook,
+        ]);
     }
 
     public function test_orientation_progress_uses_ordered_idempotent_server_tracked_events(): void
@@ -2682,7 +2649,6 @@ class EmployeeDocumentStorageTest extends TestCase
         $this->withCredentials();
         $this->withHeader('Origin', 'http://localhost');
         $this->withHeader('Referer', 'http://localhost/');
-        $this->mock(DocumentMalwareScanner::class)->shouldReceive('assertClean')->twice()->andReturnNull();
         $admin = $this->owner('Admin');
         $this->authenticate($admin, 'Admin');
 
