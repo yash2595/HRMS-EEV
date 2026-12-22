@@ -734,9 +734,34 @@ class LeaveApplicationService
         }
         $shiftStart = $schedule['start_at_utc'] ?? null;
         if ($firstWorkDate === $today && is_string($shiftStart)
-            && CarbonImmutable::now('UTC')->greaterThanOrEqualTo(CarbonImmutable::parse($shiftStart)->utc())) {
+            && CarbonImmutable::now('UTC')->greaterThanOrEqualTo(CarbonImmutable::parse($shiftStart)->utc())
+            && ! $this->isSickOrEmergencyLeave($context)) {
             throw new ConflictHttpException('Leave cannot be approved after its first working shift has started.');
         }
+    }
+
+    /**
+     * Sick/emergency leave is exactly the leave that starts before
+     * anyone can approve it, so it may still be approved after today's
+     * shift has started (a past first working day stays blocked for
+     * every type). Emergency types are the policy's advance-notice
+     * exempt codes (seeded SL/BL); sick/emergency code or name also
+     * counts when a policy renamed its exempt list.
+     *
+     * @param  array<string, mixed>  $context
+     */
+    private function isSickOrEmergencyLeave(array $context): bool
+    {
+        $typeCode = strtoupper((string) ($context['type_code'] ?? ''));
+        $exempt = array_map('strtoupper',
+            (array) ($context['application_rules']['advance_exempt_type_codes'] ?? []));
+        if (in_array($typeCode, $exempt, true)
+            || in_array($typeCode, ['SL', 'SICK', 'EM', 'EMERGENCY'], true)) {
+            return true;
+        }
+        $typeName = strtolower((string) ($context['type_name'] ?? ''));
+
+        return str_contains($typeName, 'sick') || str_contains($typeName, 'emergency');
     }
 
     private function isHoliday(Employee $employee, string $date, string $timezone): bool

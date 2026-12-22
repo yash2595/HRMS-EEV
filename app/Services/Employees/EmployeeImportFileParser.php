@@ -10,7 +10,7 @@ use ZipArchive;
 class EmployeeImportFileParser
 {
     private const HEADERS = [
-        'full_name', 'official_email', 'mobile_number', 'department_id', 'designation_id',
+        'full_name', 'easy_timepro_id', 'official_email', 'mobile_number', 'department_id', 'designation_id',
         'office_id', 'reporting_manager_employee_id', 'team_id', 'joining_date',
         'pre_onboarding_date', 'employment_type',
     ];

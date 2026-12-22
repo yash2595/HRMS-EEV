@@ -210,6 +210,7 @@ class EmployeeOnboardingService
                 app(OnboardingEmploymentClassificationService::class)->validateForReview($target);
                 app(OnboardingEducationService::class)->validateForReview($reviewer, $target);
                 app(EmployeeDocumentService::class)->assertRequirementsReady($target);
+                $this->assertProfileRequirementsComplete($targetUser, $target);
             }
             DB::table('employee_onboarding_records')->where('id', $record->id)->update([
                 'status' => $decision, 'reviewed_by_user_id' => $reviewer->id,
@@ -493,6 +494,7 @@ class EmployeeOnboardingService
             'gender' => $details?->gender,
             'personal_email' => $details?->personal_email,
             'mobile_number' => $details?->mobile_number,
+            // Personal alternate number is optional (Yash, 2026-12-21).
         ];
         foreach ($requiredPersonal as $field => $value) {
             if ($value === null || trim((string) $value) === '') {
@@ -509,7 +511,7 @@ class EmployeeOnboardingService
             if ($address === null) {
                 throw ValidationException::withMessages(['addresses' => 'Save both current and permanent addresses before continuing.']);
             }
-            foreach (['line_1', 'locality', 'city', 'district', 'state', 'postal_code', 'country_code'] as $field) {
+            foreach (['line_1', 'line_2', 'locality', 'city', 'district', 'state', 'postal_code', 'country_code'] as $field) {
                 $value = $address->getAttribute($field);
                 if ($value === null || trim((string) $value) === '') {
                     throw ValidationException::withMessages([
@@ -520,11 +522,51 @@ class EmployeeOnboardingService
         }
 
         $hasEmergencyContact = $employee->emergencyContacts()->whereNull('effective_to')
+            ->where('is_primary', true)
             ->whereNotNull('contact_name')->where('contact_name', '<>', '')
             ->whereNotNull('relationship')->where('relationship', '<>', '')
-            ->whereNotNull('phone_number')->where('phone_number', '<>', '')->exists();
+            ->whereNotNull('phone_number')->where('phone_number', '<>', '')
+            // Emergency alternate number is compulsory too (Yash, 2026-12-21).
+            ->whereNotNull('alternate_phone_number')->where('alternate_phone_number', '<>', '')->exists();
         if (! $hasEmergencyContact) {
-            throw ValidationException::withMessages(['emergency_contacts' => 'Save at least one complete emergency contact before continuing.']);
+            throw ValidationException::withMessages(['emergency_contacts' => 'Save one emergency contact (name, relationship, phone number and alternate phone number — both numbers are required) before continuing.']);
+        }
+
+        // All onboarding documents are compulsory (2026-12-17): profile
+        // photo, KYC set, address proof for both addresses, resume and
+        // bank proof. Rejected uploads never satisfy a requirement.
+        $uploadedTypes = $employee->documents()
+            ->where('verification_status', '!=', 'rejected')
+            ->pluck('document_type')->unique()->all();
+        $missingDocuments = [];
+        foreach ([
+            'passport_photo' => 'profile photograph',
+            'masked_aadhaar' => 'masked Aadhaar card',
+            'pan_card' => 'PAN card',
+            'domicile_certificate' => 'domicile certificate',
+            'resume' => 'resume',
+            'bank_account_proof' => 'bank account proof',
+        ] as $type => $label) {
+            if (! in_array($type, $uploadedTypes, true)) {
+                $missingDocuments[] = $label;
+            }
+        }
+        if (array_intersect($uploadedTypes, ['driving_licence', 'passport_identity', 'voter_identity', 'voter_id_application_screenshot']) === []) {
+            $missingDocuments[] = 'driving licence / passport / voter ID (any one)';
+        }
+        foreach (['current', 'permanent'] as $type) {
+            $proofId = $addresses->get($type)?->proof_document_id;
+            $proofOk = $proofId !== null && $employee->documents()->whereKey($proofId)
+                ->where('document_type', 'address_proof')
+                ->where('verification_status', '!=', 'rejected')->exists();
+            if (! $proofOk) {
+                $missingDocuments[] = $type.' address proof';
+            }
+        }
+        if ($missingDocuments !== []) {
+            throw ValidationException::withMessages([
+                'documents' => 'Upload every required onboarding document before submission. Missing: '.implode(', ', $missingDocuments).'.',
+            ]);
         }
 
         if (! $employee->educationRecords()->exists()) {

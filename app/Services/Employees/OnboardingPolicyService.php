@@ -29,7 +29,6 @@ class OnboardingPolicyService
 
     public function __construct(
         private readonly EmployeeDocumentValidator $validator,
-        private readonly DocumentMalwareScanner $scanner,
         private readonly EmployeeScopedAuthorization $authorization,
         private readonly WorkspaceContext $workspace,
         private readonly OnboardingPersonalInformation $onboarding,
@@ -138,7 +137,14 @@ class OnboardingPolicyService
         $employee = Employee::query()->where('user_id', $actor->id)->firstOrFail();
         Gate::forUser($actor)->authorize('viewProfile', $employee);
         $policy = $this->currentPublishedPolicy($policyId);
-        $request->session()->put($this->readSessionKey((int) $employee->id, $policyId, (string) $policy->sha256), [
+        $key = $this->readSessionKey((int) $employee->id, $policyId, (string) $policy->sha256);
+        $existing = $request->session()->get($key);
+        // Re-opening (MP4 range requests fetch content repeatedly) must
+        // never downgrade a completed read back to unread.
+        if (is_array($existing) && ($existing['read_completed'] ?? false) === true) {
+            return;
+        }
+        $request->session()->put($key, [
             'opened_at_utc' => CarbonImmutable::now('UTC')->toISOString(), 'read_completed' => false,
         ]);
     }
@@ -191,10 +197,22 @@ class OnboardingPolicyService
             throw new ServiceUnavailableHttpException(null, 'The authenticated onboarding session is unavailable.');
         }
 
-        return DB::transaction(function () use ($actor, $policyId, $request): array {
+        $acceptanceId = null;
+        $result = DB::transaction(function () use ($actor, $policyId, $request, &$acceptanceId): array {
             $employee = Employee::query()->where('user_id', $actor->id)->lockForUpdate()->firstOrFail();
             $user = User::query()->whereKey($actor->id)->lockForUpdate()->firstOrFail();
-            $this->onboarding->assertEditable($user, $employee);
+            // Two legitimate acceptors: a candidate still in onboarding
+            // (editable record), and an already-active employee accepting
+            // a newly published mandatory policy after onboarding ended.
+            // Anyone else (exited/archived/not yet active) stays blocked.
+            Gate::forUser($user)->authorize('updateProfile', $employee);
+            $onboardingRecord = DB::table('employee_onboarding_records')->where('employee_id', $employee->id)
+                ->orderByDesc('submission_version')->lockForUpdate()->first();
+            $inOnboarding = $onboardingRecord !== null
+                && in_array($onboardingRecord->status, ['draft', 'in_progress', 'correction_required'], true);
+            $activeEmployee = $employee->status === 'active' && $employee->archived_at === null
+                && $user->account_status === 'active';
+            abort_unless($inOnboarding || $activeEmployee, 403);
             $policy = DB::table('policy_documents')->where('id', $policyId)->lockForUpdate()->first();
             if ($policy === null || $policy->status !== 'published' || $policy->effective_from_utc === null
                 || CarbonImmutable::parse($policy->effective_from_utc, 'UTC')->greaterThan(CarbonImmutable::now('UTC'))
@@ -204,6 +222,8 @@ class OnboardingPolicyService
             $existing = DB::table('employee_policy_acceptances')->where('employee_id', $employee->id)
                 ->where('policy_document_id', $policyId)->lockForUpdate()->first();
             if ($existing !== null) {
+                $acceptanceId = (int) $existing->id;
+
                 return ['policy_id' => $policyId, 'accepted' => true, 'accepted_at_utc' => (string) $existing->accepted_at_utc];
             }
             $this->assertContentAvailable($policy);
@@ -211,20 +231,29 @@ class OnboardingPolicyService
             if ($currentPolicies->isEmpty()) {
                 throw ValidationException::withMessages(['policy' => 'No current policy documents are available to accept.']);
             }
-            foreach ($currentPolicies as $currentPolicy) {
+            // Onboarding candidates read every current policy before any
+            // acceptance. An active employee accepting one newly published
+            // policy only has to read that policy — the rest were accepted
+            // during onboarding and must not block this acceptance.
+            $mustRead = $inOnboarding ? $currentPolicies
+                : $currentPolicies->filter(fn (object $row): bool => (int) $row->id === $policyId);
+            foreach ($mustRead as $currentPolicy) {
                 $readState = $request->session()->get($this->readSessionKey(
                     (int) $employee->id, (int) $currentPolicy->id, (string) $currentPolicy->sha256,
                 ));
                 if (! is_array($readState) || ($readState['read_completed'] ?? false) !== true) {
-                    throw ValidationException::withMessages(['policy' => 'Read every current policy before accepting any policy.']);
+                    throw ValidationException::withMessages(['policy' => $inOnboarding
+                        ? 'Read every current policy before accepting any policy.'
+                        : 'Open and read this policy fully before accepting it.']);
                 }
             }
             $now = CarbonImmutable::now('UTC');
-            DB::table('employee_policy_acceptances')->insert([
+            $acceptanceId = (int) DB::table('employee_policy_acceptances')->insertGetId([
                 'employee_id' => $employee->id, 'policy_document_id' => $policyId,
                 'scrolled_to_end_at_utc' => $now, 'accepted_at_utc' => $now,
                 'evidence' => json_encode([
-                    'source' => 'authenticated_onboarding_client',
+                    'source' => $inOnboarding ? 'authenticated_onboarding_client' : 'authenticated_active_employee_client',
+                    'media_type' => $policy->media_type ?? 'pdf',
                     'policy_sha256' => $policy->sha256,
                     'scroll_acknowledged' => true,
                     'limitation' => 'Client acknowledgement records the action; it does not prove comprehension or guarantee physical scrolling.',
@@ -243,6 +272,19 @@ class OnboardingPolicyService
 
             return ['policy_id' => $policyId, 'accepted' => true, 'accepted_at_utc' => $now->toISOString()];
         }, 3);
+        // Master Drive (Yash 2026-12-21): save ONLY the accepted-policy
+        // acknowledgement (plus employee documents elsewhere). Queued
+        // after commit so the sync job can read the acceptance row;
+        // queueing never throws and never blocks acceptance.
+        if ($acceptanceId !== null) {
+            $employee = Employee::query()->where('user_id', $actor->id)->first();
+            if ($employee instanceof Employee) {
+                app(\App\Services\Drive\EmployeeDriveSyncService::class)
+                    ->queuePolicyAcceptance($employee, $acceptanceId, $actor);
+            }
+        }
+
+        return $result;
     }
 
     public function upload(User $actor, array $input, UploadedFile $file): array
@@ -259,13 +301,10 @@ class OnboardingPolicyService
         $sourceHash = is_string($sourcePath) ? hash_file('sha256', $sourcePath) : false;
         if (! is_string($sourcePath) || ! is_file($sourcePath) || ! is_readable($sourcePath)
             || ! is_string($sourceHash) || ! hash_equals($info['hash'], $sourceHash)) {
-            throw new ServiceUnavailableHttpException(null, 'Document scanning is unavailable.');
+            throw new ServiceUnavailableHttpException(null, 'Document upload is unavailable.');
         }
-        if ($info['media_type'] === 'mp4') {
-            $this->scanner->assertPolicyVideoClean($sourcePath);
-        } else {
-            $this->scanner->assertClean($sourcePath);
-        }
+        // Type/size/content validation in inspectPolicyMedia() above is
+        // the upload gate; no malware scanner is used.
 
         $key = 'onboarding/policies/'.Str::uuid().'.'.$info['extension'];
         $disk = Storage::disk('private');
@@ -334,15 +373,20 @@ class OnboardingPolicyService
             if ($target === null) {
                 throw new NotFoundHttpException;
             }
-            // Lock published policy rows and target row so concurrent publishes replace prior active versions atomically.
-            DB::table('policy_documents')->where('status', 'published')->orderBy('id')->lockForUpdate()->get(['id']);
+            // Lock published rows of the SAME policy_type plus the target
+            // row so concurrent publishes of one type replace its prior
+            // active version atomically. Other policy types stay published:
+            // publishing a new NDA must never retire the handbook.
+            DB::table('policy_documents')->where('status', 'published')
+                ->where('policy_type', $target->policy_type)->orderBy('id')->lockForUpdate()->get(['id']);
             $policy = DB::table('policy_documents')->where('id', $policyId)->lockForUpdate()->first();
             if ($policy === null || $policy->status !== 'draft') {
                 throw ValidationException::withMessages(['policy' => 'Only an unpublished draft can be published.']);
             }
             $this->assertContentAvailable($policy);
             $now = CarbonImmutable::now('UTC');
-            DB::table('policy_documents')->where('status', 'published')->where('id', '!=', $policyId)
+            DB::table('policy_documents')->where('status', 'published')
+                ->where('policy_type', $policy->policy_type)->where('id', '!=', $policyId)
                 ->update(['status' => 'retired', 'retired_at_utc' => $now, 'updated_at' => $now]);
             DB::table('policy_documents')->where('id', $policyId)->update([
                 'status' => 'published', 'published_by_user_id' => $user->id,

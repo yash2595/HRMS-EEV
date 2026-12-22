@@ -5,6 +5,7 @@ namespace App\Services\Employees;
 use App\Models\Employee;
 use App\Models\EmployeeEmergencyContact;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 
 class EmployeeEmergencyContactService
@@ -18,6 +19,20 @@ class EmployeeEmergencyContactService
                 ->firstOrFail();
 
             $attributes['is_primary'] = $this->toBoolean($attributes['is_primary'] ?? false);
+            // The first active contact is always primary: onboarding needs
+            // exactly one primary contact, and a candidate who saves one
+            // contact must never be stuck because a form defaulted to "No".
+            $hasActivePrimary = $lockedEmployee->emergencyContacts()
+                ->whereNull('effective_to')
+                ->where('is_primary', true)
+                ->exists();
+            if (! $hasActivePrimary) {
+                $attributes['is_primary'] = true;
+            }
+            $this->assertPrimaryHasAlternateNumber(
+                $attributes['is_primary'],
+                $attributes['alternate_phone_number'] ?? null,
+            );
             $attributes['effective_from'] = now()->toDateString();
 
             if ($attributes['is_primary']) {
@@ -52,10 +67,15 @@ class EmployeeEmergencyContactService
 
             if (array_key_exists('is_primary', $attributes)) {
                 $attributes['is_primary'] = $this->toBoolean($attributes['is_primary']);
-
-                if ($attributes['is_primary']) {
-                    $this->unsetExistingPrimary($lockedEmployee, $lockedContact->getKey());
-                }
+            }
+            $this->assertPrimaryHasAlternateNumber(
+                $attributes['is_primary'] ?? (bool) $lockedContact->is_primary,
+                array_key_exists('alternate_phone_number', $attributes)
+                    ? $attributes['alternate_phone_number']
+                    : $lockedContact->alternate_phone_number,
+            );
+            if (($attributes['is_primary'] ?? false) === true) {
+                $this->unsetExistingPrimary($lockedEmployee, $lockedContact->getKey());
             }
 
             $lockedContact->fill($attributes);
@@ -91,6 +111,19 @@ class EmployeeEmergencyContactService
             $lockedContact->effective_to = $endDate;
             $lockedContact->save();
         }, 3);
+    }
+
+    /**
+     * The primary emergency contact must carry BOTH numbers (Yash,
+     * 2026-12-21). Additional non-primary contacts may omit the alternate.
+     */
+    private function assertPrimaryHasAlternateNumber(bool $isPrimary, mixed $alternatePhoneNumber): void
+    {
+        if ($isPrimary && trim((string) ($alternatePhoneNumber ?? '')) === '') {
+            throw ValidationException::withMessages([
+                'alternate_phone_number' => 'Alternate phone number is required for the primary emergency contact.',
+            ]);
+        }
     }
 
     private function unsetExistingPrimary(Employee $employee, ?int $exceptContactId = null): void

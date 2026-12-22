@@ -10,6 +10,8 @@ use App\Models\EmployeeInvitation;
 use App\Models\Office;
 use App\Models\Team;
 use App\Models\User;
+use App\Services\Biometrics\BiometricMappingService;
+use App\Support\EasyTimeProId;
 use Carbon\CarbonImmutable;
 use Closure;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -40,12 +42,13 @@ class EmployeeProvisioningService
     /**
      * @param  array{
      *     full_name: string,
+     *     easy_timepro_id: string,
      *     official_email: string,
      *     mobile_number: string,
      *     department_id: int,
      *     designation_id: int,
      *     office_id: int|null,
-     *     reporting_manager_employee_id: int,
+     *     reporting_manager_employee_id: int|null,
      *     team_id?: int|null,
      *     joining_date: string,
      *     pre_onboarding_date: string,
@@ -81,6 +84,16 @@ class EmployeeProvisioningService
                 if (User::withTrashed()->where('email', $email)->exists()) {
                     throw ValidationException::withMessages(['official_email' => 'This official email is already assigned.']);
                 }
+                // One ID in both systems: the easy TimePro ID captured
+                // at invitation IS the HRMS Employee ID (unique,
+                // case-insensitive). Checked under the structure lock;
+                // the DB unique index is the final guard.
+                $easyTimeProId = EasyTimeProId::normalize($data['easy_timepro_id']);
+                if ($easyTimeProId === null || Employee::query()
+                    ->whereRaw('LOWER(employee_number) = ?', [EasyTimeProId::identityKey($easyTimeProId)])
+                    ->lockForUpdate()->exists()) {
+                    throw ValidationException::withMessages(['easy_timepro_id' => EasyTimeProId::DUPLICATE_MESSAGE]);
+                }
 
                 $employeeRole = PermissionRole::query()
                     ->where('name', $roleName)
@@ -108,7 +121,7 @@ class EmployeeProvisioningService
                 $employee = $user->employee()->create([
                     'designation_id' => (int) $data['designation_id'],
                     'office_id' => $data['office_id'] === null ? null : (int) $data['office_id'],
-                    'employee_number' => $this->newEmployeeNumber(),
+                    'employee_number' => $easyTimeProId,
                     'employment_started_at' => $data['joining_date'],
                     'pre_onboarding_date' => $data['pre_onboarding_date'],
                     'employment_type' => $data['employment_type'],
@@ -122,6 +135,11 @@ class EmployeeProvisioningService
                     'mobile_number' => $data['mobile_number'],
                 ]);
 
+                // Biometric mapping auto-created from the same ID for
+                // every active device in the employee's office, so
+                // easy TimePro punches/import match with no manual step.
+                app(BiometricMappingService::class)->autoMapEmployee($provisioner, $employee);
+
                 $effectiveFrom = CarbonImmutable::createFromFormat('!Y-m-d', $data['joining_date'], 'UTC');
                 if ($data['office_id'] !== null) {
                     $this->officeAssignments->assign(
@@ -131,15 +149,19 @@ class EmployeeProvisioningService
                         $effectiveFrom->greaterThan(CarbonImmutable::now('UTC')) ? $effectiveFrom : CarbonImmutable::now('UTC'),
                     );
                 }
-                $managerId = (int) $data['reporting_manager_employee_id'];
+                $managerId = isset($data['reporting_manager_employee_id']) && $data['reporting_manager_employee_id'] !== null
+                    ? (int) $data['reporting_manager_employee_id']
+                    : null;
 
-                $this->reportingRelationships->assign(
-                    (int) $employee->getKey(),
-                    $managerId,
-                    'primary',
-                    $effectiveFrom,
-                    actor: $provisioner,
-                );
+                if ($managerId !== null) {
+                    $this->reportingRelationships->assign(
+                        (int) $employee->getKey(),
+                        $managerId,
+                        'primary',
+                        $effectiveFrom,
+                        actor: $provisioner,
+                    );
+                }
 
                 $teamId = isset($data['team_id']) && $data['team_id'] !== null ? (int) $data['team_id'] : null;
                 if ($teamId !== null) {
@@ -160,6 +182,7 @@ class EmployeeProvisioningService
                     after: [
                         'user_id' => (int) $user->getKey(),
                         'employee_number' => $employee->employee_number,
+                        'easy_timepro_id' => $employee->employee_number,
                         'department_id' => (int) $data['department_id'],
                         'designation_id' => (int) $employee->designation_id,
                         'office_id' => $employee->office_id === null ? null : (int) $employee->office_id,
@@ -199,6 +222,11 @@ class EmployeeProvisioningService
 
             if ($isDuplicateEmail) {
                 throw ValidationException::withMessages(['official_email' => 'This official email is already assigned.']);
+            }
+            $isDuplicateEmployeeId = (int) ($exception->errorInfo[1] ?? 0) === 1062
+                && str_contains($exception->getMessage(), 'employee_number');
+            if ($isDuplicateEmployeeId) {
+                throw ValidationException::withMessages(['easy_timepro_id' => EasyTimeProId::DUPLICATE_MESSAGE]);
             }
 
             throw $exception;
@@ -273,6 +301,9 @@ class EmployeeProvisioningService
             }
         }
 
+        if (! isset($data['reporting_manager_employee_id']) || $data['reporting_manager_employee_id'] === null) {
+            $manager = null;
+        } else {
         $manager = Employee::query()
             ->whereKey((int) $data['reporting_manager_employee_id'])
             ->where('status', 'active')
@@ -283,6 +314,7 @@ class EmployeeProvisioningService
 
         if ($manager === null || $manager->user()->where('account_status', 'active')->first() === null) {
             throw ValidationException::withMessages(['reporting_manager_employee_id' => 'Choose an active reporting manager.']);
+        }
         }
 
         if (! isset($data['team_id']) || $data['team_id'] === null) {
@@ -313,25 +345,24 @@ class EmployeeProvisioningService
         Gate::forUser($actor)->authorize('provision', Employee::class);
     }
 
-    private function newEmployeeNumber(): string
-    {
-        return 'EEV-'.strtoupper(bin2hex(random_bytes(12)));
-    }
-
     /**
      * @param  array<string, mixed>  $data
      * @return array<string, mixed>
      */
     public function validateProvisioningInput(array $data): array
     {
+        if (isset($data['easy_timepro_id']) && is_string($data['easy_timepro_id'])) {
+            $data['easy_timepro_id'] = trim($data['easy_timepro_id']);
+        }
         $rules = [
             'full_name' => ['required', 'string', 'max:255'],
+            'easy_timepro_id' => EasyTimeProId::rules(),
             'official_email' => ['required', 'string', 'email:rfc', 'max:254'],
             'mobile_number' => ['required', 'string', 'max:32', 'regex:/^\+?[0-9][0-9 ()\-.]{6,30}$/'],
             'department_id' => ['required', 'integer', 'min:1'],
             'designation_id' => ['required', 'integer', 'min:1'],
             'office_id' => ['required', 'nullable', 'integer', 'min:1'],
-            'reporting_manager_employee_id' => ['required', 'integer', 'min:1'],
+            'reporting_manager_employee_id' => ['required_unless:role,Manager,HR', 'nullable', 'integer', 'min:1'],
             'team_id' => ['sometimes', 'nullable', 'integer', 'min:1'],
             'joining_date' => ['required', 'date_format:Y-m-d'],
             'pre_onboarding_date' => ['required', 'date_format:Y-m-d', 'before_or_equal:joining_date'],
@@ -349,6 +380,17 @@ class EmployeeProvisioningService
             throw ValidationException::withMessages($errors);
         }
 
-        return Validator::make($data, $rules)->validate();
+        $validated = Validator::make($data, $rules, [
+            'easy_timepro_id.required' => 'Enter the easy TimePro ID. It is mandatory at invitation and becomes the HRMS Employee ID.',
+            'easy_timepro_id.regex' => EasyTimeProId::FORMAT_MESSAGE,
+            'easy_timepro_id.max' => EasyTimeProId::FORMAT_MESSAGE,
+        ])->validate();
+        if (Employee::query()
+            ->whereRaw('LOWER(employee_number) = ?', [EasyTimeProId::identityKey($validated['easy_timepro_id'])])
+            ->exists()) {
+            throw ValidationException::withMessages(['easy_timepro_id' => EasyTimeProId::DUPLICATE_MESSAGE]);
+        }
+
+        return $validated;
     }
 }

@@ -178,7 +178,7 @@ class OnboardingEducationService
         $snapshot = $this->snapshot($record);
         Validator::make($snapshot, $this->rules(true))->validate();
         $this->validateCombined($snapshot, []);
-        foreach (['qualification', 'course', 'institution', 'board_or_university', 'score_type', 'score_value'] as $field) {
+        foreach (['qualification', 'course', 'institution', 'board_or_university', 'specialization', 'score_type', 'score_value'] as $field) {
             $value = $record->getAttribute($field);
             if ($value === null || trim((string) $value) === '') {
                 throw ValidationException::withMessages([$field => 'Complete this required education field before submission.']);
@@ -193,14 +193,11 @@ class OnboardingEducationService
         if ($record->score_type === 'cgpa' && $record->score_max === null) {
             throw ValidationException::withMessages(['score_max' => 'Choose the maximum CGPA scale.']);
         }
-        $requireEvidence = (bool) config('employee-documents.require_education_evidence', false);
+        // Education evidence is compulsory (2026-12-17): every completed
+        // qualification must attach its certificate/marksheet evidence.
         foreach (EducationEvidenceRequirements::fields($record) as $field) {
             if ($record->getAttribute($field) === null) {
-                if ($requireEvidence) {
-                    throw ValidationException::withMessages([$field => 'Attach the required evidence before submission.']);
-                }
-
-                continue;
+                throw ValidationException::withMessages([$field => 'Attach the required evidence before submission.']);
             }
             $this->validateDocument($actor, $employee, $field, (int) $record->getAttribute($field));
         }

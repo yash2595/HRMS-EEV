@@ -58,6 +58,11 @@ class OnboardingPersonalInformation
         if ($input === [] || array_diff(array_keys($input), array_keys($rules)) !== []) {
             throw ValidationException::withMessages(['profile' => 'Provide only approved personal information fields.']);
         }
+        // Personal alternate number is optional (Yash, 2026-12-21): a blank
+        // field saves as null; a provided value still gets format validation.
+        if (array_key_exists('alternate_number', $input) && is_string($input['alternate_number']) && trim($input['alternate_number']) === '') {
+            $input['alternate_number'] = null;
+        }
         $data = Validator::make($input, $rules)->validate();
 
         $result = DB::transaction(function () use ($actor, $data): array {

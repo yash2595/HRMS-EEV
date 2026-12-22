@@ -32,6 +32,7 @@ class EmployeeImportService
         $this->authorize($actor);
         $rows = $this->parser->parseUpload($file);
         $seenEmails = [];
+        $seenEasyTimeProIds = [];
         $classified = [];
         foreach ($rows as $row) {
             $errors = [];
@@ -43,6 +44,11 @@ class EmployeeImportService
                     throw ValidationException::withMessages(['official_email' => 'duplicate_employee_identity']);
                 }
                 $seenEmails[$email] = true;
+                $easyTimeProId = \App\Support\EasyTimeProId::identityKey((string) $data['easy_timepro_id']);
+                if (isset($seenEasyTimeProIds[$easyTimeProId])) {
+                    throw ValidationException::withMessages(['easy_timepro_id' => 'duplicate_employee_identity']);
+                }
+                $seenEasyTimeProIds[$easyTimeProId] = true;
             } catch (ValidationException $exception) {
                 $errors = array_fill_keys(array_keys($exception->errors()), ['invalid_or_duplicate_value']);
             }

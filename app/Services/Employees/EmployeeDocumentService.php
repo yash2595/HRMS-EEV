@@ -26,7 +26,6 @@ class EmployeeDocumentService
 {
     public function __construct(
         private readonly EmployeeDocumentValidator $validator,
-        private readonly DocumentMalwareScanner $scanner,
         private readonly OrganizationAudit $audit,
         private readonly EmployeeDocumentMediaStore $mediaStore,
     ) {}
@@ -88,13 +87,15 @@ class EmployeeDocumentService
             app(OnboardingPersonalInformation::class)->assertEditable($actor, $employee);
         }
         $info = $this->validator->inspect($file, $type === 'passport_photo' ? ['png', 'jpg', 'jpeg'] : null);
-        $sourcePath = $file->getRealPath();
-        $sourceHash = is_string($sourcePath) ? hash_file('sha256', $sourcePath) : false;
-        if (! is_string($sourcePath) || ! is_file($sourcePath) || ! is_readable($sourcePath)
-            || ! is_string($sourceHash) || ! hash_equals($info['hash'], $sourceHash)) {
-            throw new ServiceUnavailableHttpException(null, 'Document scanning is unavailable.');
+        // Store exactly the validated bytes: the validator may have
+        // stripped data appended after the image end (motion photos).
+        $sourcePath = tempnam(sys_get_temp_dir(), 'eev-upload-');
+        if ($sourcePath === false || file_put_contents($sourcePath, $info['content']) !== $info['bytes']) {
+            throw new ServiceUnavailableHttpException(null, 'Document upload is unavailable.');
         }
-        $this->scanner->assertClean($sourcePath);
+        // No malware scanner (removed per management decision): the
+        // validator above enforces type/size/content structure and the
+        // SHA-256 check here binds the stored bytes to the validated file.
 
         $key = 'employees/'.$employee->id.'/'.Str::uuid().'.'.$info['extension'];
         $disk = Storage::disk('private');
@@ -105,8 +106,7 @@ class EmployeeDocumentService
         $committed = false;
         try {
             if ($storageDisk === 'private') {
-                $stored = $disk->putFileAs(dirname($key), $file, basename($key), ['visibility' => 'private']);
-                if ($stored !== $key) {
+                if (! $disk->put($key, $info['content'], ['visibility' => 'private'])) {
                     throw new ServiceUnavailableHttpException(null, 'Document storage is unavailable.');
                 }
                 $storedHash = hash_file('sha256', $disk->path($key));
@@ -190,7 +190,7 @@ class EmployeeDocumentService
                 }
                 $this->audit->record($actor, 'employee_document.uploaded', 'employee_document', $document->id, null, [
                     'employee_id' => $locked->id, 'document_type' => $type,
-                    'previous_document_id' => $previous?->id, 'scan' => 'clean',
+                    'previous_document_id' => $previous?->id, 'validation' => 'type_size_content',
                     'employment_history_id' => $employmentHistoryId,
                     'employment_evidence_period' => $employmentEvidencePeriod,
                 ]);
@@ -203,7 +203,6 @@ class EmployeeDocumentService
 
             // Master Drive copy (Admin-only, append-only, queued). No-op
             // while disabled; a Drive failure never blocks the upload.
-            // ClamAV/storage flow above is unchanged.
             app(\App\Services\Drive\EmployeeDriveSyncService::class)->queueDocument($document, $actor);
 
             return $document;
@@ -212,6 +211,7 @@ class EmployeeDocumentService
         } catch (\Throwable) {
             throw new ServiceUnavailableHttpException(null, 'Document storage is unavailable.');
         } finally {
+            @unlink($sourcePath);
             if (! $committed && $storageDisk === 'private') {
                 try {
                     // A commit acknowledgement may be lost after the database commits.
@@ -227,7 +227,7 @@ class EmployeeDocumentService
     }
 
     /**
-     * Linking metadata releases no content. Uploads and actual downloads remain scanned.
+     * Linking metadata releases no content.
      * Verify the immutable stored blob so missing/tampered evidence cannot be attached.
      */
     public function assertAvailableForLink(User $actor, Employee $employee, EmployeeDocument $document): void
@@ -248,7 +248,7 @@ class EmployeeDocumentService
     private function verifiedStoredPath(Employee $employee, EmployeeDocument $document): array
     {
         abort_unless(in_array($document->storage_disk, ['private', 'database'], true)
-            && preg_match('#^employees/'.$employee->id.'/[a-f0-9-]{36}\.(pdf|png|jpe?g)$#D', $document->storage_key) === 1, 404);
+            && preg_match('#^employees/'.$employee->id.'/[a-f0-9-]{36}\.(pdf|png|jpe?g|webp)$#D', $document->storage_key) === 1, 404);
         try {
             $temporary = $document->storage_disk === 'database';
             $disk = Storage::disk('private');
@@ -277,17 +277,6 @@ class EmployeeDocumentService
         }
     }
 
-    private function assertStoredFileScansClean(Employee $employee, EmployeeDocument $document): void
-    {
-        [$path, $temporary] = $this->verifiedStoredPath($employee, $document);
-        try {
-            $this->scanner->assertCleanStoredFile($path, (string) $document->sha256);
-        } finally {
-            if ($temporary) {
-                @unlink($path);
-            }
-        }
-    }
 
     private function employmentContext(User $actor, Employee $employee, int $historyId): array
     {
@@ -346,7 +335,7 @@ class EmployeeDocumentService
             throw new ConflictHttpException('Reviewed legacy evidence requires an authorized reconciliation workflow.');
         }
         $this->assertAvailableForLink($actor, $employee, $document);
-        $this->assertStoredFileScansClean($employee, $document);
+        $this->assertStoredIntegrity($employee, $document);
 
         try {
             return DB::transaction(function () use ($actor, $employee, $historyId, $document, $context): EmployeeDocument {
@@ -374,7 +363,7 @@ class EmployeeDocumentService
                 $this->assertStoredIntegrity($locked, $current);
                 $current->forceFill(['employment_history_id' => $historyId])->save();
                 $this->audit->record($user, 'employee_document.employer_assigned', 'employee_document', $current->id, null, [
-                    'employee_id' => $locked->id, 'employment_history_id' => $historyId, 'scan' => 'clean',
+                    'employee_id' => $locked->id, 'employment_history_id' => $historyId, 'validation' => 'type_size_content',
                 ]);
 
                 return $current;
@@ -621,7 +610,7 @@ class EmployeeDocumentService
             || ! in_array($reasonCode, ['hr_approved', 'incorrect_employer', 'missing_pages', 'illegible', 'document_unavailable'], true)) {
             throw ValidationException::withMessages(['verification_status' => 'Select an approved review decision.']);
         }
-        $this->assertStoredFileScansClean($employee, $document);
+        $this->assertStoredIntegrity($employee, $document);
 
         try {
             return DB::transaction(function () use ($actor, $employee, $document, $status, $reasonCode): EmployeeDocument {
@@ -947,7 +936,6 @@ class EmployeeDocumentService
         Gate::forUser($actor)->authorize('download', [$document, $employee]);
         [$path, $temporary] = $this->verifiedStoredPath($employee, $document);
         try {
-            $this->scanner->assertCleanStoredFile($path, (string) $document->sha256);
             $content = file_get_contents($path);
             if (strlen($content) !== $document->size_bytes || ! is_string($document->sha256)
                 || ! hash_equals($document->sha256, hash('sha256', $content))) {

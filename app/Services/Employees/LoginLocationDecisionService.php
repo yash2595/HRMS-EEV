@@ -262,6 +262,20 @@ class LoginLocationDecisionService
 
     private function hasConfiguredNonOfficeRole(User $user): bool
     {
+        // Partial/fresh schema (permission tables not migrated yet) must
+        // degrade gracefully, never throw during login (2026-12-19).
+        if (! RequestMemo::hasTable('roles') || ! RequestMemo::hasTable('model_has_roles')) {
+            return false;
+        }
+        // Admin is always location-exempt in code (2026-12-19): relying on
+        // the LOGIN_GEOFENCE_NON_OFFICE_ROLES env alone locked the live
+        // Admin out during office hours when the setting was empty.
+        // Employee geofence rules are unchanged.
+        foreach ($user->getRoleNames() as $role) {
+            if (mb_strtolower(trim((string) $role)) === 'admin') {
+                return true;
+            }
+        }
         $roles = config('auth.location.non_office_bound_roles', []);
         if (! is_array($roles) || $roles === []) {
             return false;

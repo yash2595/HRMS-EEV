@@ -139,42 +139,70 @@ class OnboardingOrientationService
     // ------------------------------------------------------------------
 
     /**
-     * The greeting text is fixed in exactly one place: only the candidate's
-     * name is dynamic, spoken in the same voice as the video.
+     * Greeting identity is fixed in exactly one place: first name +
+     * designation (role) fetched from the employee profile, spoken in the
+     * presenter's voice. Identity hash includes both, so a name or
+     * designation change regenerates instead of serving a stale clip.
+     * Uploaded HR override for the employee still wins (HR re-uploads
+     * after a role change if the spoken designation must change).
+     *
+     * @return array{full_name:string,first_name:string,designation:?string,text:string,identity:string}|null
      */
-    private const GREETING_TEXT_TEMPLATE = 'Hi %s, welcome to the Employment Express onboarding.';
-
-    private function greetingText(string $candidateName): string
+    private function greetingIdentity(Employee $employee, ?User $actor = null): ?array
     {
-        return sprintf(self::GREETING_TEXT_TEMPLATE, $candidateName);
-    }
-
-    /** @return array{candidate_name: string, audio_url: string|null, audio_missing: bool, voice_configured: bool} */
-    private function greetingPayload(User $actor, Employee $employee): array
-    {
-        $candidateName = $employee->user?->name ?? $actor->name;
-        $audioUrl = $this->greetingAudioUrl($actor);
+        $employee->loadMissing(['user', 'designation']);
+        $full = preg_replace('/\s+/u', ' ', trim((string) ($employee->user?->name ?? $actor?->name ?? ''))) ?? '';
+        if ($full === '') {
+            return null;
+        }
+        $first = explode(' ', $full)[0];
+        $designation = preg_replace('/\s+/u', ' ', trim((string) ($employee->designation?->name ?? ''))) ?? '';
+        $designation = $designation === '' ? null : $designation;
+        $text = $designation !== null ? "Welcome {$first}, {$designation}." : "Welcome {$first}.";
 
         return [
-            'candidate_name' => $candidateName,
+            'full_name' => $full,
+            'first_name' => $first,
+            'designation' => $designation,
+            'text' => $text,
+            'identity' => hash('sha256', $this->normalizeCandidateName($first).'|'.$this->normalizeCandidateName($designation ?? '').'|greeting-v2'),
+        ];
+    }
+
+    private function greetingColumnsExist(): bool
+    {
+        return Schema::hasColumn('orientation_greeting_audios', 'greeting_identity');
+    }
+
+    /** @return array{candidate_name: string, first_name: ?string, designation: ?string, greeting_text: ?string, audio_url: string|null, audio_missing: bool, voice_configured: bool} */
+    private function greetingPayload(User $actor, Employee $employee): array
+    {
+        $identity = $this->greetingIdentity($employee, $actor);
+        $audioUrl = $this->greetingAudioUrl($actor, $employee);
+
+        return [
+            'candidate_name' => $identity['full_name'] ?? ($actor->name ?? ''),
+            'first_name' => $identity['first_name'] ?? null,
+            'designation' => $identity['designation'] ?? null,
+            'greeting_text' => $identity['text'] ?? null,
             'audio_url' => $audioUrl,
             'audio_missing' => $audioUrl === null,
             'voice_configured' => (bool) $this->voiceSettings()['configured'],
         ];
     }
 
-    public function greetingAudioUrl(User $actor): ?string
+    public function greetingAudioUrl(User $actor, ?Employee $employee = null): ?string
     {
-        $employee = Employee::query()->where('user_id', $actor->id)->first();
+        $employee ??= Employee::query()->where('user_id', $actor->id)->first();
         if ($employee === null) {
             return null;
         }
-        $candidateName = $employee->user?->name ?? $actor->name;
-        if (! is_string($candidateName) || trim($candidateName) === '') {
+        $identity = $this->greetingIdentity($employee, $actor);
+        if ($identity === null) {
             return null;
         }
 
-        if ($this->resolveCachedGreetingRow($employee, $candidateName) !== null) {
+        if ($this->resolveCachedGreetingRow($employee, $identity) !== null) {
             return route('api.v1.onboarding.orientation.greeting-audio');
         }
 
@@ -184,7 +212,7 @@ class OnboardingOrientationService
         }
 
         try {
-            $generated = $this->generateAndCacheGreeting($employee, $candidateName, $settings);
+            $generated = $this->generateAndCacheGreeting($employee, $identity, $settings);
         } catch (\Throwable $exception) {
             // Never break the orientation page for a voice failure.
             Log::warning('Orientation greeting generation failed; showing the name card only.', [
@@ -204,41 +232,26 @@ class OnboardingOrientationService
      * match against candidate_name / candidate_names_json. An uploaded
      * override always wins over a generated clip at the same step.
      */
-    private function resolveCachedGreetingRow(Employee $employee, string $candidateName): ?object
+    private function resolveCachedGreetingRow(Employee $employee, array $identity): ?object
     {
         if (! RequestMemo::hasTable('orientation_greeting_audios')) {
             return null;
         }
-        $normalized = $this->normalizeCandidateName($candidateName);
-        if ($normalized === '') {
-            return null;
-        }
         $rows = DB::table('orientation_greeting_audios')->orderByDesc('id')->get();
-
+        $hasIdentity = $this->greetingColumnsExist();
         $best = null;
         $bestScore = -1;
         foreach ($rows as $row) {
+            $own = $row->employee_id !== null && (int) $row->employee_id === (int) $employee->id;
+            $rowIdentity = $hasIdentity ? ($row->greeting_identity ?? null) : null;
             $score = 0;
-            if ($row->employee_id !== null && (int) $row->employee_id === (int) $employee->id) {
-                $score = 100;
-            } elseif ($this->normalizeCandidateName((string) $row->candidate_name) === $normalized) {
-                $score = 50;
-            } else {
-                $names = json_decode((string) ($row->candidate_names_json ?? ''), true);
-                if (is_array($names)) {
-                    foreach ($names as $name) {
-                        if (is_string($name) && $this->normalizeCandidateName($name) === $normalized) {
-                            $score = 40;
-                            break;
-                        }
-                    }
-                }
-            }
-            if ($score === 0) {
-                continue;
-            }
-            if ($row->source === 'upload') {
-                $score += 10;
+            if ($own && $row->source === 'upload') {
+                $score = 100; // HR override wins; HR re-uploads after role change
+            } elseif ($rowIdentity !== null && hash_equals((string) $rowIdentity, $identity['identity'])) {
+                $score = $own ? 90 : 80; // same first name + designation = same spoken text, safe to share
+            } elseif ($rowIdentity === null && $identity['designation'] === null
+                && $this->normalizeCandidateName((string) $row->candidate_name) === $this->normalizeCandidateName($identity['full_name'])) {
+                $score = 40; // legacy name-only clip, only when no designation to speak
             }
             if ($score > $bestScore) {
                 $best = $row;
@@ -246,16 +259,16 @@ class OnboardingOrientationService
             }
         }
 
-        return $best;
+        return $bestScore > 0 ? $best : null;
     }
 
     /**
      * @param  array{provider?: string|null, voice_id?: string|null, model?: string|null, api_key?: string|null, configured?: bool}  $settings
      */
-    private function generateAndCacheGreeting(Employee $employee, string $candidateName, array $settings): ?object
+    private function generateAndCacheGreeting(Employee $employee, array $identity, array $settings): ?object
     {
         $provider = $this->voiceFactory->make($settings);
-        $audio = $provider->generateSpeech($this->greetingText($candidateName), $settings);
+        $audio = $provider->generateSpeech($identity['text'], $settings);
         if (! is_string($audio) || strlen($audio) < 16 || ! $this->looksLikeMp3($audio)) {
             Log::warning('Orientation voice provider returned invalid audio; not caching.', [
                 'employee_id' => $employee->id,
@@ -273,17 +286,17 @@ class OnboardingOrientationService
         $sha256 = hash('sha256', $audio);
 
         try {
-            $row = DB::transaction(function () use ($employee, $candidateName, $key, $sha256): object {
+            $row = DB::transaction(function () use ($employee, $identity, $key, $sha256): object {
                 // Re-check: another request may have cached a clip for this
                 // name while generation was in flight.
-                $existing = $this->resolveCachedGreetingRow($employee, $candidateName);
+                $existing = $this->resolveCachedGreetingRow($employee, $identity);
                 if ($existing !== null) {
                     return (object) ['storage_key' => $existing->storage_key, 'id' => $existing->id];
                 }
                 $now = CarbonImmutable::now('UTC');
-                $id = DB::table('orientation_greeting_audios')->insertGetId([
+                $insert = [
                     'employee_id' => $employee->id,
-                    'candidate_name' => $candidateName,
+                    'candidate_name' => $identity['full_name'],
                     'candidate_names_json' => null,
                     'source' => 'generated',
                     'storage_key' => $key,
@@ -292,7 +305,13 @@ class OnboardingOrientationService
                     'uploaded_by_user_id' => null,
                     'created_at' => $now,
                     'updated_at' => $now,
-                ]);
+                ];
+                if ($this->greetingColumnsExist()) {
+                    $insert['designation_name'] = $identity['designation'];
+                    $insert['greeting_text'] = $identity['text'];
+                    $insert['greeting_identity'] = $identity['identity'];
+                }
+                $id = DB::table('orientation_greeting_audios')->insertGetId($insert);
 
                 return (object) ['storage_key' => $key, 'id' => $id];
             }, 3);
@@ -469,7 +488,8 @@ class OnboardingOrientationService
     {
         $this->assertOrientationManager($actor);
         $employee = Employee::query()->findOrFail($employeeId);
-        $candidateName = $employee->user?->name ?? '';
+        $identity = $this->greetingIdentity($employee);
+        $candidateName = $identity['full_name'] ?? '';
         if (trim($candidateName) === '') {
             throw ValidationException::withMessages(['employee' => 'The employee has no profile name to greet.']);
         }
@@ -502,24 +522,22 @@ class OnboardingOrientationService
         }
 
         try {
-            return DB::transaction(function () use ($actor, $employee, $candidateName, $names, $mime, $key, $sha256, $disk): array {
+            return DB::transaction(function () use ($actor, $employee, $candidateName, $identity, $names, $mime, $key, $sha256, $disk): array {
                 $user = User::query()->whereKey($actor->id)->lockForUpdate()->firstOrFail();
                 $this->assertOrientationManager($user);
                 $now = CarbonImmutable::now('UTC');
                 // Re-upload replaces the previous row for this employee/name
                 // (including a previously generated clip for the same name).
                 $oldKeys = [];
-                $normalizedName = $this->normalizeCandidateName($candidateName);
                 foreach (DB::table('orientation_greeting_audios')->get() as $row) {
+                    // Only this employee's rows: never delete a same-name colleague's clip.
                     $matchesEmployee = $row->employee_id !== null && (int) $row->employee_id === (int) $employee->id;
-                    $matchesName = $this->normalizeCandidateName((string) $row->candidate_name) === $normalizedName
-                        || $this->namesJsonContains((string) ($row->candidate_names_json ?? ''), $normalizedName);
-                    if ($matchesEmployee || $matchesName) {
+                    if ($matchesEmployee) {
                         $oldKeys[] = $row->storage_key;
                         DB::table('orientation_greeting_audios')->where('id', $row->id)->delete();
                     }
                 }
-                DB::table('orientation_greeting_audios')->insert([
+                $insert = [
                     'employee_id' => $employee->id,
                     'candidate_name' => $candidateName,
                     'candidate_names_json' => $names === [] ? null : json_encode($names),
@@ -530,7 +548,13 @@ class OnboardingOrientationService
                     'uploaded_by_user_id' => $user->id,
                     'created_at' => $now,
                     'updated_at' => $now,
-                ]);
+                ];
+                if ($this->greetingColumnsExist() && $identity !== null) {
+                    $insert['designation_name'] = $identity['designation'];
+                    $insert['greeting_text'] = $identity['text'];
+                    $insert['greeting_identity'] = $identity['identity'];
+                }
+                DB::table('orientation_greeting_audios')->insert($insert);
                 $this->audit->record($user, 'onboarding.orientation_greeting_uploaded', 'employee', (int) $employee->id, null, [
                     'candidate_name' => $candidateName, 'names_count' => count($names), 'mime' => $mime,
                 ]);
@@ -641,8 +665,8 @@ class OnboardingOrientationService
         $employee = Employee::query()->where('user_id', $actor->id)->firstOrFail();
         Gate::forUser($actor)->authorize('viewProfile', $employee);
         $this->assertSequenceReady($employee);
-        $candidateName = $employee->user?->name ?? $actor->name;
-        $row = $this->resolveCachedGreetingRow($employee, (string) $candidateName);
+        $identity = $this->greetingIdentity($employee, $actor);
+        $row = $identity === null ? null : $this->resolveCachedGreetingRow($employee, $identity);
         if ($row === null) {
             throw new NotFoundHttpException('No greeting audio is available for this candidate.');
         }
