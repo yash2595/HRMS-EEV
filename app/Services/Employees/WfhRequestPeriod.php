@@ -35,8 +35,19 @@ final readonly class WfhRequestPeriod
         if (! $endsAtUtc->greaterThan($startsAtUtc)) {
             throw new InvalidArgumentException('The WFH period end must be after its start.');
         }
-        if ($startsAtUtc->lessThan(CarbonImmutable::instance($now)->utc())) {
-            throw new InvalidArgumentException('A WFH request must start now or in the future.');
+        $nowUtc = CarbonImmutable::instance($now)->utc();
+        if ($startsAtUtc->lessThan($nowUtc)) {
+            // Same-day emergency WFH: a full-day request for TODAY may
+            // be submitted after the shift has already started (its
+            // start is this morning, in the past), as long as the
+            // period still ends in the future. Past days, and
+            // partial/multi-day periods starting in the past, stay
+            // rejected.
+            $sameLocalDay = $startInput->toDateString()
+                === $nowUtc->setTimezone($startInput->getTimezone())->toDateString();
+            if ($type !== 'full_day' || ! $sameLocalDay || ! $endsAtUtc->greaterThan($nowUtc)) {
+                throw new InvalidArgumentException('A WFH request must start now or in the future. Only a same-day full-day emergency WFH request may start earlier today.');
+            }
         }
 
         return new self($type, $startsAtUtc, $endsAtUtc, $startInput->getOffset(), $endInput->getOffset());

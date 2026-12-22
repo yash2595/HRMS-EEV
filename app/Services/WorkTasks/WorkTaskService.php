@@ -261,9 +261,14 @@ class WorkTaskService
             $updates['can_decline'] = $this->computeCanDecline((int) $task->assigner_employee_id, $reassignedTo);
             $updates['decline_reason'] = null;
             $updates['declined_at_utc'] = null;
-            if ($task->status === 'declined') {
+            if (in_array($task->status, ['declined', 'done'], true)) {
+                // Reassigning a declined or done task restarts it for
+                // the new assignee: never hand over a task that still
+                // reads done/100% with the previous person's
+                // completed_at.
                 $updates['status'] = 'not_started';
                 $updates['progress_percent'] = 0;
+                $updates['completed_at_utc'] = null;
             }
         }
         if ($updates !== []) {
@@ -385,13 +390,16 @@ class WorkTaskService
         if (in_array($task->status, ['declined', 'done'], true)) {
             throw new HttpException(422, 'Extensions cannot be requested for a '.$task->status.' task.');
         }
+        if ((int) $task->assigner_employee_id === $employeeId) {
+            throw new HttpException(422, 'You assigned this work to yourself; edit its due date directly instead of requesting an extension.');
+        }
 
         $extension = $this->extensions->request(
             DeadlineExtensionRequest::SUBJECT_WORK_TASK,
             (int) $task->getKey(),
             $task->title,
             $employeeId,
-            (int) $task->assigner_employee_id,
+            $this->extensionDecider($employeeId, (int) $task->assigner_employee_id),
             $task->due_date->toDateString(),
             $data,
         );
@@ -421,6 +429,27 @@ class WorkTaskService
             function (string $newDueDate) use ($extension): void {
                 $this->applyApprovedExtensionDate($extension, $newDueDate);
             });
+
+        // The decider is the assignee's TL/Manager, so a colleague/
+        // cross-team assigner is told the outcome too (they set the
+        // original deadline).
+        if ($extension->subject_type === DeadlineExtensionRequest::SUBJECT_WORK_TASK) {
+            $task = WorkTask::query()->find($extension->subject_id);
+            if ($task !== null
+                && ! in_array((int) $task->assigner_employee_id, [
+                    (int) $extension->decider_employee_id,
+                    (int) $extension->requested_by_employee_id,
+                ], true)) {
+                $this->notifyEmployee((int) $task->assigner_employee_id,
+                    $approve ? 'work_task.extension.approved' : 'work_task.extension.rejected',
+                    $decided,
+                    $approve ? 'Deadline extension approved' : 'Deadline extension rejected',
+                    'The extension for "'.$task->title.'" you assigned was '
+                        .($approve ? 'approved. New due date: '.$decided->proposed_due_date->toDateString().'.' : 'rejected.'),
+                    ($approve ? 'work_task.extension.approved' : 'work_task.extension.rejected')
+                        .':'.$decided->getKey().':assigner');
+            }
+        }
 
         return $this->presentExtension($decided);
     }
@@ -462,20 +491,31 @@ class WorkTaskService
     }
 
     /**
-     * TCR auto-pull: own tasks active on a date (created on/before it,
-     * due on/after it, not declined; done tasks count when completed
-     * on/after it — i.e. they were being worked that day).
+     * TCR auto-pull: own tasks active on a date (local business date).
+     * Created on/before that day and not declined. Still-active tasks
+     * count even when overdue (due before the date — the work was
+     * still open that day); done tasks count only when completed
+     * on/after that day (completed_at_utc, falling back to updated_at
+     * for legacy done rows), so a task finished earlier does not leak
+     * into later days' TCR pull.
      *
      * @return list<array<string, mixed>>
      */
     public function tasksForDate(User $actor, string $date): array
     {
         $employeeId = $this->actorEmployeeId($actor);
+        $timezone = (string) config('app.business_timezone', 'Asia/Kolkata');
+        $dayStartUtc = CarbonImmutable::createFromFormat('!Y-m-d', $date, $timezone)->utc();
+        $nextDayStartUtc = $dayStartUtc->addDay();
         $tasks = WorkTask::query()
             ->where('assignee_employee_id', $employeeId)
             ->where('status', '!=', 'declined')
-            ->whereDate('created_at', '<=', $date)
-            ->where('due_date', '>=', $date)
+            ->where('created_at', '<', $nextDayStartUtc->format('Y-m-d H:i:s.u'))
+            ->where(function ($query) use ($dayStartUtc): void {
+                $query->where('status', '!=', 'done')
+                    ->orWhereRaw('COALESCE(completed_at_utc, updated_at) >= ?',
+                        [$dayStartUtc->format('Y-m-d H:i:s.u')]);
+            })
             ->orderBy('due_date')->orderBy('id')->limit(200)->get();
 
         return $this->presentMany($tasks->all());
@@ -498,6 +538,9 @@ class WorkTaskService
         }
         if ($project->ends_on === null) {
             throw new HttpException(422, 'This project has no end date to extend.');
+        }
+        if (in_array($project->status, ['completed', 'cancelled'], true)) {
+            throw new HttpException(422, 'Extensions cannot be requested for a '.$project->status.' project.');
         }
         $deciderId = $project->project_manager_employee_id !== null
             ? (int) $project->project_manager_employee_id
@@ -570,9 +613,15 @@ class WorkTaskService
         if ($task->due_on === null) {
             throw new HttpException(422, 'This project task has no due date to extend.');
         }
-        $deciderId = $this->employeeIdForUser((int) $task->assigned_by_user_id);
-        if ($deciderId === null) {
+        if (in_array($task->status, ['completed', 'cancelled'], true)) {
+            throw new HttpException(422, 'Extensions cannot be requested for a '.$task->status.' project task.');
+        }
+        $assignerId = $this->employeeIdForUser((int) $task->assigned_by_user_id);
+        if ($assignerId === null) {
             throw new HttpException(422, 'This project task has no assigner to decide an extension.');
+        }
+        if ($assignerId === $employeeId) {
+            throw new HttpException(422, 'You assigned this work to yourself; edit its due date directly instead of requesting an extension.');
         }
 
         $extension = $this->extensions->request(
@@ -580,7 +629,7 @@ class WorkTaskService
             $projectTaskId,
             (string) $task->title,
             $employeeId,
-            $deciderId,
+            $this->extensionDecider($employeeId, $assignerId),
             (string) $task->due_on,
             $data,
         );
@@ -635,6 +684,36 @@ class WorkTaskService
             || $this->canManage($employeeId, $task);
     }
 
+    /**
+     * Who decides a deadline extension (Yash, 2026-12-17): the
+     * assignee's TL or Manager — not a colleague/cross-team assigner.
+     * Director routing stays as-is: when the assigner sits above the
+     * assignee's TL (or is Admin), the assigner remains the decider
+     * and DeadlineExtensionService routes employee -> TL (forward
+     * with recommendation) -> decider.
+     */
+    private function extensionDecider(int $assigneeEmployeeId, int $assignerEmployeeId): int
+    {
+        $directorCase = $this->hierarchy->employeeIsAdmin($assignerEmployeeId)
+            || $this->hierarchy->isAboveTeamLead($assignerEmployeeId, $assigneeEmployeeId);
+        if ($directorCase) {
+            return $assignerEmployeeId;
+        }
+        $tlId = $this->hierarchy->teamLeadEmployeeId($assigneeEmployeeId);
+        if ($tlId !== null && $tlId !== $assigneeEmployeeId) {
+            return $tlId;
+        }
+        foreach ($this->hierarchy->chainAbove($assigneeEmployeeId) as $aboveId) {
+            if ($aboveId !== $assigneeEmployeeId) {
+                return $aboveId;
+            }
+        }
+
+        // No TL/Manager above the assignee: the assigner decides
+        // (self-assignment is blocked by the callers).
+        return $assignerEmployeeId;
+    }
+
     private function extensionOr404(int $extensionId): DeadlineExtensionRequest
     {
         $extension = DeadlineExtensionRequest::query()->find($extensionId);
@@ -657,18 +736,86 @@ class WorkTaskService
             || $this->hierarchy->isAbove($employeeId, (int) $extension->requested_by_employee_id)) {
             return;
         }
+        // The work-task assigner (decider is now the assignee's
+        // TL/Manager) can still see the extension on their task.
+        if ($extension->subject_type === DeadlineExtensionRequest::SUBJECT_WORK_TASK
+            && DB::table('work_tasks')->where('id', $extension->subject_id)
+                ->where('assigner_employee_id', $employeeId)->exists()) {
+            return;
+        }
         throw new HttpException(404, 'Extension request not found.');
     }
 
+    /**
+     * Apply an approved extension date, revalidating the subject at
+     * decide time (inside the decide transaction): the subject must
+     * still exist, still be active (not done/declined/completed/
+     * cancelled), still belong to the requester, and its current due
+     * date must still be the one the request was made against — a due
+     * date edited/extended meanwhile makes the request stale, and the
+     * proposed date must still be after the current due date.
+     * Rejection does not come through here, so a stale request can
+     * always be rejected/closed instead of staying pending forever.
+     */
     private function applyApprovedExtensionDate(DeadlineExtensionRequest $extension, string $newDueDate): void
     {
+        $originalDueDate = $extension->original_due_date->toDateString();
+        $assertDueUnchanged = function (?string $currentDueDate) use ($originalDueDate, $newDueDate): void {
+            if ($currentDueDate === null || substr($currentDueDate, 0, 10) !== $originalDueDate) {
+                throw new HttpException(422, 'The due date changed after this extension was requested. Ask the assignee to request a fresh extension.');
+            }
+            if ($newDueDate <= $originalDueDate) {
+                throw new HttpException(422, 'The proposed due date is no longer after the current due date.');
+            }
+        };
+
         match ($extension->subject_type) {
-            DeadlineExtensionRequest::SUBJECT_WORK_TASK => DB::table('work_tasks')
-                ->where('id', $extension->subject_id)->update(['due_date' => $newDueDate, 'updated_at' => now('UTC')]),
-            DeadlineExtensionRequest::SUBJECT_PROJECT_TASK => DB::table('project_tasks')
-                ->where('id', $extension->subject_id)->update(['due_on' => $newDueDate, 'updated_at' => now('UTC')]),
-            DeadlineExtensionRequest::SUBJECT_PROJECT => DB::table('projects')
-                ->where('id', $extension->subject_id)->update(['ends_on' => $newDueDate, 'updated_at' => now('UTC')]),
+            DeadlineExtensionRequest::SUBJECT_WORK_TASK => (function () use ($extension, $newDueDate, $assertDueUnchanged): void {
+                $task = DB::table('work_tasks')->where('id', $extension->subject_id)
+                    ->lockForUpdate()->first();
+                if ($task === null) {
+                    throw new HttpException(422, 'This task no longer exists.');
+                }
+                if (in_array($task->status, ['done', 'declined'], true)) {
+                    throw new HttpException(422, 'This task is '.$task->status.'; its deadline can no longer be extended.');
+                }
+                if ((int) $task->assignee_employee_id !== (int) $extension->requested_by_employee_id) {
+                    throw new HttpException(422, 'This task was reassigned after the extension was requested. Ask the new assignee to request a fresh extension.');
+                }
+                $assertDueUnchanged($task->due_date === null ? null : (string) $task->due_date);
+                DB::table('work_tasks')->where('id', $extension->subject_id)
+                    ->update(['due_date' => $newDueDate, 'updated_at' => now('UTC')]);
+            })(),
+            DeadlineExtensionRequest::SUBJECT_PROJECT_TASK => (function () use ($extension, $newDueDate, $assertDueUnchanged): void {
+                $task = DB::table('project_tasks')->where('id', $extension->subject_id)
+                    ->lockForUpdate()->first();
+                if ($task === null) {
+                    throw new HttpException(422, 'This project task no longer exists.');
+                }
+                if (in_array($task->status, ['completed', 'cancelled'], true)) {
+                    throw new HttpException(422, 'This project task is '.$task->status.'; its deadline can no longer be extended.');
+                }
+                if ($task->assigned_employee_id === null
+                    || (int) $task->assigned_employee_id !== (int) $extension->requested_by_employee_id) {
+                    throw new HttpException(422, 'This project task was reassigned after the extension was requested. Ask the new assignee to request a fresh extension.');
+                }
+                $assertDueUnchanged($task->due_on === null ? null : (string) $task->due_on);
+                DB::table('project_tasks')->where('id', $extension->subject_id)
+                    ->update(['due_on' => $newDueDate, 'updated_at' => now('UTC')]);
+            })(),
+            DeadlineExtensionRequest::SUBJECT_PROJECT => (function () use ($extension, $newDueDate, $assertDueUnchanged): void {
+                $project = DB::table('projects')->where('id', $extension->subject_id)
+                    ->lockForUpdate()->first();
+                if ($project === null) {
+                    throw new HttpException(422, 'This project no longer exists.');
+                }
+                if (in_array($project->status, ['completed', 'cancelled'], true)) {
+                    throw new HttpException(422, 'This project is '.$project->status.'; its end date can no longer be extended.');
+                }
+                $assertDueUnchanged($project->ends_on === null ? null : (string) $project->ends_on);
+                DB::table('projects')->where('id', $extension->subject_id)
+                    ->update(['ends_on' => $newDueDate, 'updated_at' => now('UTC')]);
+            })(),
             default => throw new HttpException(422, 'Unknown extension subject.'),
         };
     }

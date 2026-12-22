@@ -4,7 +4,6 @@ namespace App\Services\Projects;
 
 use App\Models\ProjectTask;
 use App\Models\User;
-use App\Services\Employees\DocumentMalwareScanner;
 use App\Services\Employees\EmployeeDocumentValidator;
 use App\Services\Employees\OrganizationAudit;
 use Carbon\CarbonImmutable;
@@ -20,7 +19,6 @@ class ProjectTaskAttachmentService
 {
     public function __construct(
         private readonly EmployeeDocumentValidator $validator,
-        private readonly DocumentMalwareScanner $scanner,
         private readonly OrganizationAudit $audit,
     ) {}
 
@@ -32,15 +30,7 @@ class ProjectTaskAttachmentService
             || Gate::forUser($actor)->allows('progress', $task), 403);
         abort_if($task->project?->status !== 'active', 409);
         $meta = $this->validator->inspect($file);
-        $path = $file->getRealPath();
-        if (! is_string($path)) {
-            throw ValidationException::withMessages(['file' => 'Unable to read uploaded document.']);
-        }
-        $this->scanner->assertClean($path);
-        $bytes = file_get_contents($path);
-        if ($bytes === false || hash('sha256', $bytes) !== $meta['hash']) {
-            throw ValidationException::withMessages(['file' => 'Uploaded document changed during validation.']);
-        }
+        $bytes = $meta['content'];
         $disk = Storage::disk('private');
         $key = 'project-tasks/'.$taskId.'/'.bin2hex(random_bytes(16)).'.'.$meta['extension'];
         if (! $disk->put($key, $bytes)) {
@@ -78,14 +68,13 @@ class ProjectTaskAttachmentService
             ->where('project_task_id', $taskId)->where('status', 'available')->first();
         abort_if($attachment === null, 404);
         if ($attachment->storage_disk !== 'private'
-            || preg_match('~\Aproject-tasks/'.$taskId.'/[0-9a-f]{32}\.(pdf|png|jpe?g)\z~D', $attachment->storage_key) !== 1) {
+            || preg_match('~\Aproject-tasks/'.$taskId.'/[0-9a-f]{32}\.(pdf|png|jpe?g|webp)\z~D', $attachment->storage_key) !== 1) {
             throw new ServiceUnavailableHttpException(null, 'Private document storage is unavailable.');
         }
         $disk = Storage::disk('private');
         if (! $disk->exists($attachment->storage_key)) {
             throw new ServiceUnavailableHttpException(null, 'Private document storage is unavailable.');
         }
-        $this->scanner->assertCleanStoredFile($disk->path($attachment->storage_key), $attachment->file_sha256);
         $bytes = $disk->get($attachment->storage_key);
         if (hash('sha256', $bytes) !== $attachment->file_sha256) {
             throw new ServiceUnavailableHttpException(null, 'Private document storage is unavailable.');

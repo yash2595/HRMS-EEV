@@ -13,8 +13,9 @@ use Symfony\Component\HttpKernel\Exception\HttpException;
  * project) — Yash spec 2026-12-14. No email: everything in-system.
  *
  * Routing:
- *  - Normal case (assigner is the assignee's TL, a colleague, or
- *    cross-team): request goes straight to the assigner/decider.
+ *  - Normal case: the decider is the assignee's TL/Manager (resolved
+ *    by the caller), even when a colleague/cross-team employee
+ *    assigned the work; the request goes straight to that decider.
  *  - Director case (decider sits above the requester's TL in the
  *    reporting chain, or holds the Admin role): request routes
  *    employee -> TL -> decider. The TL forwards with a recommendation
@@ -145,7 +146,7 @@ class DeadlineExtensionService
         $this->notifyEmployee((int) $extension->requested_by_employee_id, 'work_task.extension.forwarded', $extension,
             'Extension request forwarded',
             'Your Team Lead forwarded your extension request for "'.$title.'" ('
-                .($support ? 'supports' : 'does not support').'). It is now with the assigner.');
+                .($support ? 'supports' : 'does not support').'). It is now with the decider.');
 
         return $extension->fresh();
     }
@@ -168,7 +169,7 @@ class DeadlineExtensionService
             throw new HttpException(422, 'This extension request has already been decided.');
         }
         if ((int) $extension->decider_employee_id !== $actorEmployeeId) {
-            throw new HttpException(403, 'Only the assigner can decide this extension request.');
+            throw new HttpException(403, 'Only the assigned Team Lead/Manager (or Director, for Director-assigned work) can decide this extension request.');
         }
         if ((int) $extension->requested_by_employee_id === $actorEmployeeId) {
             // Defence in depth for rows created before the request-side

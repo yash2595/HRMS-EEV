@@ -6,6 +6,7 @@ use App\Http\Middleware\EnsureAccountIsEligible;
 use App\Http\Middleware\EnsureBrowserIdentity;
 use App\Http\Middleware\EnsureWorkspaceContext;
 use App\Http\Middleware\ForceJsonApiResponses;
+use App\Http\Middleware\SecurityHeaders;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -42,10 +43,6 @@ return Application::configure(basePath: dirname(__DIR__))
         )));
         $middleware->trustProxies(at: $trustedProxies);
         $middleware->validateCsrfTokens(except: [
-            'iclock/cdata',
-            'iclock/cdata.aspx',
-            'iclock/devicecmd',
-            'iclock/devicecmd.aspx',
         ]);
         $middleware->statefulApi();
         $middleware->redirectGuestsTo(fn (Request $request): ?string => $request->is('api/*') || $request->expectsJson() ? null : '/');
@@ -54,6 +51,12 @@ return Application::configure(basePath: dirname(__DIR__))
         // binding (2026-12-14 cross-machine incident).
         $middleware->api(append: [EnsureBrowserIdentity::class]);
         $middleware->web(append: [EnsureBrowserIdentity::class]);
+        // QA D2 (2026-12-17): security headers on every response
+        // (HSTS on HTTPS only) — global, because the /up health route
+        // bypasses the web group; web-server configs mirror them for
+        // static files. Controller-set headers still win (middleware
+        // never overwrites an existing header).
+        $middleware->append(SecurityHeaders::class);
         $middleware->alias([
             'account.eligible' => EnsureAccountIsEligible::class,
             'workspace.context' => EnsureWorkspaceContext::class,
@@ -69,7 +72,7 @@ return Application::configure(basePath: dirname(__DIR__))
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         $exceptions->shouldRenderJsonWhen(
-            fn (Request $request, Throwable $exception): bool => $request->is('api/*', 'login', 'logout', 'forgot-password', 'reset-password')
+            fn (Request $request, Throwable $exception): bool => $request->is('api', 'api/*', 'login', 'logout', 'forgot-password', 'reset-password')
                 || $request->expectsJson(),
         );
     })->create();

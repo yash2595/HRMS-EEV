@@ -34,6 +34,21 @@ class WorkspaceDashboardService
         private readonly AdminAttendanceVisibilityService $adminAttendance,
     ) {}
 
+    /**
+     * Drop the actor's cached dashboard (default 7-day range, every
+     * workspace) after an attendance action. Without this the 120s cache
+     * kept showing pre-clock-in sections after clock-in/clock-out/break
+     * (2026-12-21 slow-loading report: clock-in showed, data lagged).
+     */
+    public static function forgetCachedFor(User $actor): void
+    {
+        $today = CarbonImmutable::now((string) config('app.business_timezone', 'Asia/Kolkata'))->toDateString();
+        $from = CarbonImmutable::parse($today)->subDays(6)->toDateString();
+        foreach (['Employee', 'Team Leader', 'Manager', 'HR', 'Admin'] as $workspace) {
+            Cache::forget("ws-dash:{$actor->getKey()}:{$workspace}:{$from}:{$today}");
+        }
+    }
+
     /** @return array<string, mixed> */
     public function forWorkspace(User $actor, string $workspace, string $from, string $to): array
     {

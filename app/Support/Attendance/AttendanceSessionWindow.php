@@ -33,13 +33,20 @@ final readonly class AttendanceSessionWindow
 
     public function overlaps(self $other): bool
     {
-        if ($this->checkInAtUtc === null || $this->checkOutAtUtc === null
-            || $other->checkInAtUtc === null || $other->checkOutAtUtc === null) {
-            return false;
-        }
+        // A missing boundary is open-ended, not "no overlap": a null
+        // check-in reaches back to -infinity (e.g. a punch-out-only
+        // biometric row) and a null check-out runs to +infinity (an
+        // open session). Returning false for nulls let such sessions
+        // silently overlap anything. Touching endpoints still do not
+        // overlap (strict <, same as complete windows).
+        $startsBeforeOtherEnds = $this->checkInAtUtc === null
+            || $other->checkOutAtUtc === null
+            || $this->checkInAtUtc < $other->checkOutAtUtc;
+        $otherStartsBeforeThisEnds = $other->checkInAtUtc === null
+            || $this->checkOutAtUtc === null
+            || $other->checkInAtUtc < $this->checkOutAtUtc;
 
-        return $this->checkInAtUtc < $other->checkOutAtUtc
-            && $other->checkInAtUtc < $this->checkOutAtUtc;
+        return $startsBeforeOtherEnds && $otherStartsBeforeThisEnds;
     }
 
     private static function parse(DateTimeInterface|string|null $value, DateTimeZone $utc): ?DateTimeImmutable
