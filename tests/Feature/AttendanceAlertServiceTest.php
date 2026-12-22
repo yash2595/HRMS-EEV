@@ -151,6 +151,52 @@ class AttendanceAlertServiceTest extends TestCase
         self::assertSame(2, DB::table('notifications')->where('data->event_key', AttendanceAlertService::EVENT_IDLE)->count());
     }
 
+    public function test_idle_alert_falls_back_to_reporting_line_lead_without_a_team(): void
+    {
+        // Regression: idle recipients were employee + team lead(s) only,
+        // so an employee with no team/team-lead assignment alerted
+        // nobody but themselves. The primary reporting-line lead is
+        // the fallback TL (ReportingHierarchy definition).
+        $emp = $this->makeEmployeeUser('Employee', ['attendance.history.view-own'], 'alert-emp-idle-fallback@example.test', 'EEV-ALT-30');
+        $lead = $this->makeEmployeeUser('Team Leader', ['attendance.history.view.team'], 'alert-lead-idle-fallback@example.test', 'EEV-ALT-31');
+        // No seedTeam(): only the reporting line connects them.
+        $this->seedManager((int) $emp['employee_id'], (int) $lead['employee_id']);
+        $dayId = $this->seedDay((int) $emp['employee_id'], '2026-12-11');
+        $sessionId = $this->seedSession($dayId, (int) $emp['employee_id'], '2026-12-11 08:00:00', null);
+        $modeId = $this->seedMode($dayId, $sessionId, (int) $emp['employee_id'], '2026-12-11 08:00:00', '2026-12-11 12:00:00');
+        $this->seedActivityInterval((int) $emp['employee_id'], $sessionId, $dayId, $modeId, 'system_idle', '2026-12-11 09:00:00', '2026-12-11 09:06:40');
+        $this->freeze('2026-12-11 12:00:00');
+
+        self::assertSame(2, app(AttendanceAlertService::class)->evaluateIdleForEmployee((int) $emp['employee_id']));
+        $rows = DB::table('notifications')->where('data->event_key', AttendanceAlertService::EVENT_IDLE)->get();
+        self::assertSame(
+            [(int) $emp['user']->getKey(), (int) $lead['user']->getKey()],
+            $rows->pluck('notifiable_id')->map(fn ($id): int => (int) $id)->sort()->values()->all(),
+        );
+
+        // Fallback only: with a real team lead, the reporting-line
+        // manager is NOT added to idle recipients.
+        $teamed = $this->makeEmployeeUser('Employee', ['attendance.history.view-own'], 'alert-emp-idle-teamed@example.test', 'EEV-ALT-32');
+        $teamLead = $this->makeEmployeeUser('Team Leader', ['attendance.history.view.team'], 'alert-tl-idle-teamed@example.test', 'EEV-ALT-33');
+        $manager = $this->makeEmployeeUser('Manager', ['attendance.history.view.team'], 'alert-mgr-idle-teamed@example.test', 'EEV-ALT-34');
+        $this->seedTeam((int) $teamed['employee_id'], (int) $teamLead['employee_id'], (int) $teamLead['user']->getKey());
+        $this->seedManager((int) $teamed['employee_id'], (int) $manager['employee_id']);
+        $teamedDayId = $this->seedDay((int) $teamed['employee_id'], '2026-12-11');
+        $teamedSessionId = $this->seedSession($teamedDayId, (int) $teamed['employee_id'], '2026-12-11 08:00:00', null);
+        $teamedModeId = $this->seedMode($teamedDayId, $teamedSessionId, (int) $teamed['employee_id'], '2026-12-11 08:00:00', '2026-12-11 12:00:00');
+        $this->seedActivityInterval((int) $teamed['employee_id'], $teamedSessionId, $teamedDayId, $teamedModeId, 'system_idle', '2026-12-11 09:00:00', '2026-12-11 09:06:40');
+
+        self::assertSame(2, app(AttendanceAlertService::class)->evaluateIdleForEmployee((int) $teamed['employee_id']));
+        $teamedRows = DB::table('notifications')
+            ->where('data->event_key', AttendanceAlertService::EVENT_IDLE)
+            ->where('data->employee_id', (int) $teamed['employee_id'])
+            ->get();
+        self::assertSame(
+            [(int) $teamed['user']->getKey(), (int) $teamLead['user']->getKey()],
+            $teamedRows->pluck('notifiable_id')->map(fn ($id): int => (int) $id)->sort()->values()->all(),
+        );
+    }
+
     public function test_split_idle_slices_summing_past_threshold_fire_exactly_one_alert_per_recipient(): void
     {
         // Live bug shape (2026-12-14): the companion checkpoints every

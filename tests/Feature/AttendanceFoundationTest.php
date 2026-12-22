@@ -3678,7 +3678,7 @@ class AttendanceFoundationTest extends TestCase
         $deviceUuid = (string) Str::uuid();
         $enrollment = $devices->createEnrollment($context['user'], [
             'client_device_uuid' => $deviceUuid,
-            'device_name' => 'EEV Workforce Windows Desktop',
+            'device_name' => 'E2V Workforce Windows Desktop',
             'platform' => 'windows',
             'app_version' => 'test-1',
         ]);
@@ -3694,7 +3694,7 @@ class AttendanceFoundationTest extends TestCase
 
         $this->assertThrowsConflict(fn () => $devices->createEnrollment($context['user'], [
             'client_device_uuid' => (string) Str::uuid(),
-            'device_name' => 'Second EEV desktop',
+            'device_name' => 'Second E2V desktop',
             'platform' => 'windows',
             'app_version' => 'test-2',
         ]));
@@ -3707,7 +3707,7 @@ class AttendanceFoundationTest extends TestCase
         $this->grantWorkspace($otherAccount['user'], ['desktop.devices.manage-own']);
         $this->assertThrowsConflict(fn () => $devices->createEnrollment($otherAccount['user'], [
             'client_device_uuid' => $deviceUuid,
-            'device_name' => 'Shared EEV desktop',
+            'device_name' => 'Shared E2V desktop',
             'platform' => 'windows',
             'app_version' => 'test-3',
         ]));

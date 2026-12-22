@@ -106,9 +106,14 @@ class BiometricFileImportEndToEndTest extends TestCase
 
         $preview = $imports->preview($this->actor, (int) $this->device->id, $this->csvFile($csv));
         $this->assertSame(5, $preview['rows_seen']);
-        $this->assertSame(4, $preview['rows_valid']);
-        $this->assertSame(1, $preview['rows_invalid']);
-        $this->assertSame('invalid_source_timestamp', $preview['row_errors'][0]['error_code']);
+        // Dry-run preview (A2): unknown BIO-4040 and the bad timestamp
+        // are invalid at preview; only the 3 known rows are valid.
+        $this->assertSame(3, $preview['rows_valid']);
+        $this->assertSame(2, $preview['rows_invalid']);
+        $this->assertSame(
+            ['unknown_employee_identifier', 'invalid_source_timestamp'],
+            array_column($preview['row_errors'], 'error_code'),
+        );
         $this->assertSame(0, BiometricAttendancePunch::query()->count(), 'Preview must not create punches.');
 
         $batch = $imports->confirm($this->actor, (int) $this->device->id, $preview['preview_key'], $this->csvFile($csv));
@@ -155,7 +160,36 @@ class BiometricFileImportEndToEndTest extends TestCase
         $this->assertSame(1, AttendanceSession::query()->count());
     }
 
-    public function test_check_in_punch_without_paired_desktop_is_stored_but_opens_no_session(): void
+    public function test_preview_dry_run_flags_unknown_scope_and_future_rows(): void
+    {
+        $futureLocal = CarbonImmutable::now('Asia/Kolkata')->addDay()->format('Y-m-d H:i:s');
+        $csv = "employee_identifier,timestamp,timezone,event_type,source_record_id\n"
+            ."BIO-1001,2026-12-11 09:00:00,Asia/Kolkata,0,PREVIEW-OK\n"
+            ."BIO-4040,2026-12-11 09:05:00,Asia/Kolkata,0,PREVIEW-UNKNOWN\n"
+            ."BIO-1001,{$futureLocal},Asia/Kolkata,0,PREVIEW-FUTURE\n";
+
+        $preview = $this->importService(pairedDesktop: true)
+            ->preview($this->actor, (int) $this->device->id, $this->csvFile($csv));
+        $this->assertSame(3, $preview['rows_seen']);
+        $this->assertSame(1, $preview['rows_valid']);
+        $this->assertSame(2, $preview['rows_invalid']);
+        $this->assertSame(
+            ['unknown_employee_identifier', 'future_punch'],
+            array_column($preview['row_errors'], 'error_code'),
+        );
+        $this->assertSame(0, BiometricAttendancePunch::query()->count(), 'Preview dry-run writes nothing.');
+
+        // Same known row, actor without employee scope: invalid too.
+        $scopedOut = $this->importService(pairedDesktop: true, employeeScopeAllowed: false)
+            ->preview($this->actor, (int) $this->device->id, $this->csvFile(
+                "employee_identifier,timestamp,timezone,event_type,source_record_id\n"
+                ."BIO-1001,2026-12-11 09:00:00,Asia/Kolkata,0,PREVIEW-SCOPE\n"));
+        $this->assertSame(0, $scopedOut['rows_valid']);
+        $this->assertSame(1, $scopedOut['rows_invalid']);
+        $this->assertSame('outside_authorized_scope', $scopedOut['row_errors'][0]['error_code']);
+    }
+
+    public function test_manager_excel_import_without_paired_desktop_still_opens_attendance_session(): void
     {
         $imports = $this->importService(pairedDesktop: false);
         $csv = "employee_identifier,timestamp,timezone,event_type,source_record_id\n"
@@ -166,9 +200,41 @@ class BiometricFileImportEndToEndTest extends TestCase
 
         $this->assertSame(1, $batch->records_accepted);
         $this->assertSame(1, BiometricAttendancePunch::query()->count());
-        // Pairing gate: punch is evidence, but no attendance session is opened
-        // until the employee has a fresh paired desktop (or an exemption).
-        $this->assertSame(0, AttendanceSession::query()->count());
+        // Manager Excel upload is the attendance record itself: the actual
+        // clock-in must fetch even without a paired desktop.
+        $session = AttendanceSession::query()->sole();
+        $this->assertSame('2026-12-11 03:30:00.000000', $session->check_in_at_utc->format('Y-m-d H:i:s.u'));
+        $this->assertNull($session->check_out_at_utc);
+    }
+
+    public function test_manager_excel_employee_code_clock_in_out_pair_exact_worked_time_and_reupload_dedupes(): void
+    {
+        $imports = $this->importService(pairedDesktop: false);
+        // easy TimePro ID = HRMS Employee ID (no device mapping for
+        // EEV-1001), easy_timepro_id column, lowercase value must still
+        // match, explicit clock_in/clock_out, two pairs in one day.
+        $csv = "easy_timepro_id,date,clock_in,clock_out,timezone,source_record_id\n"
+            ."eev-1001,2026-12-11,09:00:00,13:00:00,Asia/Kolkata,DAY-A\n"
+            ."eev-1001,2026-12-11,14:00:00,18:30:00,Asia/Kolkata,DAY-B\n";
+
+        $preview = $imports->preview($this->actor, (int) $this->device->id, $this->csvFile($csv));
+        $this->assertSame(4, $preview['rows_seen']);
+        $this->assertSame(4, $preview['rows_valid']);
+        $batch = $imports->confirm($this->actor, (int) $this->device->id, $preview['preview_key'], $this->csvFile($csv));
+        $this->assertSame(4, $batch->records_accepted);
+        $this->assertSame(0, $batch->records_unmapped);
+
+        $sessions = AttendanceSession::query()->orderBy('check_in_at_utc')->get();
+        $this->assertCount(2, $sessions);
+        $worked = $sessions->sum(fn (AttendanceSession $session): int => $session->check_out_at_utc->getTimestamp() - $session->check_in_at_utc->getTimestamp());
+        // 09:00-13:00 (4h) + 14:00-18:30 (4.5h) = 30600 exact seconds.
+        $this->assertSame(30600, $worked);
+
+        $again = $imports->preview($this->actor, (int) $this->device->id, $this->csvFile($csv));
+        $second = $imports->confirm($this->actor, (int) $this->device->id, $again['preview_key'], $this->csvFile($csv));
+        $this->assertSame(0, $second->records_accepted);
+        $this->assertSame(4, $second->records_duplicate);
+        $this->assertSame(2, AttendanceSession::query()->count());
     }
 
     public function test_rows_without_source_record_id_become_ambiguous_duplicates_not_double_sessions(): void
@@ -196,13 +262,18 @@ class BiometricFileImportEndToEndTest extends TestCase
         return UploadedFile::fake()->createWithContent('attendance.csv', $contents);
     }
 
-    private function importService(bool $pairedDesktop): BiometricAttendanceImportService
+    private function importService(bool $pairedDesktop, bool $employeeScopeAllowed = true): BiometricAttendanceImportService
     {
         $actor = $this->actor;
-        $authorization = $this->mock(BiometricAuthorizationService::class, function (MockInterface $mock) use ($actor): void {
+        $authorization = $this->mock(BiometricAuthorizationService::class, function (MockInterface $mock) use ($actor, $employeeScopeAllowed): void {
             $mock->shouldReceive('activeActor')->andReturn($actor);
             $mock->shouldReceive('assertDeviceScope');
-            $mock->shouldReceive('assertEmployeeScope');
+            if ($employeeScopeAllowed) {
+                $mock->shouldReceive('assertEmployeeScope');
+            } else {
+                $mock->shouldReceive('assertEmployeeScope')
+                    ->andThrow(new \Illuminate\Auth\Access\AuthorizationException('outside scope'));
+            }
         });
         $scheduleContext = $this->mock(AttendanceScheduleContextResolver::class, function (MockInterface $mock): void {
             $mock->shouldReceive('forInstant')->andReturnUsing(

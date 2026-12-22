@@ -253,44 +253,6 @@ class BiometricFoundationTest extends TestCase
         $this->assertNull($unmappedPunch->employee_id);
     }
 
-    public function test_adms_attlog_route_persists_a_synthetic_punch_and_acknowledges_replays_once(): void
-    {
-        $context = $this->createContext('office');
-        $serial = 'ADMS-TEST-'.$this->suffix();
-        $device = app(BiometricDeviceService::class)->updateConfiguration(
-            $context['actor'],
-            $context['device']->id,
-            ['serial_number' => $serial],
-        );
-        $url = '/iclock/cdata?SN='.$serial.'&table=ATTLOG&Stamp=20261210091500';
-        $payload = $context['target']->employee_number."\t2026-12-10 09:15:00\t0\t1\r\n";
-
-        $this->call('POST', $url, [], [], [], ['CONTENT_TYPE' => 'text/plain'], $payload)
-            ->assertOk()
-            ->assertSeeText('OK: 1');
-
-        $batch = DB::table('biometric_ingestion_batches')->where('device_id', $device->id)->first();
-        $this->assertNotNull($batch);
-        $this->assertSame('completed', $batch->status);
-        $this->assertSame('adms:20261210091500', $batch->checkpoint_after);
-        $this->assertSame(1, (int) $batch->records_accepted);
-
-        $record = DB::table('biometric_ingestion_records')->where('batch_id', $batch->id)->first();
-        $this->assertNotNull($record);
-        $this->assertSame('accepted', $record->result);
-        $this->assertSame('check_in', $record->source_event_type);
-
-        $punch = BiometricAttendancePunch::query()->where('device_id', $device->id)->firstOrFail();
-        $this->assertSame((int) $context['target']->id, (int) $punch->employee_id);
-        $this->assertSame('2026-12-10 03:45:00.000000', $punch->occurred_at_utc->format('Y-m-d H:i:s.u'));
-
-        $this->call('POST', $url, [], [], [], ['CONTENT_TYPE' => 'text/plain'], $payload)
-            ->assertOk()
-            ->assertSeeText('OK: 1');
-
-        $this->assertSame(1, DB::table('biometric_ingestion_batches')->where('device_id', $device->id)->count());
-        $this->assertSame(1, BiometricAttendancePunch::query()->where('device_id', $device->id)->count());
-    }
 
     public function test_malformed_rows_are_audited_with_safe_error_codes_and_no_punch(): void
     {

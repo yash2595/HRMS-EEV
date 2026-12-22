@@ -22,4 +22,15 @@ class ApiErrorResponseTest extends TestCase
             ->assertHeader('content-type', 'application/json')
             ->assertExactJson(['message' => 'Unauthenticated.']);
     }
+
+    public function test_bare_api_path_returns_json_404_not_the_html_error_page(): void
+    {
+        // Fresh recheck 2026-12-16: live GET /api returned the HTML
+        // "Not Found" page while /api/v1 returned JSON, because the
+        // shouldRenderJsonWhen predicate only matched 'api/*'.
+        $this->withHeader('Accept', 'text/html')
+            ->get('/api')
+            ->assertNotFound()
+            ->assertHeader('content-type', 'application/json');
+    }
 }

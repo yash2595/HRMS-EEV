@@ -443,7 +443,9 @@ class AuthenticationApiTest extends TestCase
         $this->seed(DatabaseSeeder::class);
         [$user, $password] = $this->createActiveEmployee('admin-anywhere@example.test');
         $user->assignRole(Role::findByName('Admin', 'web'));
-        config(['auth.location.non_office_bound_roles' => ['Admin']]);
+        // Regression 2026-12-19: Admin exemption must not depend on the
+        // LOGIN_GEOFENCE_NON_OFFICE_ROLES env setting being filled.
+        config(['auth.location.non_office_bound_roles' => []]);
 
         $this->postJsonWithoutAutoLocation('/login', ['email' => $user->email, 'password' => $password])->assertOk();
 
@@ -666,6 +668,70 @@ class AuthenticationApiTest extends TestCase
         $this->putJson('/api/v1/me/workspace', ['workspace_id' => $managerRole->id])->assertForbidden();
         $this->getJson('/api/v1/notifications/counts')->assertForbidden()->assertJsonPath('code', 'onboarding_required');
         $this->getJson('/api/v1/onboarding')->assertOk();
+    }
+
+    public function test_onboarding_snapshot_returns_all_sections_in_one_response(): void
+    {
+        $this->getJson('/api/v1/onboarding/snapshot')->assertUnauthorized();
+        $this->seed(DatabaseSeeder::class);
+        [$user, $password] = $this->createActiveEmployee('workspace-snapshot@example.test');
+        $user->assignRole(Role::findByName('Employee', 'web'));
+        DB::table('employee_onboarding_records')->insert([
+            'employee_id' => $user->employee->id, 'status' => 'draft', 'submission_version' => 1,
+        ]);
+        $this->withHeaders(['Origin' => 'http://localhost:5173', 'Referer' => 'http://localhost:5173/']);
+        $loginResponse = $this->postJson('/login', ['email' => $user->email, 'password' => $password])->assertOk();
+        $this->withCookie(config('session.cookie'), $this->sessionIdFromCookie($this->sessionCookie($loginResponse)));
+
+        // This harness builds a partial SQLite schema, so stub the section
+        // controllers (their own endpoints keep their existing tests) and
+        // verify the combined shape + onboarding gate here.
+        app()->instance(\App\Http\Controllers\Employees\OnboardingPersonalInformationController::class,
+            new class extends \App\Http\Controllers\Employees\OnboardingPersonalInformationController {
+                public function show(\Illuminate\Http\Request $request, \App\Services\Employees\OnboardingPersonalInformation $service) { return response()->json(['data' => ['full_name' => 'Snapshot User']]); }
+            });
+        app()->instance(\App\Http\Controllers\Employees\OnboardingAddressController::class,
+            new class extends \App\Http\Controllers\Employees\OnboardingAddressController {
+                public function show(\Illuminate\Http\Request $request, \App\Services\Employees\OnboardingAddressService $service) { return response()->json(['data' => []]); }
+            });
+        app()->instance(\App\Http\Controllers\Employees\OnboardingEmploymentClassificationController::class,
+            new class extends \App\Http\Controllers\Employees\OnboardingEmploymentClassificationController {
+                public function show(\Illuminate\Http\Request $request, \App\Services\Employees\OnboardingEmploymentClassificationService $service) { return response()->json(['data' => []]); }
+            });
+        app()->instance(\App\Http\Controllers\Employees\OnboardingEmploymentHistoryController::class,
+            new class extends \App\Http\Controllers\Employees\OnboardingEmploymentHistoryController {
+                public function index(\Illuminate\Http\Request $request, \App\Services\Employees\OnboardingEmploymentHistoryService $service) { return response()->json(['data' => []]); }
+            });
+        app()->instance(\App\Http\Controllers\Employees\OnboardingEducationController::class,
+            new class extends \App\Http\Controllers\Employees\OnboardingEducationController {
+                public function index(\Illuminate\Http\Request $request) { return response()->json(['data' => []]); }
+            });
+        app()->instance(\App\Http\Controllers\Employees\EmployeeDocumentController::class,
+            new class extends \App\Http\Controllers\Employees\EmployeeDocumentController {
+                public function onboardingInventory(\Illuminate\Http\Request $request, \App\Services\Employees\EmployeeDocumentService $service) { return response()->json(['data' => []]); }
+            });
+        app()->instance(\App\Http\Controllers\Employees\OnboardingPolicyController::class,
+            new class extends \App\Http\Controllers\Employees\OnboardingPolicyController {
+                public function index(\Illuminate\Http\Request $request, \App\Services\Employees\OnboardingPolicyService $service): \Illuminate\Http\JsonResponse { return response()->json(['data' => []]); }
+            });
+        app()->instance(\App\Http\Controllers\Employees\OnboardingOrientationController::class,
+            new class extends \App\Http\Controllers\Employees\OnboardingOrientationController {
+                public function show(\Illuminate\Http\Request $request, \App\Services\Employees\OnboardingOrientationService $service): \Illuminate\Http\JsonResponse { return response()->json(['data' => ['configured' => false]]); }
+            });
+        app()->instance(\App\Http\Controllers\Employees\EmployeeEmergencyContactController::class,
+            new class extends \App\Http\Controllers\Employees\EmployeeEmergencyContactController {
+                public function index(\App\Models\Employee $employee): \Illuminate\Http\Resources\Json\AnonymousResourceCollection {
+                    return \App\Http\Resources\Employees\EmployeeEmergencyContactResource::collection(collect());
+                }
+            });
+
+        $response = $this->getJson('/api/v1/onboarding/snapshot')->assertOk();
+        foreach (['status', 'personal', 'addresses', 'classification', 'employment',
+            'education', 'documents', 'policies', 'orientation', 'emergency_contacts'] as $key) {
+            $response->assertJsonStructure(['data' => [$key]]);
+        }
+        $response->assertJsonPath('data.status.stage', 'profile_pending');
+        $response->assertJsonPath('data.personal.full_name', 'Snapshot User');
     }
 
     public function test_revoked_active_workspace_is_not_silently_replaced(): void

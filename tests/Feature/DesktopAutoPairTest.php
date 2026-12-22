@@ -53,18 +53,52 @@ class DesktopAutoPairTest extends TestCase
         self::assertSame(1, DB::table('audit_logs')->where('action', 'desktop.device.enrollment_issued')->count());
     }
 
-    public function test_second_auto_pair_while_pending_is_409(): void
+    public function test_second_auto_pair_replaces_unfinished_pending_attempt(): void
     {
+        // Yash, 2026-12-21: repeated testing connects left a half-finished
+        // pending attempt that blocked every new Connect with a 409, so
+        // the account could not pair at all. A new attempt must replace
+        // the unfinished one instead of being refused.
         [$user] = $this->makeEmployee('autopair2@example.test', 'EEV-AP-02', true);
         $this->authenticate($user);
 
-        $this->postJson('/api/v1/desktop/enrollments/auto-pair', [])->assertCreated();
-        // Plain employee language (Worker H): no enrolled/revoke/pending
-        // jargon; status code unchanged.
-        $this->postJson('/api/v1/desktop/enrollments/auto-pair', [])
-            ->assertStatus(409)
-            ->assertJsonPath('message', 'Connecting another computer has already started and has not finished yet. Finish that first, or wait a few minutes for it to expire, then click Connect again.');
-        self::assertSame(1, DB::table('desktop_devices')->count());
+        $first = $this->postJson('/api/v1/desktop/enrollments/auto-pair', [])
+            ->assertCreated()->json('data');
+        $second = $this->postJson('/api/v1/desktop/enrollments/auto-pair', [])
+            ->assertCreated()->json('data');
+
+        self::assertNotSame($first['device_id'], $second['device_id']);
+        $old = DB::table('desktop_devices')->where('id', $first['device_id'])->first();
+        self::assertSame('revoked', $old->status);
+        self::assertSame('pending_replaced_by_new_pairing', $old->revocation_reason);
+        self::assertNull($old->enrollment_token_hash);
+        $new = DB::table('desktop_devices')->where('id', $second['device_id'])->first();
+        self::assertSame('pending', $new->status);
+        self::assertSame(hash('sha256', $second['pairing_code']), $new->enrollment_token_hash);
+        self::assertSame(1, DB::table('desktop_devices')->where('status', 'pending')->count());
+        self::assertSame(1, DB::table('audit_logs')->where('action', 'desktop.device.pending_replaced')->count());
+
+        // The replaced attempt's code is dead; the new one still pairs.
+        $this->postJson('/api/v1/desktop/enrollments/consume', [
+            'pairing_code' => $first['pairing_code'],
+            'client_device_uuid' => $first['client_device_uuid'],
+        ])->assertUnprocessable();
+    }
+
+    public function test_repeated_auto_pair_clicks_never_block_pairing(): void
+    {
+        [$user] = $this->makeEmployee('autopair-repeat@example.test', 'EEV-AP-06', true);
+        $this->authenticate($user);
+
+        $latest = null;
+        for ($attempt = 0; $attempt < 4; $attempt++) {
+            $latest = $this->postJson('/api/v1/desktop/enrollments/auto-pair', ['replace_existing' => true])
+                ->assertCreated()->json('data');
+        }
+
+        self::assertSame(1, DB::table('desktop_devices')->where('status', 'pending')->count());
+        self::assertSame(3, DB::table('desktop_devices')->where('status', 'revoked')->count());
+        self::assertSame($latest['device_id'], (int) DB::table('desktop_devices')->where('status', 'pending')->value('id'));
     }
 
     public function test_invalid_connect_link_is_422_with_plain_message_and_same_field(): void
@@ -79,7 +113,7 @@ class DesktopAutoPairTest extends TestCase
             ->assertJsonValidationErrors('pairing_code')
             ->assertJsonPath(
                 'errors.pairing_code.0',
-                'This connect link is no longer valid. Click Connect EEV Desktop in the portal again — a fresh link is created automatically.',
+                'This connect link is no longer valid. Click Connect E2V Desktop in the portal again — a fresh link is created automatically.',
             );
     }
 

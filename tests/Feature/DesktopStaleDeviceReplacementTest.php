@@ -17,7 +17,7 @@ use Tests\Feature\Concerns\BuildsLoginTestSchema;
 use Tests\TestCase;
 
 /**
- * Stale-device auto-replace in EEV desktop pairing (DesktopDeviceService::createEnrollment).
+ * Stale-device auto-replace in E2V desktop pairing (DesktopDeviceService::createEnrollment).
  *
  * Runs on the isolated in-memory SQLite connection: the full migrate:fresh
  * does not run on SQLite (MySQL-only ALTER TABLE ... ADD CONSTRAINT), so
@@ -67,7 +67,7 @@ class DesktopStaleDeviceReplacementTest extends TestCase
 
         $replacement = app(DesktopDeviceService::class)->createEnrollment($user, [
             'client_device_uuid' => (string) Str::uuid(),
-            'device_name' => 'Replacement EEV desktop',
+            'device_name' => 'Replacement E2V desktop',
             'platform' => 'windows',
             'app_version' => 'test-2',
         ]);
@@ -99,7 +99,7 @@ class DesktopStaleDeviceReplacementTest extends TestCase
         try {
             app(DesktopDeviceService::class)->createEnrollment($user, [
                 'client_device_uuid' => (string) Str::uuid(),
-                'device_name' => 'Second EEV desktop',
+                'device_name' => 'Second E2V desktop',
                 'platform' => 'windows',
                 'app_version' => 'test-2',
             ]);
@@ -116,7 +116,7 @@ class DesktopStaleDeviceReplacementTest extends TestCase
 
         $enrollment = app(DesktopDeviceService::class)->createEnrollment($user, [
             'client_device_uuid' => (string) Str::uuid(),
-            'device_name' => 'First EEV desktop',
+            'device_name' => 'First E2V desktop',
             'platform' => 'windows',
             'app_version' => 'test-1',
         ]);
@@ -132,7 +132,7 @@ class DesktopStaleDeviceReplacementTest extends TestCase
 
         $replacement = app(DesktopDeviceService::class)->createEnrollment($user, [
             'client_device_uuid' => (string) Str::uuid(),
-            'device_name' => 'Replacement EEV desktop',
+            'device_name' => 'Replacement E2V desktop',
             'platform' => 'windows',
             'app_version' => 'test-2',
         ]);
@@ -151,7 +151,7 @@ class DesktopStaleDeviceReplacementTest extends TestCase
         $devices = app(DesktopDeviceService::class);
         $enrollment = $devices->createEnrollment($user, [
             'client_device_uuid' => $deviceUuid,
-            'device_name' => 'EEV Workforce Windows Desktop',
+            'device_name' => 'E2V Workforce Windows Desktop',
             'platform' => 'windows',
             'app_version' => 'test-1',
         ]);

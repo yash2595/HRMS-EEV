@@ -190,12 +190,41 @@ class BackendSweep20261214Test extends TestCase
         $this->assertLessThanOrEqual($now->addSeconds(5)->getTimestamp(), CarbonImmutable::parse($tokenExpiry)->getTimestamp());
     }
 
-    public function test_pending_unexpired_pairing_still_blocks_even_with_replace_flag(): void
+    public function test_pending_unexpired_pairing_is_replaced_by_new_attempt(): void
+    {
+        // Yash, 2026-12-21: a half-finished pending attempt must never
+        // block a new Connect — the new attempt replaces it, with or
+        // without the replace flag.
+        $user = $this->eligibleUser();
+        $first = app(DesktopDeviceService::class)->autoPairEnrollment($user, []);
+        $second = app(DesktopDeviceService::class)->autoPairEnrollment($user, ['replace_existing' => true]);
+        $this->assertNotSame((int) $first['device_id'], (int) $second['device_id']);
+        $old = DesktopDevice::query()->findOrFail($first['device_id']);
+        $this->assertSame('revoked', $old->status);
+        $this->assertSame('pending_replaced_by_new_pairing', $old->revocation_reason);
+        $this->assertNull($old->enrollment_token_hash);
+        $this->assertSame('pending', DesktopDevice::query()->findOrFail($second['device_id'])->status);
+    }
+
+    public function test_same_computer_pending_attempt_is_reused_with_fresh_code(): void
     {
         $user = $this->eligibleUser();
-        app(DesktopDeviceService::class)->autoPairEnrollment($user, []);
-        $this->expectException(ConflictHttpException::class);
-        app(DesktopDeviceService::class)->autoPairEnrollment($user, ['replace_existing' => true]);
+        $uuid = (string) Str::uuid();
+        $first = app(DesktopDeviceService::class)->createEnrollment($user, [
+            'client_device_uuid' => $uuid,
+            'device_name' => 'Yash Laptop',
+            'platform' => 'windows',
+        ]);
+        $second = app(DesktopDeviceService::class)->createEnrollment($user, [
+            'client_device_uuid' => $uuid,
+            'device_name' => 'Yash Laptop',
+            'platform' => 'windows',
+        ]);
+        $this->assertSame((int) $first['device_id'], (int) $second['device_id']);
+        $this->assertNotSame($first['pairing_code'], $second['pairing_code']);
+        $device = DesktopDevice::query()->findOrFail($second['device_id']);
+        $this->assertSame('pending', $device->status);
+        $this->assertSame(hash('sha256', $second['pairing_code']), $device->enrollment_token_hash);
     }
 
     public function test_readiness_future_heartbeat_is_stale_and_reports_selected_device_truth(): void
@@ -803,7 +832,7 @@ class BackendSweep20261214Test extends TestCase
         $devices = app(DesktopDeviceService::class);
         $enrollment = $devices->createEnrollment($user, [
             'client_device_uuid' => $deviceUuid,
-            'device_name' => 'EEV Workforce Windows Desktop',
+            'device_name' => 'E2V Workforce Windows Desktop',
             'platform' => 'windows',
             'app_version' => 'test-1',
         ]);
