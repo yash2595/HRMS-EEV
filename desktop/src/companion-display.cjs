@@ -65,7 +65,7 @@ function connectionPresentation(status = {}) {
     : idleNotCounted && paired
       ? `${idleNotCounted.replace(/\.$/, '')}`
     : degraded && !pausedByEmployee && !onBreak && !nonSystem ? 'Reconnecting · recording continues locally'
-    : disconnected && !pausedByEmployee && !onBreak && !nonSystem ? 'EEV connection lost · retrying'
+    : disconnected && !pausedByEmployee && !onBreak && !nonSystem ? 'E2V connection lost · retrying'
       : handoffRetrying ? 'Portal link retrying'
         : waitingForSignIn ? (detectedIdle ? 'Idle detected · portal session not linked' : 'Paired · waiting for portal session')
       : pausedByEmployee ? 'Collection paused by you'
@@ -75,21 +75,22 @@ function connectionPresentation(status = {}) {
       : leaseRefused ? 'System Work · tracking not started yet'
       : paired ? 'Portal linked · not clocked in' : 'Not paired';
   const detail = status.suspended ? 'System is suspended; activity is not classified.'
-    : status.screenLocked ? 'Screen is locked; activity is not classified.'
+    : tracking && status.screenLocked ? 'Screen is locked. No-input time is still classified: after the idle threshold it counts as idle from the last input.'
+      : status.screenLocked && !tracking ? 'Screen is locked; tracking starts after clock-in to System Work.'
       : tracking ? (status.offlineContinuation === true || status.networkState === 'offline'
-          ? 'You are offline. EEV is recording on this computer and will sync automatically when the internet returns. Keep EEV open and clock out from the portal as usual.'
+          ? 'You are offline. E2V is recording on this computer and will sync automatically when the internet returns. Keep E2V open and clock out from the portal as usual.'
           : 'Tracking is on. Your time syncs to the portal automatically — the totals here match your dashboard after each sync.')
         : pausedByEmployee ? 'You paused collection on this computer, so nothing is being recorded. Next step: click “Resume collection” below — tracking restarts only if you are clocked in to System Work in the portal.'
           : onBreak ? 'You are on a recorded break in the portal, so tracking is paused on purpose. Next step: click “End Break” in the portal — tracking resumes automatically within a few seconds.'
-          : nonSystem ? 'Your portal session is in Non-System Work mode, so EEV tracking is off by that mode choice; this time counts as Non-System Work. Next step to track: in the portal, switch Work Activity Mode to “System Work” — tracking starts automatically within a few seconds.'
-          : degraded ? `One server check did not finish${lastSuccess ? ` (last connected ${lastSuccess})` : ''}. EEV is retrying automatically; recording continues locally and every interval stays saved on this computer until it syncs. No action needed.`
+          : nonSystem ? 'Your portal session is in Non-System Work mode, so E2V tracking is off by that mode choice; this time counts as Non-System Work. Next step to track: in the portal, switch Work Activity Mode to “System Work” — tracking starts automatically within a few seconds.'
+          : degraded ? `One server check did not finish${lastSuccess ? ` (last connected ${lastSuccess})` : ''}. E2V is retrying automatically; recording continues locally and every interval stays saved on this computer until it syncs. No action needed.`
           : disconnected ? (status.eligible === true
-            ? `EEV could not reach the server${lastSuccess ? `. Last connected ${lastSuccess}` : ''}. Recording continues locally, every interval stays saved on this computer, and sync resumes automatically when the connection returns.`
-            : `EEV could not reach the server${lastSuccess ? `. Last connected ${lastSuccess}` : ''}. Connection checks retry automatically and saved activity stays on this computer; tracking starts once System Work is authorized.`)
+            ? `E2V could not reach the server${lastSuccess ? `. Last connected ${lastSuccess}` : ''}. Recording continues locally, every interval stays saved on this computer, and sync resumes automatically when the connection returns.`
+            : `E2V could not reach the server${lastSuccess ? `. Last connected ${lastSuccess}` : ''}. Connection checks retry automatically and saved activity stays on this computer; tracking starts once System Work is authorized.`)
           : locationBlocked ? 'You are clocked in for Office System Work, but your office location is not confirmed yet, so tracking has not started. Next step: turn on “Allow location checks” below, allow location if Windows asks, and stay inside the office area. Tracking starts on its own once location is confirmed.'
-          : leaseRefused ? 'You are clocked in to System Work, but tracking has not started yet. EEV keeps checking every few seconds. If this stays over a minute: for Remote/WFH, check your WFH approval covers today; for Office, turn on location sharing below and stay inside the office area; also check this computer’s date/time is set automatically.'
-          : handoffRetrying ? 'EEV is still connecting to your portal account. Keep the portal and EEV open — it retries on its own. Tracking starts after the connection finishes and you clock in to System Work.'
-          : waitingForSignIn ? 'Sign in to the EEV portal with the same employee account that paired this computer. Keep the portal and companion open; they connect automatically. Then clock in and select System Work to start tracking.'
+          : leaseRefused ? 'You are clocked in to System Work, but tracking has not started yet. E2V keeps checking every few seconds. If this stays over a minute: for Remote/WFH, check your WFH approval covers today; for Office, turn on location sharing below and stay inside the office area; also check this computer’s date/time is set automatically.'
+          : handoffRetrying ? 'E2V is still connecting to your portal account. Keep the portal and E2V open — it retries on its own. Tracking starts after the connection finishes and you clock in to System Work.'
+          : waitingForSignIn ? 'Sign in to the E2V portal with the same employee account that paired this computer. Keep the portal and companion open; they connect automatically. Then clock in and select System Work to start tracking.'
           : notClockedIn ? 'This computer is paired and linked to your portal session, but you are not clocked in to System Work, so nothing is being recorded. Next step: in the portal select System Work (and Office or Remote/WFH), then click “Clock in” — tracking starts automatically within about 15 seconds. Already clocked in? Check you are not on break or in Non-System Work, then refresh the portal.'
             : (typeof status.unpairedReason === 'string' && status.unpairedReason
               ? status.unpairedReason
@@ -100,8 +101,8 @@ function connectionPresentation(status = {}) {
       : 'Idle is counted only inside a System Work session, so this time is not in Idle on the companion or the dashboard.'} ${detail}`
     : detail;
   const pill = status.suspended ? 'System suspended'
-    : status.screenLocked ? 'Screen locked'
-      : tracking ? (status.state === 'idle' ? 'Idle (No input)' : 'Active (Input observed)')
+    : tracking ? (status.state === 'idle' ? 'Idle (No input)' : 'Active (Input observed)')
+      : status.screenLocked ? 'Screen locked'
         : pausedByEmployee ? 'Paused by you'
           : onBreak ? 'On break'
             : nonSystem ? 'Non-System Work'

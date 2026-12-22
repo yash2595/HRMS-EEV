@@ -72,7 +72,7 @@ function render(status) {
   if (document.activeElement !== locationConsent) locationConsent.checked = status.locationSharingEnabled === true;
   const locationMessages = {
     not_requested: 'Location has not been requested.',
-    consent_required: 'Turn on “Allow location checks” below so EEV can confirm you are in the office area.',
+    consent_required: 'Turn on “Allow location checks” below so E2V can confirm you are in the office area.',
     waiting_for_location: 'Waiting for a fresh location from Windows.',
     sample_ready: 'Location received. Checking it now…',
     checking: 'Checking your office location…',
@@ -80,7 +80,7 @@ function render(status) {
     outside_geofence: 'You appear to be outside the office area, so Office tracking is paused. Move inside the office area, or clock in as Remote/WFH if your WFH is approved for today.',
     outside_pending_confirmation: 'Location is being re-checked. Stay in the office area for a few seconds.',
     inaccurate: 'Your location is not clear enough yet. Turn on Windows Location, keep Wi-Fi on, and wait a few seconds.',
-    unavailable: 'Location could not be found. Turn on Windows Location and allow location for EEV, then wait a few seconds.',
+    unavailable: 'Location could not be found. Turn on Windows Location and allow location for E2V, then wait a few seconds.',
     not_provided: 'Office tracking needs your current location first. Turn on “Allow location checks” below.',
     not_required: 'Location checks are not needed for this work mode.',
     disabled: 'Location sharing is off, so Office tracking stays paused. Turn it on below to continue.',
@@ -108,7 +108,7 @@ function render(status) {
                 : 'not clocked in';
   document.querySelector('#server-work-state').textContent = `Portal: ${portalState}`;
   const versionEl = document.querySelector('#app-version');
-  if (versionEl) versionEl.textContent = status.appVersion ? `EEV Companion v${status.appVersion}` : '';
+  if (versionEl) versionEl.textContent = status.appVersion ? `E2V Companion v${status.appVersion}` : '';
 
   const stats = status.stats ?? {};
   // KPI cards show the server today-summary exactly (same numbers as
@@ -167,12 +167,12 @@ function render(status) {
   const updateStatus = document.querySelector('#update-status');
   const downloadUpdate = document.querySelector('#download-update');
   const installUpdate = document.querySelector('#install-update');
-  updateStatus.textContent = update.status === 'available' ? `A new EEV version ${update.version ?? ''} is available. Download it now and install after clock-out.`
+  updateStatus.textContent = update.status === 'available' ? `A new E2V version ${update.version ?? ''} is available. Download it now and install after clock-out.`
     : update.status === 'downloading' ? `Downloading the new version (${Math.round(update.percent ?? 0)}%).`
       : update.status === 'downloaded' ? `New version ${update.version ?? ''} is ready. Clock out first, then install it.`
         : update.status === 'current' ? 'This desktop has the latest available version.'
           : update.status === 'checking' ? 'Checking for a new version…'
-            : update.status === 'cloud-review' || update.status === 'review' ? 'This is a test build, so it does not update itself. When Admin/HR asks, download the latest EEV installer from the portal and install it over this one — your pairing and saved time stay on this computer.'
+            : update.status === 'cloud-review' || update.status === 'review' ? 'This is a test build, so it does not update itself. When Admin/HR asks, download the latest E2V installer from the portal and install it over this one — your pairing and saved time stay on this computer.'
               : 'Update check is not available right now. You can keep working; download the latest installer from the portal when Admin/HR asks.';
   document.querySelector('#check-updates').hidden = update.status === 'review' || update.status === 'cloud-review';
   downloadUpdate.hidden = update.status !== 'available';
@@ -230,7 +230,7 @@ function ensureLocationWatch(enabled) {
       }).catch(() => {});
     },
     () => {
-      document.querySelector('#location-status').textContent = 'Location is blocked. Turn on Windows Location and allow location for EEV to continue Office tracking.';
+      document.querySelector('#location-status').textContent = 'Location is blocked. Turn on Windows Location and allow location for E2V to continue Office tracking.';
     },
     { enableHighAccuracy: false, maximumAge: 60_000, timeout: 15_000 },
   );
@@ -263,7 +263,7 @@ document.querySelector('#share-office-location').addEventListener('change', (eve
   void run(() => window.workModeDesktop.setLocationSharing(event.currentTarget.checked));
 });
 document.querySelector('#revoke-device').addEventListener('click', () => {
-  if (window.confirm('Disconnect EEV on this computer? You will need to pair again from the portal before clock-in. Your saved activity on this computer will not be deleted.')) run(() => window.workModeDesktop.revoke());
+  if (window.confirm('Disconnect E2V on this computer? You will need to pair again from the portal before clock-in. Your saved activity on this computer will not be deleted.')) run(() => window.workModeDesktop.revoke());
 });
 document.querySelector('#save-settings').addEventListener('click', () => run(() => window.workModeDesktop.setSettings({
   sampleIntervalSeconds: document.querySelector('#sample-interval').value,

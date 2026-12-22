@@ -4,17 +4,17 @@
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>EEV Workforce Companion</title>
+  <title>E2V Workforce Companion</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <main>
     <header class="hero">
       <div>
-        <p class="eyebrow">EEV Workforce Desktop Companion · <span id="app-version"></span></p>
+        <p class="eyebrow">E2V Workforce Desktop Companion · <span id="app-version"></span></p>
         <p class="hint" id="build-profile"></p>
         <h1>Real-Time Activity &amp; Presence</h1>
-        <p class="intro">EEV only checks whether keyboard/mouse was used during System Work, to count Active and Idle time. It never records what you type, screenshots, or file contents.</p>
+        <p class="intro">E2V only checks whether keyboard/mouse was used during System Work, to count Active and Idle time. It never records what you type, screenshots, or file contents.</p>
       </div>
       <span id="state-pill" class="pill">Paused</span>
     </header>
@@ -92,8 +92,8 @@
     </section>
 
     <section id="link-section" class="settings" aria-labelledby="link-heading">
-      <h2 id="link-heading">Only if EEV did not open by itself</h2>
-      <p class="hint">Normally you do nothing here: sign in to the portal and click <strong>Connect EEV Desktop</strong> — this app opens and connects on its own. Use this box only if that did not work: in the portal click <strong>“Link not opening? Copy it”</strong>, paste the copied link below, and click <strong>Connect</strong>.</p>
+      <h2 id="link-heading">Only if E2V did not open by itself</h2>
+      <p class="hint">Normally you do nothing here: sign in to the portal and click <strong>Connect E2V Desktop</strong> — this app opens and connects on its own. Use this box only if that did not work: in the portal click <strong>“Link not opening? Copy it”</strong>, paste the copied link below, and click <strong>Connect</strong>.</p>
       <div class="link-row">
         <input id="portal-link-input" type="text" placeholder="eevworkforce://device/pair?... or eevworkforce://session/start?...">
         <button id="apply-link-btn" type="button">Connect</button>
@@ -105,7 +105,7 @@
       <p class="hint">Support reference (only if Admin/HR asks): <code id="device-uuid">Loading…</code></p>
       <p id="unpaired-reason" class="hint" role="status"></p>
       <button id="open-portal-pair" type="button">Open portal to pair</button>
-      <p id="encryption-warning" class="error" hidden>Windows could not protect the saved pairing on this computer, so setup cannot finish here. Restart EEV and try once; if it repeats, inform Admin/HR.</p>
+      <p id="encryption-warning" class="error" hidden>Windows could not protect the saved pairing on this computer, so setup cannot finish here. Restart E2V and try once; if it repeats, inform Admin/HR.</p>
     </section>
 
     <section id="device-controls" class="settings" aria-label="Device controls" hidden>
@@ -113,8 +113,8 @@
         <div>
           <h2>This computer is set up</h2>
           <p class="hint">Support ID (only if Admin/HR asks): <code id="paired-device-id"></code></p>
-          <p class="hint">This computer stays set up after restarts — you do not pair again every day. Each day: sign in to the portal, keep EEV open, clock in and select System Work. Tracking starts on its own.</p>
-          <button id="open-portal" type="button" class="secondary">Open EEV portal to connect</button>
+          <p class="hint">This computer stays set up after restarts — you do not pair again every day. Each day: sign in to the portal, keep E2V open, clock in and select System Work. Tracking starts on its own.</p>
+          <button id="open-portal" type="button" class="secondary">Open E2V portal to connect</button>
         </div>
         <div class="controls">
           <button id="sync-now" type="button">Sync now</button>
@@ -126,7 +126,7 @@
 
     <section id="location-controls" class="settings" aria-labelledby="location-heading" hidden>
       <h2 id="location-heading">Office location check</h2>
-      <p class="hint">For Office System Work, EEV checks you are inside the office area. Location is used only after you turn it on here, and only for this office check — never during WFH or other work modes.</p>
+      <p class="hint">For Office System Work, E2V checks you are inside the office area. Location is used only after you turn it on here, and only for this office check — never during WFH or other work modes.</p>
       <label class="location-consent"><input id="share-office-location" type="checkbox"> Allow location checks while this office session is active</label>
       <p id="location-status" class="hint" role="status" aria-live="polite"></p>
     </section>

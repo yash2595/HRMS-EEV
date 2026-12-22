@@ -37,32 +37,20 @@ class DesktopPairingLifecycle {
     try {
       const existing = this.getCredentials();
       const existingExpiry = Date.parse(existing?.credentialExpiresAtUtc ?? '');
-      if (existing?.accessToken) {
-        if (existing.credentialExpiresAtUtc && Number.isFinite(existingExpiry) && existingExpiry <= this.now()) {
-          this.clearCredentials();
-        } else {
-          // A locally stored token can outlive a server-side device revocation.
-          // Verify it before deciding this app is still paired, otherwise a revoked
-          // install can never consume the employee's newly issued pairing link.
-          try {
-            const active = await this.api.me(existing.accessToken);
-            const serverExpiry = Date.parse(active?.credential_expires_at_utc ?? '');
-            if (active?.status === 'active'
-              && Number(active.device_id) === Number(existing.deviceId)
-              && Number.isFinite(serverExpiry)
-              && serverExpiry > this.now()) {
-              return { status: 'already_paired' };
-            }
-            return { status: 'verification_unavailable' };
-          } catch (error) {
-            if (error?.status === 401) {
-              this.clearCredentials();
-            } else {
-              return { status: 'verification_unavailable' };
-            }
-          }
-        }
+      if (existing?.accessToken
+        && existing.credentialExpiresAtUtc && Number.isFinite(existingExpiry) && existingExpiry <= this.now()) {
+        this.clearCredentials();
       }
+      // An explicit pairing link is the signed-in portal user saying
+      // "pair THIS computer to my account" (Connect / Pair this device,
+      // replace_existing server-side). It must replace whatever pairing
+      // this install already holds — same account re-pair, a different
+      // employee on a shared laptop, or an old test pairing. Refusing
+      // with already_paired left the portal waiting the full 2 minutes
+      // and reporting failure while nothing happened here
+      // (2026-12-21, second laptop). The new code is consumed first;
+      // the previous credential is restored below if consume/storage
+      // fails, so a bad link never unpairs a working install.
       if (typeof pairingCode !== 'string' || !/^[a-f0-9]{64}$/i.test(pairingCode)
         || typeof clientDeviceUuid !== 'string' || !DEVICE_UUID.test(clientDeviceUuid)) return { status: 'invalid_link' };
       if (!this.credentialStore?.available()) return { status: 'encryption_unavailable' };

@@ -6,7 +6,7 @@ const { DatabaseSync } = require('node:sqlite');
 const test = require('node:test');
 const { ActivityEngine } = require('../src/activity-engine.cjs');
 const { ActivityStore } = require('../src/activity-store.cjs');
-const { DEFAULT_IDLE_THRESHOLD_SECONDS, classifyInactivity, estimateClassificationTransitionMs } = require('../src/activity-classifier.cjs');
+const { DEFAULT_IDLE_THRESHOLD_SECONDS, normalizeIdleThresholdSeconds, classifyInactivity, estimateClassificationTransitionMs } = require('../src/activity-classifier.cjs');
 
 function fixture() {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'eev-work-mode-'));
@@ -70,7 +70,8 @@ test('idle threshold separates active, idle, locked, suspended and unknown telem
   assert.equal(classifyInactivity(299, 300), 'active');
   assert.equal(classifyInactivity(300, 300), 'active');
   assert.equal(classifyInactivity(301, 300), 'idle');
-  assert.equal(classifyInactivity(0, 300, { screenLocked: true }), 'unknown');
+  assert.equal(classifyInactivity(0, 300, { screenLocked: true }), 'active');
+  assert.equal(classifyInactivity(301, 300, { screenLocked: true }), 'idle');
   assert.equal(classifyInactivity(900, 300, { suspended: true }), 'unknown');
   assert.equal(classifyInactivity(Number.NaN, 300), 'unknown');
 });
@@ -142,6 +143,91 @@ test('301 seconds of no input counts as 301 seconds idle and zero active', () =>
       pendingCount: 0, syncedCount: 0, rejectedCount: 0, rejectedSeconds: 0, productivityPercent: 0,
     });
   } finally { cleanup(); }
+});
+
+test('auto-lock before threshold still becomes retroactive idle, not zero', () => {
+  const { engine, store, cleanup } = fixture();
+  try {
+    authorize(engine, 'session-autolock', 'SYSTEM_WORK', true, 10 * 60 * 1000);
+    engine.sample('active', time(0), 0);
+    engine.sample('active', time(10), 10_000);
+    // Laptop auto-locks at 70s (before 300s threshold); sampler keeps
+    // classifying by OS idle age while locked.
+    engine.setScreenLocked(true);
+    engine.sample('active', time(70), 70_000);
+    engine.sample('idle', time(312), 312_000, time(10));
+    assert.equal(engine.status().screenLocked, true);
+    assert.equal(engine.status().state, 'idle');
+    assert.deepEqual(store.todaySummary(time(0).toISOString(), time(313).toISOString()), {
+      activeSeconds: 10, idleSeconds: 302, unverifiedSeconds: 0,
+      pendingCount: 1, syncedCount: 0, rejectedCount: 0, rejectedSeconds: 0, productivityPercent: 3,
+    });
+    // Missed unlock event reconciliation path: poll clears the flag and
+    // tracking continues without a restart.
+    engine.setScreenLocked(false);
+    engine.sample('active', time(322), 322_000, time(320));
+    assert.equal(engine.status().state, 'active');
+  } finally { cleanup(); }
+});
+
+test('screen ON, no input 5+ minutes, stuck locked flag: idle is exact, never zero', () => {
+  // Regression (2026-12-21, second laptop): screen was active/unlocked
+  // and untouched for 5+ minutes, yet Idle showed 0. Cause in the old
+  // build: screenLocked stuck true (screensaver counts as 'locked' in
+  // getSystemIdleState, its exit fires no unlock event; a missed unlock
+  // event does the same) and classify returned 'unknown' forever. The
+  // flag is never cleared in this test — idle must still count exactly.
+  const { engine, store, cleanup } = fixture();
+  try {
+    authorize(engine, 'session-stuck-locked', 'SYSTEM_WORK', true, 20 * 60 * 1000);
+    engine.sample('active', time(0), 0);
+    engine.sample('active', time(10), 10_000);
+    engine.setScreenLocked(true); // screensaver / missed unlock; never cleared
+    // Last input at 10s; at 312s the OS idle age is 302s (> 300 threshold).
+    assert.equal(classifyInactivity(302, 300, { screenLocked: engine.screenLocked }), 'idle');
+    engine.sample('idle', time(312), 312_000, time(10));
+    engine.sample('idle', time(600), 600_000, time(10));
+    engine.checkpoint('heartbeat_checkpoint');
+    assert.equal(engine.status().screenLocked, true);
+    assert.deepEqual(store.todaySummary(time(0).toISOString(), time(601).toISOString()), {
+      activeSeconds: 10, idleSeconds: 590, unverifiedSeconds: 0,
+      pendingCount: 2, syncedCount: 0, rejectedCount: 0, rejectedSeconds: 0, productivityPercent: 2,
+    });
+  } finally { cleanup(); }
+});
+
+test('missed resume event: stuck suspended flag does not pin idle at zero', () => {
+  const { engine, store, cleanup } = fixture();
+  try {
+    authorize(engine, 'session-stuck-suspended', 'SYSTEM_WORK', true, 20 * 60 * 1000);
+    engine.sample('active', time(0), 0);
+    engine.sample('active', time(10), 10_000);
+    engine.suspend(); // resume event never arrives
+    // Screen is ON again and untouched; sampler reconciles in main, and
+    // the engine itself must not stay suspended on an idle sample. The
+    // sleep gap (10s..400s) stays unclassified — idle starts at 400s.
+    engine.sample('idle', time(400), 400_000, time(400));
+    assert.equal(engine.status().suspended, false);
+    assert.equal(engine.status().state, 'idle');
+    engine.sample('idle', time(460), 460_000, time(400));
+    engine.checkpoint('heartbeat_checkpoint');
+    assert.deepEqual(store.todaySummary(time(0).toISOString(), time(461).toISOString()), {
+      activeSeconds: 10, idleSeconds: 60, unverifiedSeconds: 0,
+      pendingCount: 2, syncedCount: 0, rejectedCount: 0, rejectedSeconds: 0, productivityPercent: 14,
+    });
+  } finally { cleanup(); }
+});
+
+test('idle threshold outside the 60..3600 policy range is never adopted', () => {
+  assert.equal(normalizeIdleThresholdSeconds(300, 300), 300);
+  assert.equal(normalizeIdleThresholdSeconds(60, 300), 60);
+  assert.equal(normalizeIdleThresholdSeconds(3600, 300), 3600);
+  // Milliseconds-by-mistake or any out-of-range value keeps the trusted
+  // threshold instead of pinning Idle at 0 for hours.
+  assert.equal(normalizeIdleThresholdSeconds(300_000, 300), 300);
+  assert.equal(normalizeIdleThresholdSeconds(0, 300), 300);
+  assert.equal(normalizeIdleThresholdSeconds(Number.NaN, 300), 300);
+  assert.equal(normalizeIdleThresholdSeconds(30, 300), 300);
 });
 
 test('idle after a heartbeat checkpoint still backdates to the last input', () => {
@@ -443,6 +529,28 @@ test('connectivity changes split intervals and offline telemetry stays separatel
   } finally { cleanup(); }
 });
 
+test('connectivity change mid-segment splits at the sample without a checkpoint (QA D1)', () => {
+  const { engine, store, cleanup, setConnectivity } = fixture();
+  try {
+    authorize(engine, 'session-connectivity-split', 'SYSTEM_WORK', true, 60 * 60 * 1000);
+    engine.sample('active', time(0), 0);
+    engine.sample('active', time(118), 118000);
+    setConnectivity('offline');
+    engine.sample('active', time(120), 120000);
+    engine.sample('active', time(298), 298000);
+    setConnectivity('connected');
+    engine.sample('active', time(300), 300000);
+    engine.sample('active', time(360), 360000);
+    engine.stop(time(360), 'test_end');
+    const rows = store.recent().slice().reverse();
+    assert.deepEqual(rows.map((r) => [r.connectivity_state, r.duration_seconds, r.end_reason]), [
+      ['connected', 120, 'connectivity_changed'],
+      ['offline', 180, 'connectivity_changed'],
+      ['connected', 60, 'test_end'],
+    ]);
+  } finally { cleanup(); }
+});
+
 test('breaks and disconnected eligibility close intervals without counting the gap', () => {
   const { engine, store, cleanup, setNow } = fixture();
   try {
@@ -464,7 +572,7 @@ test('breaks and disconnected eligibility close intervals without counting the g
   } finally { cleanup(); }
 });
 
-test('screen lock, suspend and resume leave telemetry gaps unclassified', () => {
+test('screen lock keeps classifying by idle age; suspend gap stays unclassified', () => {
   const { engine, store, cleanup } = fixture();
   try {
     authorize(engine, 'session-c');
@@ -478,11 +586,12 @@ test('screen lock, suspend and resume leave telemetry gaps unclassified', () => 
     engine.resume();
     engine.sample('idle', time(120), 120000);
     const rows = store.recent();
-    assert.equal(rows.length, 3);
+    assert.equal(rows.length, 4);
     assert.equal(rows[0].state, 'idle');
     assert.equal(rows[0].ended_at_utc, null);
     assert.equal(rows[1].end_reason, 'system_suspend');
-    assert.equal(rows[2].end_reason, 'screen_locked');
+    assert.equal(rows[2].state, 'idle');
+    assert.equal(rows[3].state, 'active');
   } finally { cleanup(); }
 });
 

@@ -24,13 +24,13 @@ function createWindowsBuildConfiguration(env = process.env) {
   if (mode === 'cloud-review' && apiOrigin !== PRODUCTION_API_ORIGIN) {
     throw new Error(`Cloud review builds are pinned to ${PRODUCTION_API_ORIGIN}.`);
   }
-  const productName = mode === 'review' ? 'EEV Workforce Local Review'
-    : mode === 'cloud-review' ? 'EEV Workforce Cloud Review' : 'EEV Workforce';
+  const productName = mode === 'review' ? 'E2V Workforce Local Review'
+    : mode === 'cloud-review' ? 'E2V Workforce Cloud Review' : 'E2V Workforce';
   const appId = mode === 'review' ? 'com.eev.workforce.companion.review'
     : mode === 'cloud-review' ? 'com.eev.workforce.companion.cloudreview' : 'com.eev.workforce.companion';
-  const artifactName = mode === 'review' ? 'EEV-Workforce-Setup-LOCAL-REVIEW-UNSIGNED.${ext}'
-    : mode === 'cloud-review' ? 'EEV-Workforce-Setup-CLOUD-REVIEW-UNSIGNED.${ext}'
-      : 'EEV-Workforce-Setup.${ext}';
+  const artifactName = mode === 'review' ? 'E2V-Workforce-Setup-LOCAL-REVIEW-UNSIGNED.${ext}'
+    : mode === 'cloud-review' ? 'E2V-Workforce-Setup-CLOUD-REVIEW-UNSIGNED.${ext}'
+      : 'E2V-Workforce-Setup.${ext}';
   const base = {
     ...packageJson.build,
     appId,
@@ -61,7 +61,7 @@ function createWindowsBuildConfiguration(env = process.env) {
 
   return {
     ...base,
-    productName: 'EEV Workforce',
+    productName: 'E2V Workforce',
     win: { ...base.win, publisherName, verifyUpdateCodeSignature: true },
     publish: [{ provider: 'generic', url: updateUrl, channel: 'latest' }],
   };

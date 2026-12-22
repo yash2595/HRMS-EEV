@@ -37,7 +37,7 @@ function enableSignInStartup(app, {
       const desktopEntry = [
         '[Desktop Entry]',
         'Type=Application',
-        'Name=EEV Workforce',
+        'Name=E2V Workforce',
         `Exec="${executablePath}"`,
         'Terminal=false',
         'X-GNOME-Autostart-enabled=true',

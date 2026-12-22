@@ -4,8 +4,8 @@ const { connectionPresentation, idleTelemetryPresentation } = require('../src/co
 
 test('paired device without a browser session explains that portal connection is automatic', () => {
   assert.deepEqual(connectionPresentation({ paired: true, sessionBound: false, networkState: 'offline' }), {
-    heading: 'EEV connection lost · retrying',
-    detail: 'EEV could not reach the server. Connection checks retry automatically and saved activity stays on this computer; tracking starts once System Work is authorized.',
+    heading: 'E2V connection lost · retrying',
+    detail: 'E2V could not reach the server. Connection checks retry automatically and saved activity stays on this computer; tracking starts once System Work is authorized.',
     pill: 'Reconnecting',
     activityHint: 'Waiting for HRMS connection',
     syncHint: 'No server connection; tracking has not started.',
@@ -76,6 +76,7 @@ test('tracking and system security states take precedence over connection guidan
   assert.equal(connectionPresentation({ paired: true, sessionBound: true, tracking: true, state: 'active' }).pill, 'Active (Input observed)');
   assert.equal(connectionPresentation({ paired: true, sessionBound: true, suspended: true }).pill, 'System suspended');
   assert.equal(connectionPresentation({ paired: true, sessionBound: true, screenLocked: true }).pill, 'Screen locked');
+  assert.equal(connectionPresentation({ paired: true, sessionBound: true, screenLocked: true, tracking: true, state: 'idle' }).pill, 'Idle (No input)');
 });
 
 test('missing Windows idle telemetry is shown as unavailable instead of false recent input', () => {
@@ -95,6 +96,6 @@ test('offline continuation says recording continues locally and will sync', () =
     paired: true, sessionBound: true, tracking: true, eligible: true,
     state: 'active', networkState: 'offline', offlineContinuation: true,
   });
-  assert.equal(view.detail, 'You are offline. EEV is recording on this computer and will sync automatically when the internet returns. Keep EEV open and clock out from the portal as usual.');
+  assert.equal(view.detail, 'You are offline. E2V is recording on this computer and will sync automatically when the internet returns. Keep E2V open and clock out from the portal as usual.');
   assert.equal(view.syncHint, 'Offline / queued safely');
 });

@@ -6,7 +6,7 @@ const { autoUpdater } = require('electron-updater');
 const { ActivityEngine } = require('./activity-engine.cjs');
 const { ActivityStore } = require('./activity-store.cjs');
 const { DEFAULT_BUSINESS_TIME_ZONE, businessDayBounds } = require('./business-day.cjs');
-const { DEFAULT_IDLE_THRESHOLD_SECONDS, classifyInactivity, estimateClassificationTransitionMs } = require('./activity-classifier.cjs');
+const { DEFAULT_IDLE_THRESHOLD_SECONDS, normalizeIdleThresholdSeconds, classifyInactivity, estimateClassificationTransitionMs } = require('./activity-classifier.cjs');
 const { CredentialStore } = require('./credential-store.cjs');
 const { DesktopApiClient } = require('./desktop-api-client.cjs');
 const { DEVICE_UUID, loadOrCreateDeviceUuid, saveDeviceUuid } = require('./device-identity.cjs');
@@ -92,6 +92,7 @@ let heartbeatInFlight = false;
 const connectionHealth = new ConnectionHealth();
 let syncInFlight;
 let heartbeatRetryCapMs = INITIAL_HEARTBEAT_RETRY_MS;
+let syncRetryCapMs = INITIAL_SYNC_RETRY_MS;
 let collectionPaused = false;
 let networkState = 'offline';
 // Connectivity label is fixed at interval start; checkpoint on every
@@ -239,19 +240,19 @@ function credentialLoadReason(load, migration) {
     ? ' Your saved activity on this computer is safe.'
     : '';
   const migrationNote = migration?.migrated
-    ? ' An older EEV setup was found on this computer but could not be used.'
+    ? ' An older E2V setup was found on this computer but could not be used.'
     : '';
   switch (load?.status) {
     case 'corrupt':
-      return `The saved EEV setup on this computer is damaged, so this computer shows Not paired.${backupNote} Next step: click “Open portal to pair”, sign in, and click Connect EEV Desktop in the portal.`;
+      return `The saved E2V setup on this computer is damaged, so this computer shows Not paired.${backupNote} Next step: click “Open portal to pair”, sign in, and click Connect E2V Desktop in the portal.`;
     case 'decrypt_failed':
-      return `EEV was set up under a different Windows user on this computer, so it shows Not paired here.${backupNote} Sign in to Windows with that user, or click “Open portal to pair” and connect again from the portal.`;
+      return `E2V was set up under a different Windows user on this computer, so it shows Not paired here.${backupNote} Sign in to Windows with that user, or click “Open portal to pair” and connect again from the portal.`;
     case 'version_mismatch':
-      return `The saved EEV setup is from an older version and cannot be used, so this computer shows Not paired.${backupNote} Next step: click “Open portal to pair”, sign in, and click Connect EEV Desktop in the portal.`;
+      return `The saved E2V setup is from an older version and cannot be used, so this computer shows Not paired.${backupNote} Next step: click “Open portal to pair”, sign in, and click Connect E2V Desktop in the portal.`;
     case 'encryption_unavailable':
-      return 'Windows could not protect the saved EEV setup, so this computer shows Not paired. Restart EEV and try once; if it repeats, inform Admin/HR.';
+      return 'Windows could not protect the saved E2V setup, so this computer shows Not paired. Restart E2V and try once; if it repeats, inform Admin/HR.';
     default:
-      return `This computer is not set up yet, so it shows Not paired.${migrationNote} Next step: click “Open portal to pair”, sign in to the portal, and click Connect EEV Desktop there. This is a one-time setup.`;
+      return `This computer is not set up yet, so it shows Not paired.${migrationNote} Next step: click “Open portal to pair”, sign in to the portal, and click Connect E2V Desktop there. This is a one-time setup.`;
   }
 }
 
@@ -574,14 +575,21 @@ function sample() {
     lastIdleSeconds = Number.isFinite(idleTimeSeconds) && idleTimeSeconds >= 0
       ? Math.floor(idleTimeSeconds) : null;
     const lockCheck = powerMonitor.getSystemIdleState(idleThresholdSeconds);
-    if (lockCheck === 'locked') {
-      state = 'locked';
-    } else {
-      state = classifyInactivity(lastIdleSeconds, idleThresholdSeconds, {
-        screenLocked: engine.screenLocked,
-        suspended: engine.suspended,
-      });
-    }
+    // Reconcile lock state from the poll, not only lock/unlock events: a
+    // missed unlock event — or a screensaver, which getSystemIdleState
+    // reports as 'locked' but whose exit fires no unlock event — used to
+    // leave screenLocked stuck true and idle at 0 while the screen was
+    // ON and untouched for 5+ minutes. While locked, classify by OS idle
+    // age so no-input time still becomes retroactive idle.
+    engine.setScreenLocked(lockCheck === 'locked');
+    // Same trap for suspend: this sample executing with a finite OS idle
+    // age proves the machine is awake, so a missed resume event must not
+    // keep classifyInactivity returning 'unknown' (idle 0) forever.
+    if (engine.suspended && lastIdleSeconds !== null) engine.resume();
+    state = classifyInactivity(lastIdleSeconds, idleThresholdSeconds, {
+      screenLocked: engine.screenLocked,
+      suspended: engine.suspended,
+    });
   } catch {
     state = 'unknown';
   }
@@ -669,7 +677,7 @@ function trayStatus() {
   const status = engine?.status();
   if (status?.tracking) return status.state === 'idle' ? 'Tracking: no input observed' : 'Tracking: input observed';
   if (status?.suspended) return 'Paused: system suspended';
-  if (status?.screenLocked) return 'Paused: screen locked';
+  if (status?.screenLocked) return 'Screen locked: idle tracking continues';
   return credentials?.accessToken ? 'Paused: awaiting server authorization' : 'Not paired';
 }
 
@@ -679,7 +687,7 @@ function updateTray() {
   const signature = `${label}|${collectionPaused}|${Boolean(credentials?.accessToken)}`;
   if (signature === lastTraySignature) return;
   lastTraySignature = signature;
-  trayRef.setToolTip(`EEV Workforce — ${label}`);
+  trayRef.setToolTip(`E2V Workforce — ${label}`);
   trayRef.setContextMenu(Menu.buildFromTemplate([
     { label, enabled: false },
     { type: 'separator' },
@@ -780,7 +788,7 @@ function clearLocalAuthorization(reason) {
   credentialStore.clear();
   credentialLoadStatus = 'missing';
   unpairedReason = reason
-    || 'EEV was disconnected on this computer, so it shows Not paired. Your saved activity here is safe. Next step: click “Open portal to pair”, sign in, and click Connect EEV Desktop in the portal.';
+    || 'E2V was disconnected on this computer, so it shows Not paired. Your saved activity here is safe. Next step: click “Open portal to pair”, sign in, and click Connect E2V Desktop in the portal.';
   lastMessage = unpairedReason;
   publish();
 }
@@ -790,7 +798,7 @@ function clearLocalAuthorization(reason) {
 // re-pair next step, so the employee can pair again immediately instead
 // of the companion silently disappearing.
 function handleAuthorizationRevoked() {
-  clearLocalAuthorization('This computer was disconnected from your account (for example, EEV was connected on another computer, or Admin removed it), so it now shows Not paired. Your saved activity stays on this computer. Next step: click “Open portal to pair”, sign in, and click Connect EEV Desktop in the portal to use this computer again.');
+  clearLocalAuthorization('This computer was disconnected from your account (for example, E2V was connected on another computer, or Admin removed it), so it now shows Not paired. Your saved activity stays on this computer. Next step: click “Open portal to pair”, sign in, and click Connect E2V Desktop in the portal to use this computer again.');
   // Heating/flap fix: do not pop the window on every revocation retry;
   // at most once an hour. Tray + status still show the exact reason.
   if (Date.now() - lastRevokedWindowAtMs > 60 * 60 * 1000) {
@@ -828,7 +836,7 @@ function scheduleLeaseExpiry(lease) {
     // when the heartbeat reconnects. The stored lease is kept as the
     // identity evidence for those buffered intervals.
     setNetworkState('offline');
-    lastMessage = 'Connection to the HRMS is interrupted. EEV keeps recording locally and will sync automatically when the connection returns.';
+    lastMessage = 'Connection to the HRMS is interrupted. E2V keeps recording locally and will sync automatically when the connection returns.';
     publish();
     scheduleHeartbeat(0);
   }, Math.max(0, expiresAt - Date.now() + 25));
@@ -860,20 +868,20 @@ async function handleDeepLink(url) {
     }
     if (result.status === 'retrying') {
       handoffRetrying = true;
-      lastMessage = 'The portal link could not be confirmed yet. EEV is keeping this device paired and will retry automatically; keep the portal and companion open.';
+      lastMessage = 'The portal link could not be confirmed yet. E2V is keeping this device paired and will retry automatically; keep the portal and companion open.';
       scheduleHeartbeat(INITIAL_HEARTBEAT_RETRY_MS);
     }
-    if (result.status === 'not_paired') lastMessage = 'This computer is not set up yet. In the portal, click Connect EEV Desktop to set it up (one time).';
+    if (result.status === 'not_paired') lastMessage = 'This computer is not set up yet. In the portal, click Connect E2V Desktop to set it up (one time).';
     else if (result.status === 'session_mismatch') lastMessage = 'That sign-out was for a different browser, so nothing changed here.';
     else if (result.status === 'ended') lastMessage = 'You signed out of the portal. Any unsynced activity stays saved on this computer.';
     else if (result.status === 'duplicate') lastMessage = 'Already connected — nothing more to do.';
-    else if (result.status !== 'retrying') lastMessage = 'That connect link has expired or was already used. Keep the portal open and click Connect EEV Desktop again.';
+    else if (result.status !== 'retrying') lastMessage = 'That connect link has expired or was already used. Keep the portal open and click Connect E2V Desktop again.';
     publish();
   } catch (error) {
     handoffRetrying = isRetryableRequestFailure(error);
     lastMessage = handoffRetrying
-      ? `The portal link could not be confirmed because ${requestFailureReason(error)}. EEV will retry automatically; keep the portal and companion open.`
-      : 'That connect link has expired or was already used. Keep the signed-in portal open and click Connect EEV Desktop again.';
+      ? `The portal link could not be confirmed because ${requestFailureReason(error)}. E2V will retry automatically; keep the portal and companion open.`
+      : 'That connect link has expired or was already used. Keep the signed-in portal open and click Connect E2V Desktop again.';
     scheduleHeartbeat(INITIAL_HEARTBEAT_RETRY_MS);
     publish();
   }
@@ -882,13 +890,13 @@ async function handleDeepLink(url) {
 function pairingFailureMessage(result = {}) {
   switch (result.reason) {
     case 'link_expired_or_used':
-      return 'This connect link has expired or was already used. Go back to the portal and click Connect EEV Desktop again — a fresh link is created automatically.';
+      return 'This connect link has expired or was already used. Go back to the portal and click Connect E2V Desktop again — a fresh link is created automatically.';
     case 'enrollment_rejected':
-      return 'Setup was not accepted for this account. Check you are signed in to the portal with your own employee account, then click Connect EEV Desktop again. If it repeats, inform Admin/HR.';
+      return 'Setup was not accepted for this account. Check you are signed in to the portal with your own employee account, then click Connect E2V Desktop again. If it repeats, inform Admin/HR.';
     case 'api_endpoint_missing':
-      return 'EEV could not reach the setup service. Check your internet and click Connect EEV Desktop in the portal again. If it repeats, inform Admin/HR — this is not something you can fix on this computer.';
+      return 'E2V could not reach the setup service. Check your internet and click Connect E2V Desktop in the portal again. If it repeats, inform Admin/HR — this is not something you can fix on this computer.';
     case 'pairing_conflict':
-      return 'EEV is already set up for this account or computer. If you want to use this computer, click Connect EEV Desktop in the portal and choose Pair this device. If it repeats, inform Admin/HR.';
+      return 'E2V is already set up for this account or computer. If you want to use this computer, click Connect E2V Desktop in the portal and choose Pair this device. If it repeats, inform Admin/HR.';
     case 'https_required': {
       let localLoopback = false;
       try { localLoopback = ['localhost', '127.0.0.1', '[::1]'].includes(new URL(resolveApiBaseUrl()).hostname); } catch {}
@@ -897,26 +905,26 @@ function pairingFailureMessage(result = {}) {
         : 'Pairing requires an HTTPS HRMS API URL. Set the HRMS Server URL to the secure https:// address.';
     }
     case 'rate_limited':
-      return `Too many setup tries in a short time. Wait ${Math.max(1, Number(result.retryAfterSeconds) || 60)} seconds, then click Connect EEV Desktop in the portal once.`;
+      return `Too many setup tries in a short time. Wait ${Math.max(1, Number(result.retryAfterSeconds) || 60)} seconds, then click Connect E2V Desktop in the portal once.`;
     case 'server_error':
-      return 'Setup could not finish because of a server problem. Wait a minute and click Connect EEV Desktop in the portal again. If it repeats, inform Admin/HR.';
+      return 'Setup could not finish because of a server problem. Wait a minute and click Connect E2V Desktop in the portal again. If it repeats, inform Admin/HR.';
     case 'invalid_server_response':
-      return 'Setup could not finish because of a server problem. Wait a minute and click Connect EEV Desktop in the portal again. If it repeats, inform Admin/HR.';
+      return 'Setup could not finish because of a server problem. Wait a minute and click Connect E2V Desktop in the portal again. If it repeats, inform Admin/HR.';
     case 'credential_storage_failed':
-      return 'Windows could not save the EEV setup on this computer. Restart EEV, then click Connect EEV Desktop in the portal again. If it repeats, inform Admin/HR.';
+      return 'Windows could not save the E2V setup on this computer. Restart E2V, then click Connect E2V Desktop in the portal again. If it repeats, inform Admin/HR.';
     case 'network_timeout':
-      return 'The portal did not respond in time. Check your internet, then click Connect EEV Desktop in the portal again.';
+      return 'The portal did not respond in time. Check your internet, then click Connect E2V Desktop in the portal again.';
     case 'network_error': {
       let apiUrl = 'the configured HRMS Server URL';
       try { apiUrl = resolveApiBaseUrl(); } catch {}
-      return 'EEV cannot reach the portal right now. Check your internet connection, then click Connect EEV Desktop in the portal again. If the portal website also does not open, inform Admin/HR.';
+      return 'E2V cannot reach the portal right now. Check your internet connection, then click Connect E2V Desktop in the portal again. If the portal website also does not open, inform Admin/HR.';
     }
     case 'invalid_link':
-      return 'That link is incomplete or copied wrongly. Normally you do not need to paste anything — go to the portal and click Connect EEV Desktop. Only if the app does not open, use “Link not opening? Copy it” in the portal and paste the full link here.';
+      return 'That link is incomplete or copied wrongly. Normally you do not need to paste anything — go to the portal and click Connect E2V Desktop. Only if the app does not open, use “Link not opening? Copy it” in the portal and paste the full link here.';
     case 'already_pairing':
       return 'Setup is already in progress. Please wait a few seconds for it to finish.';
     default:
-      return 'Setup could not finish. Go to the portal and click Connect EEV Desktop again. If it repeats, inform Admin/HR.';
+      return 'Setup could not finish. Go to the portal and click Connect E2V Desktop again. If it repeats, inform Admin/HR.';
   }
 }
 
@@ -930,11 +938,11 @@ async function pairFromDeepLink(intent) {
     credentialLoadStatus = 'loaded';
     deviceUuid = intent.clientDeviceUuid;
     setNetworkState('online');
-    lastMessage = 'This computer is now set up. Sign in to the portal with the same account, keep EEV open, then clock in and select System Work.';
+    lastMessage = 'This computer is now set up. Sign in to the portal with the same account, keep E2V open, then clock in and select System Work.';
     scheduleHeartbeat(0);
   } else if (result.status === 'already_paired') lastMessage = 'This computer is already set up for an account. To use a different account here, first click “Disconnect this computer” below, then connect from the portal.';
-  else if (result.status === 'verification_unavailable') lastMessage = 'EEV could not confirm this computer right now. Check your internet and try Connect again from the portal. Your existing setup was kept safe.';
-  else if (result.status === 'encryption_unavailable') lastMessage = 'Windows could not protect the EEV setup on this computer, so setup did not finish. Restart EEV and try once; if it repeats, inform Admin/HR.';
+  else if (result.status === 'verification_unavailable') lastMessage = 'E2V could not confirm this computer right now. Check your internet and try Connect again from the portal. Your existing setup was kept safe.';
+  else if (result.status === 'encryption_unavailable') lastMessage = 'Windows could not protect the E2V setup on this computer, so setup did not finish. Restart E2V and try once; if it repeats, inform Admin/HR.';
   else {
     lastMessage = pairingFailureMessage(result);
     if (!credentials?.accessToken) unpairedReason = lastMessage;
@@ -1175,12 +1183,14 @@ async function heartbeatNow() {
       }
     }
     const serverIdleThreshold = Number(response?.idle_threshold_seconds);
-    if (Number.isInteger(serverIdleThreshold) && serverIdleThreshold > 0) {
-      idleThresholdConfirmed = true;
-      if (serverIdleThreshold !== idleThresholdSeconds) {
-        idleThresholdSeconds = serverIdleThreshold;
-        resetSampler();
-      }
+    // Only the server policy range (60..3600s) may set the threshold; an
+    // out-of-range value (e.g. milliseconds) would pin Idle at 0 for
+    // hours. Keep the last trusted threshold in that case.
+    const normalizedIdleThreshold = normalizeIdleThresholdSeconds(serverIdleThreshold, idleThresholdSeconds);
+    if (normalizedIdleThreshold === serverIdleThreshold) idleThresholdConfirmed = true;
+    if (normalizedIdleThreshold !== idleThresholdSeconds) {
+      idleThresholdSeconds = normalizedIdleThreshold;
+      resetSampler();
     }
     connectionHealth.recordSuccess();
     setNetworkState(response?.connection_state === 'online' ? 'online' : 'unknown');
@@ -1247,13 +1257,13 @@ async function heartbeatNow() {
         : response?.work_state === 'break'
         ? 'On break in the portal — tracking is paused. Click “End Break” in the portal and tracking resumes automatically.'
         : response?.work_state === 'non_system_work'
-          ? 'Portal session is in Non-System Work mode — EEV tracking is off by that mode choice. Switch Work Activity Mode to “System Work” in the portal to start tracking.'
+          ? 'Portal session is in Non-System Work mode — E2V tracking is off by that mode choice. Switch Work Activity Mode to “System Work” in the portal to start tracking.'
         : response?.work_state === 'system_work'
           ? (locationSampleRequired
             ? 'Clocked in to System Work (Office), but office location is not verified yet — enable location sharing below and stay inside the office geofence; tracking starts once location verifies.'
-            : 'Clocked in to System Work, but the server has not issued tracking permission yet; EEV retries every 15 seconds. If this stays over a minute, check your WFH approval covers right now (Remote/WFH) and that this computer’s clock is correct.')
+            : 'Clocked in to System Work, but the server has not issued tracking permission yet; E2V retries every 15 seconds. If this stays over a minute, check your WFH approval covers right now (Remote/WFH) and that this computer’s clock is correct.')
         : !Number.isInteger(credentials.systemAccessSessionId)
-          ? 'EEV is online. Sign in to the portal with the same employee account; it will connect automatically. Clock in and select System Work to start tracking.'
+          ? 'E2V is online. Sign in to the portal with the same employee account; it will connect automatically. Clock in and select System Work to start tracking.'
           : 'Portal linked, but not clocked in to System Work — select System Work (and Office or Remote/WFH) in the portal and click “Clock in”; tracking starts within about 15 seconds.';
     }
     publish();
@@ -1272,10 +1282,10 @@ async function heartbeatNow() {
     lastMessage = !credentials?.accessToken && unpairedReason
       ? unpairedReason
       : health.connectionHealth !== 'lost'
-        ? 'One server check did not finish. EEV is retrying automatically; recording continues locally and data stays saved on this computer. No action needed.'
+        ? 'One server check did not finish. E2V is retrying automatically; recording continues locally and data stays saved on this computer. No action needed.'
         : engine?.eligibility
-          ? `HRMS heartbeat failed (${failure}). EEV keeps recording locally and will sync automatically when the connection returns.`
-          : `HRMS heartbeat failed (${failure}). EEV will retry automatically; unsynced activity remains saved on this computer.`;
+          ? `HRMS heartbeat failed (${failure}). E2V keeps recording locally and will sync automatically when the connection returns.`
+          : `HRMS heartbeat failed (${failure}). E2V will retry automatically; unsynced activity remains saved on this computer.`;
     // Auth revocation is handled inside heartbeatWithAuthRecovery (one
     // rotate + one retry first); reaching here with 401/403 means that
     // recovery already ran, so do not wipe/quit a second time.
@@ -1344,7 +1354,7 @@ function registerIpc() {
   ipcMain.handle('desktop:open-portal', async (event) => {
     if (!isTrustedRenderer(event)) throw new Error('Untrusted renderer.');
     const portalUrl = resolveEmployeePortalUrl();
-    if (!portalUrl) throw new Error('A secure EEV portal URL is not configured.');
+    if (!portalUrl) throw new Error('A secure E2V portal URL is not configured.');
     await shell.openExternal(portalUrl);
     return snapshot();
   });
@@ -1474,7 +1484,7 @@ function registerIpc() {
     if (!intent) throw new Error('Enter a valid eevworkforce:// pairing or session link from the web portal.');
     const result = await handleDeepLink(trimmed);
     if (intent.type === 'pair' && result?.status === 'already_paired') {
-      throw new Error('This EEV app is already paired to an account. Revoke the existing device in EEV before pairing a different employee.');
+      throw new Error('This E2V app is already paired to an account. Revoke the existing device in E2V before pairing a different employee.');
     }
     if (intent.type === 'pair' && result?.status === 'verification_unavailable') {
       throw new Error('The HRMS could not verify this desktop right now. Check your connection and retry; saved credentials were kept.');
@@ -1572,12 +1582,12 @@ if (protocolRegistration.primary) {
       let relaunchImport = null;
       try { relaunchImport = importSiblingForRelaunch({ userDataPath: userData }); } catch {}
       if (relaunchImport?.imported) {
-        lastMessage = `Recovered the pairing from the “${relaunchImport.sourceProfile}” profile on this computer. Restarting EEV to finish recovery…`;
+        lastMessage = `Recovered the pairing from the “${relaunchImport.sourceProfile}” profile on this computer. Restarting E2V to finish recovery…`;
         app.relaunch();
         app.quit();
         return;
       }
-      unpairedReason = `${credentialLoadReason(credentialLoad, profileMigration)} EEV is recovering automatically: the portal is opening so this computer can re-pair with your signed-in account.`;
+      unpairedReason = `${credentialLoadReason(credentialLoad, profileMigration)} E2V is recovering automatically: the portal is opening so this computer can re-pair with your signed-in account.`;
       lastMessage = unpairedReason;
       const portalUrl = resolveEmployeePortalUrl();
       if (portalUrl) {
@@ -1689,7 +1699,7 @@ if (protocolRegistration.primary) {
         // seniors saw repeated open/close. Stay resident in the tray,
         // clear the bound session, keep pairing + local records.
         clearBoundSession();
-        lastMessage = 'You signed out of the portal. EEV stays paired on this computer and reconnects when you sign in again.';
+        lastMessage = 'You signed out of the portal. E2V stays paired on this computer and reconnects when you sign in again.';
         publish({ force: true });
       },
     });
@@ -1764,7 +1774,7 @@ async function restoreSessionAuthorization() {
     }
 
     if (applyStoredLease()) {
-      lastMessage = 'The HRMS is unavailable. EEV keeps recording locally under the last server authorization and will sync when the connection returns.';
+      lastMessage = 'The HRMS is unavailable. E2V keeps recording locally under the last server authorization and will sync when the connection returns.';
     } else {
       engine?.setEligibility({ authorized: false, connected: false, workMode: 'unknown' });
       lastMessage = 'The HRMS is unavailable. Activity collection is paused until authorization can be checked.';

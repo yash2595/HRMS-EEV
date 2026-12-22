@@ -3,11 +3,11 @@ const path = require('node:path');
 
 // Profile migration (2026-12-14, pairing-decrypt fix): production /
 // local-review / cloud-review builds each use their own userData folder
-// ("EEV Workforce", "EEV Workforce Local Review", "EEV Workforce Cloud
+// ("E2V Workforce", "E2V Workforce Local Review", "E2V Workforce Cloud
 // Review"). Installing a different build mode therefore looked like a
 // brand-new, unpaired device while the old paired profile kept
 // heartbeating. On startup, a profile with NO saved credentials imports
-// the most recently used sibling EEV profile: files are COPIED (the
+// the most recently used sibling E2V profile: files are COPIED (the
 // source profile is never moved or deleted).
 //
 // CRITICAL: Electron safeStorage on Windows is Chromium OSCrypt, not raw
@@ -59,7 +59,7 @@ function siblingCandidates({ userDataPath, fsImpl }) {
   const candidates = [];
   for (const entry of entries) {
     if (!entry.isDirectory() || entry.name === ownProfile) continue;
-    if (!entry.name.startsWith('EEV Workforce')) continue;
+    if (!entry.name.startsWith('EEV Workforce') && !entry.name.startsWith('E2V Workforce')) continue;
     const directory = path.join(parentDirectory, entry.name);
     const credentialStat = nonEmptyFile(fsImpl, path.join(directory, 'desktop-credentials.bin'));
     if (!credentialStat) continue;

@@ -150,7 +150,6 @@ class DatabaseSeeder extends Seeder
                 'meetings.manage.all',
                 'calendar.view.organization',
                 'calendar.events.manage',
-                'performance.kpi.manage',
                 'performance.manage.all',
                 'performance.review.all',
                 'performance.records.manage.all',
@@ -242,7 +241,6 @@ class DatabaseSeeder extends Seeder
                 'meetings.manage.all',
                 'calendar.view.organization',
                 'calendar.events.manage',
-                'performance.kpi.manage',
                 'performance.manage.all',
                 'performance.review.all',
                 'performance.records.manage.all',
@@ -344,7 +342,6 @@ class DatabaseSeeder extends Seeder
                 'leave.applications.view.own',
                 'leave.applications.cancel.own',
                 'performance.view.own',
-                'performance.kpi.update-own',
                 'performance.records.view.own',
                 'performance.records.acknowledge-own',
                 'salary.records.view.own',
@@ -366,6 +363,40 @@ class DatabaseSeeder extends Seeder
 
         foreach (['Employee', 'Team Leader', 'Manager', 'HR'] as $roleName) {
             $roles[$roleName]->revokePermissionTo('organization.offices.geofence.manage');
+        }
+
+        // Policy Videos chapter rows (Trailer + E1–E13, coming-soon until
+        // Admin/HR publishes a link/upload). Idempotent firstOrCreate, so
+        // re-seeding never overwrites a published chapter video.
+        if (Schema::hasTable('policy_videos')) {
+            $this->call(PolicyVideoSeeder::class);
+        }
+
+        // Default easy TimePro attendance device per active office, so
+        // Manager/TL Excel upload works on a fresh deploy without a
+        // manual device-registration step. Idempotent; existing
+        // employees are auto-mapped by Employee ID (easy TimePro ID).
+        if (Schema::hasTable('biometric_devices') && Schema::hasTable('offices')) {
+            $adminUser = \App\Models\User::query()
+                ->whereHas('roles', fn ($q) => $q->where('name', 'Admin'))
+                ->orderBy('id')->first();
+            if ($adminUser !== null) {
+                foreach (\App\Models\Office::query()->where('status', 'active')->get() as $office) {
+                    $device = \App\Models\BiometricDevice::query()->firstOrCreate(
+                        ['office_id' => $office->id, 'code' => 'EASY-TIMEPRO-001'],
+                        [
+                            'registered_by_user_id' => $adminUser->id,
+                            'name' => 'easy TimePro Attendance',
+                            'manufacturer' => 'ZKTeco',
+                            'model' => 'easy TimePro',
+                            'source_timezone' => 'Asia/Kolkata',
+                            'status' => 'active',
+                        ],
+                    );
+                    app(\App\Services\Biometrics\BiometricMappingService::class)
+                        ->autoMapDevice($adminUser, $device);
+                }
+            }
         }
 
         if (Schema::hasTable('expense_categories')) {

@@ -1,14 +1,9 @@
 # deploy/ — production worker, scheduler, backup config
 
-Copy-ready config for the Hostinger VPS (final production). The full
-procedure, env table and go-live checklist live in
-`HOSTINGER-DEPLOY-NOTES.md`; this folder is the files it refers to.
-Render (temporary testing) is declared in `render.yaml` instead —
-note the Render **free** plan runs none of this: no background
-worker, no cron job, no persistent disk, the web service sleeps
-after ~15 min idle, and outbound SMTP (465/587) is blocked. Queued
-mail and scheduler tasks only run on a paid Render plan (worker +
-cron services in `render.yaml`) or on the VPS with the files below.
+Copy-ready config for the Hostinger VPS (final production). Use it
+with `.env.production.example` in the project root: fill the server
+secrets there, install the queue worker and scheduler below, then
+run migrations and clear the config cache.
 
 | File | What | Install |
 |---|---|---|
@@ -28,10 +23,14 @@ Invariants that must not drift:
 
 - Worker `--timeout=60` < queue `retry_after` (default 90s,
   `DB_QUEUE_RETRY_AFTER`). Reversing this double-executes jobs.
+  Longest job-level timeout is 75s (`SyncEmployeeDriveItem`,
+  overrides the worker flag; per-call Drive HTTP capped at 30s in
+  `config/google-drive.php`): invariant http 30 < job 75 <
+  stop-grace 80 < retry_after 90.
 - `QUEUE_CONNECTION=database`, `SESSION_DRIVER=database`,
   `CACHE_STORE=database`, `SESSION_LIFETIME=480`,
   `SESSION_EXPIRE_ON_CLOSE=false` in the production `.env`
-  (see `HOSTINGER-DEPLOY-NOTES.md` §2). The Docker entrypoint warns
+  (see `.env.production.example`). The Docker entrypoint warns
   loudly on `file` sessions/cache and on a missing Hostinger mail
   token.
 - After every deploy: `php artisan queue:restart`, and confirm the

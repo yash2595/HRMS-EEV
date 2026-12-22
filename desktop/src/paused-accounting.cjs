@@ -20,7 +20,9 @@
 //                         location / clock skew / mode not set / ...)
 //   paused_by_employee -> unknown_or_unverified_seconds when a session
 //                         is open, otherwise not counted
-//   screen_locked /
+//   screen_locked      -> only when there is no eligible lease; with a
+//                         lease, locked no-input time is classified
+//                         active/idle by OS idle age (auto-lock fix)
 //   system_suspended   -> unknown_or_unverified_seconds (session open)
 //   connection_lost    -> declared_non_system_seconds disconnect gap
 //                         when a session is open (Yash rule: mid-session
@@ -53,8 +55,9 @@ function pausedState(bucket, {
 
 /**
  * Resolve the current paused state, or null when collection is running
- * (eligible System Work lease, not paused by the employee, screen
- * unlocked, not suspended). Offline continuation under a lapsed lease
+ * (eligible System Work lease, not paused by the employee, not
+ * suspended; screen lock alone does not pause idle classification).
+ * Offline continuation under a lapsed lease
  * is still collecting, so it is not paused.
  */
 function resolvePausedState(input = {}) {
@@ -96,7 +99,7 @@ function resolvePausedState(input = {}) {
       nextAction: 'Click “Resume collection” — tracking restarts only if you are clocked in to System Work in the portal.',
     });
   }
-  if (eligible && !screenLocked && !suspended) return null;
+  if (eligible && !suspended) return null;
   if (suspended && (eligible || sessionOpen)) {
     return pausedState('system_suspended', {
       reasonCode: 'SYSTEM_SUSPENDED',
@@ -122,7 +125,7 @@ function resolvePausedState(input = {}) {
       reasonCode: authorizationReasonCode ?? 'NO_PORTAL_SESSION',
       label: 'Waiting for portal session',
       reason: serverReason ?? 'No portal session is linked to this computer yet, so nothing is being recorded and no idle time is counted.',
-      nextAction: serverNext ?? 'Sign in to the EEV portal on this computer with the same employee account; it connects automatically, then clock in and select System Work.',
+      nextAction: serverNext ?? 'Sign in to the E2V portal on this computer with the same employee account; it connects automatically, then clock in and select System Work.',
     });
   }
   if (networkState === 'offline') {
@@ -132,9 +135,9 @@ function resolvePausedState(input = {}) {
       dashboardBucket: sessionOpen ? 'declared_non_system_seconds' : null,
       countsInSession: sessionOpen,
       reason: sessionOpen
-        ? 'EEV cannot reach the HRMS and has no collection lease, so this open-session time is a disconnect gap: on the dashboard it counts as Non-System Work, never idle or unproductive.'
-        : 'EEV cannot reach the HRMS, so nothing is being recorded and no idle time is counted.',
-      nextAction: 'Check this computer’s internet connection; EEV retries automatically and tracking resumes once System Work is authorized.',
+        ? 'E2V cannot reach the HRMS and has no collection lease, so this open-session time is a disconnect gap: on the dashboard it counts as Non-System Work, never idle or unproductive.'
+        : 'E2V cannot reach the HRMS, so nothing is being recorded and no idle time is counted.',
+      nextAction: 'Check this computer’s internet connection; E2V retries automatically and tracking resumes once System Work is authorized.',
     });
   }
   if (serverWorkState === 'break' || authorizationReasonCode === 'ON_BREAK') {
@@ -153,7 +156,7 @@ function resolvePausedState(input = {}) {
       label: 'Non-System Work',
       dashboardBucket: 'declared_non_system_seconds',
       countsInSession: true,
-      reason: serverReason ?? 'Your portal session is in Non-System Work mode, so EEV tracking is off by that mode choice; this time counts as Non-System Work on the dashboard, not idle.',
+      reason: serverReason ?? 'Your portal session is in Non-System Work mode, so E2V tracking is off by that mode choice; this time counts as Non-System Work on the dashboard, not idle.',
       nextAction: serverNext ?? 'Switch Work Activity Mode to “System Work” in the portal to start tracking.',
     });
   }
@@ -176,13 +179,13 @@ function resolvePausedState(input = {}) {
       reason: serverReason
         ? `${serverReason} Until the lease is issued this open-session time falls in Unknown/Unverified on the dashboard, not idle.`
         : 'You are clocked in to System Work, but the server has not issued tracking permission yet; this open-session time falls in Unknown/Unverified on the dashboard, not idle.',
-      nextAction: serverNext ?? 'EEV retries every 15 seconds. If this stays over a minute: for Remote/WFH check your WFH approval covers right now; for Office enable location sharing; also check this computer’s clock is correct.',
+      nextAction: serverNext ?? 'E2V retries every 15 seconds. If this stays over a minute: for Remote/WFH check your WFH approval covers right now; for Office enable location sharing; also check this computer’s clock is correct.',
     });
   }
   return pausedState('checking_authorization', {
     reasonCode: authorizationReasonCode ?? 'CHECKING_AUTHORIZATION',
     label: 'Checking authorization',
-    reason: 'EEV is checking the current server authorization, so nothing is being recorded yet.',
+    reason: 'E2V is checking the current server authorization, so nothing is being recorded yet.',
     nextAction: 'Keep the portal and companion open; this resolves within a few seconds.',
   });
 }

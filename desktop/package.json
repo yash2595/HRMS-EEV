@@ -1,6 +1,6 @@
 {
   "name": "eev-workforce-desktop",
-  "version": "0.1.26",
+  "version": "0.1.32",
   "private": true,
   "description": "Local Windows feasibility companion for work-mode activity intervals",
   "main": "src/main.cjs",
@@ -11,8 +11,8 @@
   },
   "build": {
     "appId": "com.eev.workforce.companion",
-    "productName": "EEV Workforce",
-    "artifactName": "EEV Workforce Setup.${ext}",
+    "productName": "E2V Workforce",
+    "artifactName": "E2V Workforce Setup.${ext}",
     "asar": true,
     "files": [
       "src/**/*",
@@ -20,7 +20,7 @@
     ],
     "protocols": [
       {
-        "name": "EEV Workforce Session",
+        "name": "E2V Workforce Session",
         "schemes": [
           "eevworkforce"
         ]
