@@ -8,7 +8,7 @@ flowchart TB
     subgraph UserMachines [User machines]
         Browser[Browser\nReact SPA - 5 role portals]
         Electron[Electron desktop companion\nWindows — idle detection,\nheartbeat, auto-pair]
-        BioDevice[ADMS biometric device\nfingerprint / card punches]
+        BioDevice[Biometric device\nfingerprint / card punches]
     end
     subgraph Hosting [Hosting]
         Render[Render - Laravel + React\ntesting APP_URL onrender.com]
@@ -20,7 +20,7 @@ flowchart TB
     Browser --> Hostinger
     Electron -->|HTTPS heartbeat + activity batches| Render
     Electron -->|HTTPS heartbeat + activity batches| Hostinger
-    BioDevice -->|HTTP(S) /iclock/cdata| Render
+    BioDevice -->|attendance file import| Render
     Render --> DB[(MySQL\nAiven / Render defaultdb)]
     Hostinger --> DB
     Render --> Mail[Hostinger mail\nSMTP / Mail API\ninvitations + notifications]

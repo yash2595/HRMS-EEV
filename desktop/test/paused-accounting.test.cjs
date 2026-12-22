@@ -63,7 +63,6 @@ test('every paused state lands in a named bucket with exact reason and dashboard
     // Mid-session disconnect gap = Non-System Work, never idle (Yash rule).
     [{ ...base, networkState: 'offline', attendanceSessionId: 42 }, 'connection_lost', 'declared_non_system_seconds', true],
     [{ ...base, networkState: 'offline' }, 'connection_lost', null, false],
-    [{ ...base, eligible: true, screenLocked: true, attendanceSessionId: 42 }, 'screen_locked', 'unknown_or_unverified_seconds', true],
     [{ ...base, eligible: true, suspended: true, attendanceSessionId: 42 }, 'system_suspended', 'unknown_or_unverified_seconds', true],
   ];
   for (const [input, bucket, dashboardBucket, countsInSession] of cases) {
@@ -77,6 +76,8 @@ test('every paused state lands in a named bucket with exact reason and dashboard
   // Collecting (incl. offline continuation under a lapsed lease) is not paused.
   assert.equal(resolvePausedState({ ...base, eligible: true, networkState: 'offline' }), null);
   assert.equal(resolvePausedState({ ...base, eligible: true }), null);
+  // Auto-lock with an eligible lease is still collecting (idle by OS age).
+  assert.equal(resolvePausedState({ ...base, eligible: true, screenLocked: true, attendanceSessionId: 42 }), null);
 });
 
 test('317s no-input while paused shows idle not counted with reason, not Idle 0 contradiction', () => {

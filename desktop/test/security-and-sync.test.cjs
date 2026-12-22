@@ -467,3 +467,11 @@ test('retroactive-idle reclassifications sync under an explicit key, never as pl
   assert.match(confirmation, /store\.clearReclassifyPending\(known\)/);
   assert.match(main, /applySyncConfirmation\(store, rows, result\)/);
 });
+
+test('periodic sync retry cap is declared before scheduleSync can fail', () => {
+  // Regression: syncRetryCapMs was assigned/read in scheduleSync without a
+  // declaration; a first-sync failure threw ReferenceError and killed the
+  // periodic sync chain until restart.
+  const main = fs.readFileSync(path.join(__dirname, '../src/main.cjs'), 'utf8');
+  assert.match(main, /let syncRetryCapMs = INITIAL_SYNC_RETRY_MS;/);
+});

@@ -1,17 +1,14 @@
-# Admin manual — EEV Workforce (HRMS)
+# Admin manual — E2V Workforce (HRMS)
 
 For Admin and HR users. Every screen below exists in the React SPA
 (`frontend/src/`); every action maps to an API endpoint in
 `docs/api-reference.md`. If a value is not listed here, it is not
 admin-configurable in this build — do not assume it.
 
-> **KPI & payroll:** KPI scoring rules and payroll rules are **not**
-> configured in this build. Yash has asked Director Sir for the company KPI
-> rules (KPI list, weightage, scoring formula, appraisal cycle) and payroll
-> rules (salary structure, deductions, loss-of-pay rules), and they are
-> **excluded from the Sunday demo until he replies**. Do not invent them.
-> The Performance pages (`/api/v1/performance/*`) hold KPI *templates* and
-> review records, but no company scoring formula is wired in.
+> **KPI & payroll:** Employee KPI and salary-KPI were **removed** from
+> this build (Yash, 2026-12-17) — do not re-add without a new decision.
+> Salary records/documents and PIP/performance records remain; salary is
+> not KPI-linked. Project KPI is a separate project feature.
 
 ## 1. Roles and workspaces
 
@@ -199,9 +196,9 @@ first employees) before normal use.
 
 ## 14. What this manual does not cover
 
-- **KPI scoring and payroll rules** — pending Director Sir's reply (§0).
-- **Live ADMS hardware** — the ADMS server and CSV file import are built
-  and verified (`POST /api/v1/biometric/devices/{id}/attendance-imports/*`);
-  live device operation has not been proven on hardware.
+- **Employee KPI / salary-KPI** — removed 2026-12-17 (§0); not part of this build.
+- **ADMS** — removed 2026-12-17; do not configure any ADMS/iclock device
+  push. Biometric attendance enters via easy TimePro Excel/CSV import
+  (`POST /api/v1/biometric/devices/{id}/attendance-imports/*`).
 - **Live Electron idle test** — the 6-minute no-input test must be run on a
   real Windows machine by the demo operator.

@@ -58,9 +58,13 @@ test('pairing rejects invalid, expired, repeated and unencrypted enrollment atte
   assert.deepEqual(await f.lifecycle.pair(pairingCode, deviceUuid), { status: 'encryption_unavailable' });
   assert.deepEqual(await f.lifecycle.pair('bad-code', deviceUuid), { status: 'invalid_link' });
   assert.equal(f.calls.consume.length, 0);
+  // Explicit pairing link replaces an existing pairing (2026-12-21):
+  // refusing left the portal waiting 2 minutes for nothing.
   f.credentials = { deviceId: 9, accessToken: 'already-paired' };
-  assert.deepEqual(await f.lifecycle.pair(pairingCode, deviceUuid), { status: 'already_paired' });
-  assert.deepEqual(f.calls.me, ['already-paired']);
+  const replacing = fixture({ existingCredentials: { deviceId: 5, accessToken: 'old-token', credentialExpiresAtUtc: '2027-01-03T12:00:00.000000Z' } });
+  assert.deepEqual(await replacing.lifecycle.pair(pairingCode, deviceUuid), { status: 'paired', deviceId: 9 });
+  assert.equal(replacing.credentials.accessToken, accessToken);
+  assert.equal(replacing.calls.consume.length, 1);
   const expired = fixture({ response: { device_id: 9, access_token: accessToken, expires_at_utc: '2026-12-04T11:59:59Z' } });
   assert.deepEqual(await expired.lifecycle.pair(pairingCode, deviceUuid), { status: 'failed', reason: 'invalid_server_response' });
   assert.deepEqual(expired.calls.revoke, [accessToken]);
@@ -102,30 +106,19 @@ test('a server-revoked saved credential is cleared and a fresh pairing link can 
   });
 
   assert.deepEqual(await f.lifecycle.pair(pairingCode, deviceUuid), { status: 'paired', deviceId: 9 });
-  assert.deepEqual(f.calls.me, ['revoked-token']);
-  assert.equal(f.calls.clear, 1);
+  assert.equal(f.calls.me.length, 0);
   assert.deepEqual(f.calls.consume, [[pairingCode, deviceUuid]]);
   assert.equal(f.credentials.accessToken, accessToken);
 });
 
-test('a temporary server/network failure does not erase saved credentials or consume a new link', async () => {
+test('a failed replacement consume preserves the previous pairing', async () => {
   const saved = { deviceId: 5, accessToken: 'saved-token', credentialExpiresAtUtc: '2027-01-03T12:00:00.000000Z' };
-  const f = fixture({ existingCredentials: saved, me: async () => { throw new TypeError('fetch failed'); } });
+  const f = fixture({ existingCredentials: saved, consume: async () => { throw new TypeError('fetch failed'); } });
 
-  assert.deepEqual(await f.lifecycle.pair(pairingCode, deviceUuid), { status: 'verification_unavailable' });
+  assert.deepEqual(await f.lifecycle.pair(pairingCode, deviceUuid), { status: 'failed', reason: 'network_error' });
   assert.equal(f.credentials, saved);
   assert.equal(f.calls.clear, 0);
-  assert.equal(f.calls.consume.length, 0);
-});
-
-test('an unexpected verification response preserves credentials instead of clearing or replacing them', async () => {
-  const saved = { deviceId: 5, accessToken: 'saved-token', credentialExpiresAtUtc: '2027-01-03T12:00:00.000000Z' };
-  const f = fixture({ existingCredentials: saved, me: async () => null });
-
-  assert.deepEqual(await f.lifecycle.pair(pairingCode, deviceUuid), { status: 'verification_unavailable' });
-  assert.equal(f.credentials, saved);
-  assert.equal(f.calls.clear, 0);
-  assert.equal(f.calls.consume.length, 0);
+  assert.equal(f.calls.consume.length, 1);
 });
 
 test('a credential that has expired locally is cleared before consuming a fresh link', async () => {
@@ -156,16 +149,16 @@ test('only one concurrent pairing exchange is allowed per app process', async ()
   assert.deepEqual(await pending, { status: 'paired', deviceId: 9 });
 });
 
-test('only one concurrent verification/pairing attempt is allowed per app process', async () => {
+test('only one concurrent replacement pairing attempt is allowed per app process', async () => {
   let release;
   const f = fixture({
     existingCredentials: { deviceId: 9, accessToken: 'saved-token', credentialExpiresAtUtc: '2027-01-03T12:00:00.000000Z' },
-    me: () => new Promise((resolve) => { release = resolve; }),
+    consume: () => new Promise((resolve) => { release = resolve; }),
   });
   const pending = f.lifecycle.pair(pairingCode, deviceUuid);
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(await f.lifecycle.pair(pairingCode, deviceUuid), { status: 'already_pairing' });
-  release({ device_id: 9, status: 'active', credential_expires_at_utc: '2027-01-03T12:00:00.000000Z' });
-  assert.deepEqual(await pending, { status: 'already_paired' });
-  assert.equal(f.calls.consume.length, 0);
+  release({ device_id: 9, access_token: accessToken, expires_at_utc: '2027-01-03T12:00:00.000000Z' });
+  assert.deepEqual(await pending, { status: 'paired', deviceId: 9 });
+  assert.equal(f.calls.consume.length, 1);
 });

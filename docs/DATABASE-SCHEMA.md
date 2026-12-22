@@ -1,12 +1,12 @@
 # HRMS Database Schema Reference — hrms.e2vllp.com
 
-Generated from the actual Laravel migrations in this code package on 2026-12-16.
+Generated from the actual Laravel migrations in this code package on 2026-12-18.
 
-- Migration files: **122** (latest: `2026_12_16_160000_add_created_by_to_leave_policies` — adds nullable `leave_policies.created_by_user_id`, no new table; must run on deploy)
+- Migration files: **124** (latest: `2026_12_17_130000_add_upload_columns_to_policy_videos` — Policy Videos upload columns; must run on deploy)
 - Tables created by migrations (incl. permission tables): **170**
 
 
-**Senior does NOT create tables manually.** The schema is already inside the code as migrations. On the fresh Hostinger database, running `php artisan migrate --force` creates every table exactly according to this schema. After migrate, verify with phpMyAdmin/`SHOW TABLES;` — fresh-install proof on 2026-12-16 created 172 tables from 120 migrations; this package adds the Drive-sync migration (2 tables), so expect about 174 tables including the `migrations` table.
+**Senior does NOT create tables manually.** The schema is already inside the code as migrations. On the fresh Hostinger database, running `php artisan migrate --force` creates every table exactly according to this schema. After migrate, verify with `php artisan migrate:status` (124 migrations, all Ran) and phpMyAdmin/`SHOW TABLES;`.
 
 
 Aiven was testing/dummy only. Final database is Sir/company Hostinger MySQL, created by senior in hPanel; credentials go only in server `.env`, never in chat.
@@ -148,6 +148,8 @@ Aiven was testing/dummy only. Final database is Sir/company Hostinger MySQL, cre
 - `employee_orientation_video_progress`
 - `policy_documents`
 - `policy_media_chunks`
+- `policy_videos`
+- `policy_video_progress`
 - `notices`
 - `notice_recipients`
 - `notice_acknowledgements`
@@ -180,7 +182,7 @@ Aiven was testing/dummy only. Final database is Sir/company Hostinger MySQL, cre
 - `project_expense_documents`
 - `vendors`
 
-## Finance records (payroll rules pending Director)
+## Finance records
 
 - `employee_salary_components`
 - `employee_salary_records`
@@ -197,16 +199,14 @@ Aiven was testing/dummy only. Final database is Sir/company Hostinger MySQL, cre
 - `project_invoice_payments`
 - `project_kpis`
 
-## Performance (KPI rules pending Director)
+## Performance records (PIP/DAP/CAP/TAP; employee KPI removed 2026-12-17)
 
-- `kpi_templates`
-- `employee_kpi_records`
 - `performance_cycles`
 - `performance_reviews`
 - `appraisal_records`
 - `employee_action_plans`
 
-## Biometric/ADMS (hardware excluded)
+## Biometric attendance import (ADMS removed 2026-12-17)
 
 - `biometric_devices`
 - `biometric_device_employee_mappings`

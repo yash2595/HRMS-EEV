@@ -8,8 +8,8 @@ const { enableSignInStartup, enableWindowsSignInStartup } = require('../src/wind
 test('packaged Windows companion configures visible sign-in startup', () => {
   const calls = [];
   const app = { isPackaged: true, setLoginItemSettings: (settings) => calls.push(settings) };
-  assert.equal(enableWindowsSignInStartup(app, { platform: 'win32', executablePath: 'C:\\EEV\\companion.exe' }), true);
-  assert.deepEqual(calls, [{ openAtLogin: true, path: 'C:\\EEV\\companion.exe' }]);
+  assert.equal(enableWindowsSignInStartup(app, { platform: 'win32', executablePath: 'C:\\E2V\\companion.exe' }), true);
+  assert.deepEqual(calls, [{ openAtLogin: true, path: 'C:\\E2V\\companion.exe' }]);
 });
 
 test('development, other operating systems and unsupported runtimes do not change startup settings', () => {
@@ -24,19 +24,19 @@ test('development, other operating systems and unsupported runtimes do not chang
 test('cross-OS sign-in startup supports Windows, macOS, and Linux autostart entries', () => {
   const calls = [];
   const app = { isPackaged: true, setLoginItemSettings: (settings) => calls.push(settings) };
-  assert.equal(enableSignInStartup(app, { platform: 'win32', executablePath: 'C:\\EEV\\EEV Workforce.exe' }), true);
+  assert.equal(enableSignInStartup(app, { platform: 'win32', executablePath: 'C:\\E2V\\E2V Workforce.exe' }), true);
   assert.equal(enableSignInStartup(app, { platform: 'darwin' }), true);
-  assert.deepEqual(calls, [{ openAtLogin: true, path: 'C:\\EEV\\EEV Workforce.exe' }, { openAtLogin: true }]);
+  assert.deepEqual(calls, [{ openAtLogin: true, path: 'C:\\E2V\\E2V Workforce.exe' }, { openAtLogin: true }]);
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eev-xdg-'));
   try {
     assert.equal(enableSignInStartup(app, {
       platform: 'linux',
-      executablePath: '/opt/EEV/eev-workforce',
+      executablePath: '/opt/E2V/eev-workforce',
       env: { XDG_CONFIG_HOME: tmpDir },
     }), true);
     const desktopFile = fs.readFileSync(path.join(tmpDir, 'autostart', 'eev-workforce.desktop'), 'utf8');
-    assert.match(desktopFile, /Exec="\/opt\/EEV\/eev-workforce"/);
+    assert.match(desktopFile, /Exec="\/opt\/E2V\/eev-workforce"/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

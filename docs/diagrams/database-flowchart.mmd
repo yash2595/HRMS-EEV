@@ -22,7 +22,7 @@ flowchart TD
     Desktop --> IdleExc[Idle exceptions\nidle_exceptions]
     IdleExc --> Approvals
     ClockIn --> Logout[Logout\nsystem_access_sessions closed\n+ login_activity event=logout]
-    Desktop --> Punch[ADMS biometric import\nbiometric_attendance_punches]
+    Desktop --> Punch[Biometric attendance import\nbiometric_attendance_punches]
     Punch --> ClockIn
     Tasks[Work tasks anyone-to-anyone\nwork_tasks + deadline_extension_requests] --> Analytics
     ProjTasks[Project tasks\nproject_tasks + project_task_assignments\n+ project_task_status_history] --> Analytics

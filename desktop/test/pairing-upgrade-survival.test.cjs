@@ -76,8 +76,8 @@ function appData() {
 test('REGRESSION 2026-12-14: credential copied without Local State cannot decrypt (the exact live failure)', () => {
   const root = appData();
   try {
-    const oldProfile = path.join(root, 'EEV Workforce');
-    const newProfile = path.join(root, 'EEV Workforce Local Review');
+    const oldProfile = path.join(root, 'E2V Workforce');
+    const newProfile = path.join(root, 'E2V Workforce Local Review');
     fs.mkdirSync(oldProfile, { recursive: true });
     fs.mkdirSync(newProfile, { recursive: true });
     // Old build pairs and heartbeats fine in its own profile.
@@ -97,8 +97,8 @@ test('REGRESSION 2026-12-14: credential copied without Local State cannot decryp
 test('upgrade path: pair in old profile → install new build profile → restart → still paired', () => {
   const root = appData();
   try {
-    const oldProfile = path.join(root, 'EEV Workforce');
-    const newProfile = path.join(root, 'EEV Workforce Local Review');
+    const oldProfile = path.join(root, 'E2V Workforce');
+    const newProfile = path.join(root, 'E2V Workforce Local Review');
     fs.mkdirSync(oldProfile, { recursive: true });
     storeFor(oldProfile).save(CREDENTIAL);
     fs.writeFileSync(path.join(oldProfile, 'client-device-id.txt'), `${CREDENTIAL.clientDeviceUuid}\n`);
@@ -124,7 +124,7 @@ test('upgrade path: pair in old profile → install new build profile → restar
 test('same-profile upgrade: pair → upgrade in place → restart → still paired', () => {
   const root = appData();
   try {
-    const profile = path.join(root, 'EEV Workforce Local Review');
+    const profile = path.join(root, 'E2V Workforce Local Review');
     fs.mkdirSync(profile, { recursive: true });
     storeFor(profile).save(CREDENTIAL);
     const credentialBytes = fs.readFileSync(path.join(profile, 'desktop-credentials.bin'));
@@ -143,7 +143,7 @@ test('same-profile upgrade: pair → upgrade in place → restart → still pair
 test('credential rotation across restarts keeps pairing (portal re-login / deploy session wipe shape)', () => {
   const root = appData();
   try {
-    const profile = path.join(root, 'EEV Workforce Local Review');
+    const profile = path.join(root, 'E2V Workforce Local Review');
     fs.mkdirSync(profile, { recursive: true });
     storeFor(profile).save(CREDENTIAL);
     // Server deploy wipes portal sessions; companion re-links and the
@@ -160,8 +160,8 @@ test('credential rotation across restarts keeps pairing (portal re-login / deplo
 test('unreadable credential auto-recovers from sibling profile with one relaunch, every time', () => {
   const root = appData();
   try {
-    const sibling = path.join(root, 'EEV Workforce');
-    const own = path.join(root, 'EEV Workforce Local Review');
+    const sibling = path.join(root, 'E2V Workforce');
+    const own = path.join(root, 'E2V Workforce Local Review');
     fs.mkdirSync(sibling, { recursive: true });
     fs.mkdirSync(own, { recursive: true });
     storeFor(sibling).save(CREDENTIAL);
@@ -187,7 +187,7 @@ test('unreadable credential auto-recovers from sibling profile with one relaunch
 test('save fails loudly if the profile key cannot read the credential back', () => {
   const root = appData();
   try {
-    const profile = path.join(root, 'EEV Workforce Local Review');
+    const profile = path.join(root, 'E2V Workforce Local Review');
     fs.mkdirSync(profile, { recursive: true });
     const store = storeFor(profile);
     store.save(CREDENTIAL);

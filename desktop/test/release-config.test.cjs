@@ -11,9 +11,9 @@ const validEnvironment = {
 
 test('release configuration embeds only a trusted API origin and branded per-user NSIS setup', () => {
   const config = createWindowsBuildConfiguration(validEnvironment);
-  assert.equal(config.productName, 'EEV Workforce');
+  assert.equal(config.productName, 'E2V Workforce');
   assert.equal(config.appId, 'com.eev.workforce.companion');
-  assert.equal(config.artifactName, 'EEV-Workforce-Setup.${ext}');
+  assert.equal(config.artifactName, 'E2V-Workforce-Setup.${ext}');
   assert.equal(config.extraMetadata.eevApiBaseUrl, 'https://hrms.example.com');
   assert.equal(config.nsis.oneClick, false);
   assert.equal(config.nsis.perMachine, false);
@@ -35,9 +35,9 @@ test('production build defaults to the live hrms.e2vllp.com API and signed GitHu
 
 test('local review build is visibly unsigned, per-user and has no update channel', () => {
   const config = createWindowsBuildConfiguration({ EEV_DESKTOP_BUILD_MODE: 'review', EEV_API_BASE_URL: 'http://127.0.0.1:8001' });
-  assert.equal(config.productName, 'EEV Workforce Local Review');
+  assert.equal(config.productName, 'E2V Workforce Local Review');
   assert.equal(config.appId, 'com.eev.workforce.companion.review');
-  assert.equal(config.artifactName, 'EEV-Workforce-Setup-LOCAL-REVIEW-UNSIGNED.${ext}');
+  assert.equal(config.artifactName, 'E2V-Workforce-Setup-LOCAL-REVIEW-UNSIGNED.${ext}');
   assert.deepEqual(config.extraMetadata, { eevApiBaseUrl: 'http://127.0.0.1:8001', eevBuildMode: 'review' });
   assert.equal(config.nsis.oneClick, false);
   assert.equal(config.nsis.perMachine, false);
@@ -49,9 +49,9 @@ test('local review build is visibly unsigned, per-user and has no update channel
 
 test('cloud review build is unsigned, isolated and pinned to the live hrms.e2vllp.com API', () => {
   const config = createWindowsBuildConfiguration({ EEV_DESKTOP_BUILD_MODE: 'cloud-review' });
-  assert.equal(config.productName, 'EEV Workforce Cloud Review');
+  assert.equal(config.productName, 'E2V Workforce Cloud Review');
   assert.equal(config.appId, 'com.eev.workforce.companion.cloudreview');
-  assert.equal(config.artifactName, 'EEV-Workforce-Setup-CLOUD-REVIEW-UNSIGNED.${ext}');
+  assert.equal(config.artifactName, 'E2V-Workforce-Setup-CLOUD-REVIEW-UNSIGNED.${ext}');
   assert.deepEqual(config.extraMetadata, {
     eevApiBaseUrl: 'https://hrms.e2vllp.com',
     eevBuildMode: 'cloud-review',

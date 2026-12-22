@@ -1,5 +1,5 @@
 {
-  "migration_files": 119,
+  "migration_files": 124,
   "tables": {
     "users": {
       "file": "0001_01_01_000000_create_users_table.php",
@@ -3353,50 +3353,6 @@
         }
       ]
     },
-    "kpi_templates": {
-      "file": "2026_11_30_150706_create_performance_management_schema.php",
-      "columns": [
-        {
-          "name": "code",
-          "type": "string"
-        },
-        {
-          "name": "name",
-          "type": "string"
-        },
-        {
-          "name": "description",
-          "type": "text"
-        },
-        {
-          "name": "measurement_type",
-          "type": "enum"
-        },
-        {
-          "name": "unit",
-          "type": "string"
-        },
-        {
-          "name": "default_target",
-          "type": "decimal"
-        },
-        {
-          "name": "status",
-          "type": "enum"
-        },
-        {
-          "name": "created_by_user_id",
-          "type": "foreignId"
-        }
-      ],
-      "foreign_keys": [
-        {
-          "column": "created_by_user_id",
-          "references_table": "users",
-          "references_column": "id"
-        }
-      ]
-    },
     "performance_cycles": {
       "file": "2026_11_30_150706_create_performance_management_schema.php",
       "columns": [
@@ -3441,81 +3397,6 @@
         {
           "column": "created_by_user_id",
           "references_table": "users",
-          "references_column": "id"
-        }
-      ]
-    },
-    "employee_kpi_records": {
-      "file": "2026_11_30_150706_create_performance_management_schema.php",
-      "columns": [
-        {
-          "name": "employee_id",
-          "type": "foreignId"
-        },
-        {
-          "name": "performance_cycle_id",
-          "type": "foreignId"
-        },
-        {
-          "name": "kpi_template_id",
-          "type": "foreignId"
-        },
-        {
-          "name": "reviewer_employee_id",
-          "type": "foreignId"
-        },
-        {
-          "name": "target_value",
-          "type": "decimal"
-        },
-        {
-          "name": "actual_value",
-          "type": "decimal"
-        },
-        {
-          "name": "achievement_score",
-          "type": "decimal"
-        },
-        {
-          "name": "weight_percent",
-          "type": "decimal"
-        },
-        {
-          "name": "weighted_score",
-          "type": "decimal"
-        },
-        {
-          "name": "reviewer_comments",
-          "type": "text"
-        },
-        {
-          "name": "status",
-          "type": "enum"
-        },
-        {
-          "name": "reviewed_at_utc",
-          "type": "dateTime"
-        }
-      ],
-      "foreign_keys": [
-        {
-          "column": "employee_id",
-          "references_table": "employees",
-          "references_column": "id"
-        },
-        {
-          "column": "performance_cycle_id",
-          "references_table": "performance_cycles",
-          "references_column": "id"
-        },
-        {
-          "column": "kpi_template_id",
-          "references_table": "kpi_templates",
-          "references_column": "id"
-        },
-        {
-          "column": "reviewer_employee_id",
-          "references_table": "employees",
           "references_column": "id"
         }
       ]
@@ -9204,6 +9085,244 @@
         {
           "column": "employee_id",
           "references_table": "employees",
+          "references_column": "id"
+        },
+        {
+          "column": "user_id",
+          "references_table": "users",
+          "references_column": "id"
+        }
+      ]
+    },
+    "employee_drive_folders": {
+      "file": "2026_12_16_120000_create_employee_drive_sync_tables.php",
+      "columns": [
+        {
+          "name": "employee_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "folder_name",
+          "type": "string"
+        },
+        {
+          "name": "master_folder_id",
+          "type": "string"
+        },
+        {
+          "name": "drive_folder_id",
+          "type": "string"
+        },
+        {
+          "name": "drive_folder_link",
+          "type": "string"
+        },
+        {
+          "name": "subfolders",
+          "type": "json"
+        },
+        {
+          "name": "status",
+          "type": "string"
+        },
+        {
+          "name": "attempts",
+          "type": "unsignedInteger"
+        },
+        {
+          "name": "last_error",
+          "type": "text"
+        },
+        {
+          "name": "synced_at_utc",
+          "type": "timestamp"
+        }
+      ],
+      "foreign_keys": [
+        {
+          "column": "employee_id",
+          "references_table": "employees",
+          "references_column": "id"
+        }
+      ]
+    },
+    "employee_drive_sync_items": {
+      "file": "2026_12_16_120000_create_employee_drive_sync_tables.php",
+      "columns": [
+        {
+          "name": "employee_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "kind",
+          "type": "string"
+        },
+        {
+          "name": "reference_type",
+          "type": "string"
+        },
+        {
+          "name": "reference_id",
+          "type": "unsignedBigInteger"
+        },
+        {
+          "name": "dedupe_key",
+          "type": "string"
+        },
+        {
+          "name": "target_subfolder",
+          "type": "string"
+        },
+        {
+          "name": "file_name",
+          "type": "string"
+        },
+        {
+          "name": "mime_type",
+          "type": "string"
+        },
+        {
+          "name": "status",
+          "type": "string"
+        },
+        {
+          "name": "drive_file_id",
+          "type": "string"
+        },
+        {
+          "name": "drive_file_link",
+          "type": "string"
+        },
+        {
+          "name": "size_bytes",
+          "type": "unsignedBigInteger"
+        },
+        {
+          "name": "checksum_md5",
+          "type": "string"
+        },
+        {
+          "name": "adopt_existing",
+          "type": "boolean"
+        },
+        {
+          "name": "note",
+          "type": "text"
+        },
+        {
+          "name": "attempts",
+          "type": "unsignedInteger"
+        },
+        {
+          "name": "last_error",
+          "type": "text"
+        },
+        {
+          "name": "queued_by_user_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "synced_at_utc",
+          "type": "timestamp"
+        }
+      ],
+      "foreign_keys": [
+        {
+          "column": "employee_id",
+          "references_table": "employees",
+          "references_column": "id"
+        },
+        {
+          "column": "queued_by_user_id",
+          "references_table": "users",
+          "references_column": "id"
+        }
+      ]
+    },
+    "policy_videos": {
+      "file": "2026_12_17_120000_create_policy_videos_tables.php",
+      "columns": [
+        {
+          "name": "slug",
+          "type": "string"
+        },
+        {
+          "name": "episode_code",
+          "type": "string"
+        },
+        {
+          "name": "title",
+          "type": "string"
+        },
+        {
+          "name": "description",
+          "type": "text"
+        },
+        {
+          "name": "sort_order",
+          "type": "unsignedSmallInteger"
+        },
+        {
+          "name": "video_url",
+          "type": "string"
+        },
+        {
+          "name": "duration_seconds",
+          "type": "unsignedInteger"
+        },
+        {
+          "name": "is_active",
+          "type": "boolean"
+        },
+        {
+          "name": "updated_by_user_id",
+          "type": "foreignId"
+        }
+      ],
+      "foreign_keys": [
+        {
+          "column": "updated_by_user_id",
+          "references_table": "users",
+          "references_column": "id"
+        }
+      ]
+    },
+    "policy_video_progress": {
+      "file": "2026_12_17_120000_create_policy_videos_tables.php",
+      "columns": [
+        {
+          "name": "policy_video_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "user_id",
+          "type": "foreignId"
+        },
+        {
+          "name": "watched_seconds",
+          "type": "unsignedInteger"
+        },
+        {
+          "name": "last_position_seconds",
+          "type": "unsignedInteger"
+        },
+        {
+          "name": "duration_seconds",
+          "type": "unsignedInteger"
+        },
+        {
+          "name": "completed",
+          "type": "boolean"
+        },
+        {
+          "name": "completed_at",
+          "type": "timestamp"
+        }
+      ],
+      "foreign_keys": [
+        {
+          "column": "policy_video_id",
+          "references_table": "policy_videos",
           "references_column": "id"
         },
         {

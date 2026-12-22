@@ -1,5 +1,8 @@
 # K03.06A-C: Private employee documents and employer evidence
 
+> **Note (2026-12-17):** ClamAV was removed; uploads are validated for type/size/content. Any ClamAV setup below is historical — do not install it.
+
+
 ## Baseline and scope
 
 Canonical: https://github.com/kushB645/Employee-Workflow

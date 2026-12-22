@@ -1,4 +1,4 @@
-# Deployment guide — EEV Workforce (HRMS)
+# Deployment guide — E2V Workforce (HRMS)
 
 How to deploy this repo: a Laravel 13 API + React 19 SPA (same origin in
 production) + an Electron desktop companion for Windows. Every command below
@@ -10,10 +10,10 @@ Nothing here is a guess about the hosting.
 
 | Part | Code | Serves |
 |---|---|---|
-| Laravel API + Blade | `app/`, `routes/api.php`, `routes/web.php` | `POST /login`, `/api/v1/*`, `/iclock/*` (ADMS). `GET /activate-invitation` is served by the SPA in deployed topology (Blade view only when Laravel serves directly) |
+| Laravel API + Blade | `app/`, `routes/api.php`, `routes/web.php` | `POST /login`, `/api/v1/*` (ADMS/iclock removed 2026-12-17). `GET /activate-invitation` is served by the SPA in deployed topology (Blade view only when Laravel serves directly) |
 | React SPA | `frontend/` (Vite build output copied to `public/`) | The 5 role portals (Admin, Manager, Team Leader, HR, Employee) |
 | Electron desktop | `desktop/` | Windows companion: idle detection, heartbeat, activity batches, auto-pair |
-| Database | Aiven MySQL 8, database `eev_workforce` (rehearsal) | 122 migration files at HEAD (2026-12-16) — verify schema with `php artisan migrate:status`, not a hard-coded table count |
+| Database | Aiven MySQL 8, database `eev_workforce` (rehearsal) | 124 migration files at HEAD (2026-12-18) — verify schema with `php artisan migrate:status`, not a hard-coded table count |
 | Mail | Hostinger SMTP (`smtp.hostinger.com:465`, SMTPS) or Hostinger Mail API | Invitations, password recovery, notifications |
 
 **Final production hosting is the Hostinger VPS** — see
@@ -299,7 +299,7 @@ manual pairing step.
 - Desktop: `cd desktop && npm test` (Node test runner).
 - Live smoke on Aiven (rehearsal DB only): login 200, clock-in 201 via a
   paired desktop, work-mode summary numbers, TCR 405-minute rule, leave
-  balance decrement, overtime approve/reject, ADMS CSV import.
+  balance decrement, overtime approve/reject, easy TimePro Excel/CSV attendance import.
 - Demo traps (proven, see the rehearsal runbook): the geofence block cannot
   be shown live on a Sunday (weekend login is exempt by design — show the
   captured 422 login-gate test evidence instead); Sunday overtime needs a

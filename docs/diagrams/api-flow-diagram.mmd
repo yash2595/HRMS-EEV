@@ -9,11 +9,11 @@ flowchart LR
     subgraph Clients
         SPA[React SPA\nVite dev :5173]
         Desk[Electron desktop\nEEV Workforce]
-        ADMS[ADMS biometric device\nHTTP POST /iclock/cdata]
+        BioDev[Biometric device\nCSV/XLSX import + device API]
     end
     SPA -->|/api proxy| API[Laravel API\n:8000 /api/v1/*]
     Desk -->|TLS + device token| API
-    ADMS -->|device credential| API
+    BioDev -->|device credential| API
     API --> MW1[auth:sanctum\nSanctum token / web session]
     MW1 --> MW2[account.eligible\nactive + verified + MFA +\nsingle-session check]
     MW2 --> MW3[workspace.context\nrole workspace: Admin / Manager /\nTeam Leader / HR / Employee]
@@ -26,17 +26,17 @@ flowchart LR
         G4["Leave\n/api/v1/leave (17 routes)"]
         G5["Overtime\n/api/v1/overtime (6 routes)"]
         G6["TCR\n/api/v1/tcr (16 routes)"]
-        G7["Performance PIP/DAP/CAP/TAP\n/api/v1/performance (15 routes)"]
+        G7["Performance PIP/DAP/CAP/TAP\n/api/v1/performance (4 routes)"]
         G8["Meetings\n/api/v1/meetings (5 routes)"]
         G9["Calendar\n/api/v1/calendar (2 routes)"]
-        G10["Employees\n/api/v1/employees (27 routes)"]
+        G10["Employees\n/api/v1/employees (28 routes)"]
         G11["Organization\n/api/v1/organization (15 routes)"]
         G12["Onboarding\n/api/v1/onboarding (55 routes)"]
-        G13["Admin + config\n/api/v1/admin (42 routes)"]
+        G13["Admin + config\n/api/v1/admin (52 routes)"]
         G14["Approvals\n/api/v1/approvals (4 routes)"]
         G15["Notifications\n/api/v1/notifications (3 routes)"]
         G16["Finance\n/api/v1/finance (12 routes)"]
-        G17["Biometric\n/api/v1/biometric (16 routes)"]
+        G17["Biometric\n/api/v1/biometric (15 routes)"]
         G18["Desktop companion\n/api/v1/desktop (5 routes)"]
         G19["Live updates SSE/WS\n/api/v1/live (2 routes)"]
     end
