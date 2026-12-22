@@ -151,31 +151,51 @@ class DesktopClockInExemptionController extends Controller
             $optional = Validator::make($request->all(), ['reason' => ['sometimes', 'nullable', 'string', 'max:2000']])->validate();
             $reason = trim((string) ($optional['reason'] ?? ''));
         }
-        $row = DB::transaction(function () use ($actor, $request, $id, $decision, $reason, $audit, $notifications): object {
-            $before = DB::table('desktop_clock_in_exemptions')->where('id', $id)->lockForUpdate()->first();
-            abort_if($before === null, 404);
-            if ($before->status !== 'pending') {
-                $this->writeDenied($actor, $request, $id, 'invalid_transition');
-                abort(409, 'Only pending exemption requests can be decided.');
-            }
-            if ((int) $before->requested_by_user_id === (int) $actor->getKey()) {
-                $this->writeDenied($actor, $request, $id, 'self_approval');
-                abort(403, 'The requester cannot approve their own exemption.');
-            }
-            $now = CarbonImmutable::now('UTC');
-            DB::table('desktop_clock_in_exemptions')->where('id', $id)->update([
-                'status' => $decision,
-                'approved_by_user_id' => $decision === 'approved' ? $actor->getKey() : null,
-                'decision_reason' => $reason ?: null, 'decided_at_utc' => $now, 'updated_at' => $now,
-            ]);
-            $after = ['status' => $decision, 'approved_by_user_id' => $decision === 'approved' ? (int) $actor->getKey() : null,
-                'decided_at_utc' => $now->toIso8601String(), 'decision_reason' => $reason ?: null];
-            $this->writeAudit($actor, $request, $audit, $id, $decision, $this->snapshot($before), $after, $reason ?: $before->reason);
-            $this->notifyEmployee($notifications, $before, $decision, 'Desktop exemption '.$decision,
-                $decision === 'approved' ? 'Your exemption is effective only during its approved validity period.' : 'Your exemption request was rejected. '.$reason);
+        // Denied attempts are audited AFTER the transaction rolls back:
+        // writing the denied row inside it and then aborting rolled the
+        // audit row back too, so denials left no trace.
+        $deniedReason = null;
+        try {
+            $row = DB::transaction(function () use ($actor, $request, $id, $decision, $reason, $audit, $notifications, &$deniedReason): object {
+                $before = DB::table('desktop_clock_in_exemptions')->where('id', $id)->lockForUpdate()->first();
+                abort_if($before === null, 404);
+                if ($before->status !== 'pending') {
+                    $deniedReason = 'invalid_transition';
+                    abort(409, 'Only pending exemption requests can be decided.');
+                }
+                if ((int) $before->requested_by_user_id === (int) $actor->getKey()) {
+                    $deniedReason = 'self_approval';
+                    abort(403, 'The requester cannot approve their own exemption.');
+                }
+                // Beneficiary self-approval: a reviewer may create a request
+                // FOR another employee, so requested_by alone is not enough —
+                // if the exemption benefits the deciding reviewer themselves
+                // (someone else filed it for them), they must not decide it.
+                $beneficiaryUserId = Employee::query()->whereKey($before->employee_id)->value('user_id');
+                if ($beneficiaryUserId !== null && (int) $beneficiaryUserId === (int) $actor->getKey()) {
+                    $deniedReason = 'beneficiary_self_approval';
+                    abort(403, 'You cannot approve an exemption that benefits yourself.');
+                }
+                $now = CarbonImmutable::now('UTC');
+                DB::table('desktop_clock_in_exemptions')->where('id', $id)->update([
+                    'status' => $decision,
+                    'approved_by_user_id' => $decision === 'approved' ? $actor->getKey() : null,
+                    'decision_reason' => $reason ?: null, 'decided_at_utc' => $now, 'updated_at' => $now,
+                ]);
+                $after = ['status' => $decision, 'approved_by_user_id' => $decision === 'approved' ? (int) $actor->getKey() : null,
+                    'decided_at_utc' => $now->toIso8601String(), 'decision_reason' => $reason ?: null];
+                $this->writeAudit($actor, $request, $audit, $id, $decision, $this->snapshot($before), $after, $reason ?: $before->reason);
+                $this->notifyEmployee($notifications, $before, $decision, 'Desktop exemption '.$decision,
+                    $decision === 'approved' ? 'Your exemption is effective only during its approved validity period.' : 'Your exemption request was rejected. '.$reason);
 
-            return DB::table('desktop_clock_in_exemptions')->where('id', $id)->first();
-        }, 3);
+                return DB::table('desktop_clock_in_exemptions')->where('id', $id)->first();
+            }, 3);
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $exception) {
+            if ($deniedReason !== null) {
+                $this->writeDenied($actor, $request, $id, $deniedReason);
+            }
+            throw $exception;
+        }
 
         return response()->json(['data' => $row]);
     }

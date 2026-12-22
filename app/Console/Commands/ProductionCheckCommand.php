@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Support\HashingGuard;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 
@@ -92,6 +93,13 @@ class ProductionCheckCommand extends Command
             $this->record('app-url', 'FAIL', "APP_URL={$url} — must be public HTTPS.");
         } else {
             $this->record('app-url', 'PASS', "APP_URL={$url}.");
+        }
+
+        $hashProblem = HashingGuard::problem();
+        if ($hashProblem !== null) {
+            $this->record('hash-driver', 'FAIL', $hashProblem);
+        } else {
+            $this->record('hash-driver', 'PASS', 'HASH_DRIVER='.(string) config('hashing.driver').' is supported by this PHP build.');
         }
 
         $loopback = filter_var(env('EEV_DESKTOP_ALLOW_LOOPBACK_HTTP', false), FILTER_VALIDATE_BOOLEAN);

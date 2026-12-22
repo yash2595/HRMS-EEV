@@ -24,7 +24,7 @@ class DesktopSyncRejectionController
             'employee_id' => ['sometimes', 'integer', 'min:1'],
             'error_code' => ['sometimes', 'string', 'max:64'],
             'from' => ['sometimes', 'date_format:Y-m-d'],
-            'to' => ['sometimes', 'date_format:Y-m-d'],
+            'to' => ['sometimes', 'date_format:Y-m-d', 'after_or_equal:from'],
             'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
         ]);
 

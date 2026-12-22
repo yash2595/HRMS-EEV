@@ -1,5 +1,8 @@
 # End-to-End QA Audit Report (`qa/e2e-audit`)
 
+> **SUPERSEDED (2026-12-17):** Historical report dated 2026-12-10. Do not use as current QA status; see the v41/v42 release-gate audit.
+
+
 **Audit Date:** 2026-12-10
 **Audited Branch / HEAD:** `qa/e2e-audit` (clean working tree at `2539763` prior to adding this report)
 **Environment Used:** Isolated Docker MySQL `8.4` (`eev-qa-mysql` on `127.0.0.1:13319`, database `eev_qa_test`, TLS CA verified), PHP `8.3.37` CLI server (`eev-qa-app` on `127.0.0.1:18000`), Vite `7.3.8` (`http://127.0.0.1:5173`), local in-network mock SMTP sink (`eev-qa-smtp:1025`, zero external mail/network), and Playwright Chromium headless browser.

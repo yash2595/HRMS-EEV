@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1;
 use App\Http\Controllers\Controller;
 use App\Models\User;
 use App\Services\Attendance\AttendanceService;
+use App\Services\Employees\WorkspaceDashboardService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -41,6 +42,7 @@ class AttendanceSessionController extends Controller
         ]);
         $data['activity_mode'] = $data['activity_mode'] ?? 'SYSTEM_WORK';
         $session = $attendance->start($actor, $request, $data);
+        WorkspaceDashboardService::forgetCachedFor($actor);
 
         return response()->json(['data' => $this->sessionPayload($session)], 201);
     }
@@ -69,22 +71,30 @@ class AttendanceSessionController extends Controller
             ], 422);
         }
 
+        $actor = $this->actor($request);
+        $ended = $attendance->end($actor, $request, (int) $session, $data);
+        WorkspaceDashboardService::forgetCachedFor($actor);
+
         return response()->json([
-            'data' => $this->sessionPayload($attendance->end($this->actor($request), $request, (int) $session, $data)),
+            'data' => $this->sessionPayload($ended),
         ]);
     }
 
     public function startBreak(Request $request, string $session, AttendanceService $attendance): JsonResponse
     {
         $data = $request->validate(['break_type' => ['sometimes', 'in:scheduled,unscheduled']]);
-        $break = $attendance->startBreak($this->actor($request), (int) $session, $data, $request);
+        $actor = $this->actor($request);
+        $break = $attendance->startBreak($actor, (int) $session, $data, $request);
+        WorkspaceDashboardService::forgetCachedFor($actor);
 
         return response()->json(['data' => $this->breakPayload($break)], 201);
     }
 
     public function endBreak(Request $request, string $session, string $break, AttendanceService $attendance): JsonResponse
     {
-        $record = $attendance->endBreak($this->actor($request), (int) $session, (int) $break, $request);
+        $actor = $this->actor($request);
+        $record = $attendance->endBreak($actor, (int) $session, (int) $break, $request);
+        WorkspaceDashboardService::forgetCachedFor($actor);
 
         return response()->json(['data' => $this->breakPayload($record)]);
     }

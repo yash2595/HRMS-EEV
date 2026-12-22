@@ -8,7 +8,6 @@ use App\Models\BiometricDeviceEmployeeMapping;
 use App\Models\BiometricIngestionBatch;
 use App\Models\BiometricIngestionRecord;
 use App\Models\User;
-use App\Services\Biometrics\AdmsDeviceSecretService;
 use App\Services\Biometrics\BiometricAttendanceImportService;
 use App\Services\Biometrics\BiometricDeviceCredentialService;
 use App\Services\Biometrics\BiometricDeviceService;
@@ -37,29 +36,7 @@ class BiometricManagementController extends Controller
             'office_id', 'code', 'name', 'manufacturer', 'model', 'serial_number', 'source_timezone',
         ]));
 
-        // H3: the ADMS shared secret is shown ONCE here, at registration.
-        // It is never stored in plaintext and never returned again — use
-        // issueAdmsSecret to rotate it (which also shows it once).
-        $response = ['data' => $this->deviceData($device)];
-        $plaintext = $device->getAttribute('adms_secret_plaintext');
-        if (is_string($plaintext) && $plaintext !== '') {
-            $response['data']['adms_secret'] = $plaintext;
-            $response['data']['adms_secret_warning'] = 'Store this secret now. It is shown once and cannot be retrieved again.';
-        }
-
-        return response()->json($response, 201);
-    }
-
-    public function issueAdmsSecret(Request $request, int $device, AdmsDeviceSecretService $secrets): JsonResponse
-    {
-        $issued = $secrets->issue($this->user($request), $device);
-
-        return response()->json(['data' => [
-            'device_id' => $device,
-            'adms_secret' => $issued['secret'],
-            'configured_at' => $issued['configured_at'],
-            'warning' => 'Store this secret now. It is shown once and cannot be retrieved again.',
-        ]], 201)->header('Cache-Control', 'no-store');
+        return response()->json(['data' => $this->deviceData($device)], 201);
     }
 
     public function showDevice(Request $request, int $device, BiometricDeviceService $devices): JsonResponse
@@ -204,9 +181,6 @@ class BiometricManagementController extends Controller
             'id', 'office_id', 'code', 'name', 'manufacturer', 'model', 'serial_number', 'source_timezone',
             'status', 'last_seen_at', 'last_synced_at', 'archived_at', 'created_at', 'updated_at',
         ]);
-        // H3: only whether a secret is configured — never the secret itself.
-        $data['adms_secret_configured'] = is_string($device->api_secret_encrypted) && $device->api_secret_encrypted !== '';
-
         return $data;
     }
 

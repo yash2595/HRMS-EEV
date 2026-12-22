@@ -67,13 +67,17 @@ class EmployeeDriveSyncController extends Controller
 
     public function oauthCallback(Request $request, EmployeeDriveSyncService $sync): RedirectResponse
     {
-        $actor = $this->admin($request, $sync);
+        // No portal session required here (2026-12-21): the connect link
+        // is often opened from mail in another browser, where the old
+        // auth guard returned a raw 401 white page. The single-use state
+        // token identifies the Admin who started Connect; every failure
+        // redirects to a readable portal page, never raw JSON.
         $error = $request->query('error');
         if (is_string($error) && $error !== '') {
             return redirect('/policy-settings?drive_error='.urlencode('Google sign-in was cancelled or denied ('.$error.').'));
         }
         try {
-            $sync->oauthCallback($actor, (string) $request->query('code', ''), (string) $request->query('state', ''));
+            $sync->oauthCallbackFromState((string) $request->query('code', ''), (string) $request->query('state', ''));
         } catch (DriveSyncException $exception) {
             return redirect('/policy-settings?drive_error='.urlencode($exception->getMessage()));
         }

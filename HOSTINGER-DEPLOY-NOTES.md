@@ -1,4 +1,118 @@
-# Hostinger production deploy runbook — EEV Workforce (HRMS)
+# Hostinger production deploy runbook — E2V Workforce (HRMS)
+
+> **Current handover package (2026-12-19): code ZIP v47**
+> (`HRMS-EEV-code-2026-12-19-v47.zip`, supersedes v46 and earlier — do not
+> deploy v46 or earlier). v47 = v46 + four live-defect fixes found on
+> hrms.e2vllp.com on 2026-12-19, nothing else: (1) policy PDF reader —
+> the pdf.js worker now builds as `.js` instead of `.mjs` (the host
+> served `.mjs` as text/plain, so the browser refused the worker and
+> policy PDFs never displayed); the reader error message no longer
+> wrongly says reupload. Frontend MUST be rebuilt on deploy so the new
+> `.js` worker asset is served. (2) PDF upload validator is now
+> structure-aware — dangerous action keys in PDF dictionaries still
+> reject, but random bytes inside image/compressed streams no longer
+> reject valid PDFs. (3) Admin login is always location-exempt in code,
+> even when `LOGIN_GEOFENCE_NON_OFFICE_ROLES` is empty; employee
+> geofence rules unchanged. (4) Candidate onboarding loads through one
+> combined `GET /api/v1/onboarding/snapshot` call instead of 10
+> separate API calls (same payloads, same authorization; old endpoints
+> kept). No new migration. Domain installer 0.1.29 unchanged.
+>
+> Previous package (2026-12-18): code ZIP v46
+> (`HRMS-EEV-code-2026-12-18-v46.zip`). Use domain installer 0.1.29 only (unchanged;
+> desktop untouched; the Render-testing installer is retired and is NOT
+> part of this package). v46 = v45 with deploy-notes cleanup only
+> (Render-installer references removed; no code change). And everything
+> in v45, which was v44 with package-verification corrections only (no
+> application code change): stale migration/route counts and ADMS/KPI
+> claims in README/docs corrected, API reference + schema diagrams
+> regenerated from the current routes/migrations (545 routes, 124
+> migrations, 170 tables), and the ZIP rebuilt with
+> `scripts/build-senior-zip.sh` so `scripts/*.sh` keep their executable
+> bit (v44 lost it — the backup cron would have failed with
+> "Permission denied"). And everything in v44, which was v43 with
+> deploy-notes correction only (installer artifact size/SHA-256 slot
+> below corrected to the actual 0.1.29 files; no code change). And
+> everything in v43, which was v42 with Master Drive data-security fixes only
+> (2026-12-18 audit): new employee folders are shared with the Master
+> Drive admin email as **reader** (view/download only — HRMS writes via
+> the service/OAuth account, so that login cannot edit/delete records);
+> Google OAuth connect is **rejected and nothing is stored** if the
+> signed-in Google account is not exactly the saved Master Drive admin
+> email; the master email cannot be changed while Google is connected
+> to a different account (disconnect first); Test connection fails on a
+> connected-account mismatch. No new migration. And everything in v42,
+> which was v41 with release-gate audit fixes: desktop periodic-sync retry-cap defect fixed (installer rebuilt 0.1.29), false malware-scanning UI claim corrected, fresh-deploy office code E2V-HQ, stale ADMS/ClamAV/QA docs marked superseded. No new migration. And everything in v41, which was v40 with end-to-end verification fixes: stale desktop version 0.1.26 corrected to 0.1.28 in env template + render.yaml, dead ADMS iclock CSRF exemption and ClamAV phpunit pin removed, Team Leader can list devices for attendance upload, default easy TimePro device auto-created per active office on seed/bootstrap (employees auto-mapped) so Manager/TL Excel upload works on fresh deploy, office-code prefill E2V-NOIDA-001, and 2 stale backend tests fixed. No new migration. And everything in v40, which was v39 with **readiness probe `/ready`**
+> (S2: `/up` is liveness only and returns 200 even with the database
+> down; `/ready` returns 200 only when the database answers, else 503
+> JSON with no internals — verify BOTH after deploy, §8) + stale
+> version references corrected (frontend package 0.1.29, matching the
+> installer) + `APP_NAME` default/template is E2V Workforce everywhere
+> + user-factory test password is random, never a known default +
+> unused employee-KPI tables (`kpi_templates`, `employee_kpi_records`)
+> are no longer created on a fresh install (an existing database keeps
+> them unused, harmless). No new migration. And everything in v39,
+> which was v38 with **easy TimePro "First & Last
+> Report" Excel import supported exactly as exported**: title rows above
+> the header are detected/skipped (header row 6 in the sample), Employee
+> ID is kept as exact text (leading zeros preserved, alphanumeric IDs
+> fine), Date DD-MM-YYYY + First Punch / Last Punch HH:MM, name/
+> department/weekday/total-time/temperature columns ignored, and a
+> single-punch row (First = Last) imports as clock-in only flagged
+> missing clock-out in the preview (source rows / employees / punch
+> records / single-punch counts shown before confirm). Re-uploading the
+> same file dedupes exactly (deterministic per-punch source id), and the
+> batch limit is 2000 punch records so a full month imports in one go.
+> No new migration. And everything in v38, which was v37 with **easy TimePro ID = HRMS
+> Employee ID** (Yash 2026-12-17): invitation form (HR/Admin + bulk
+> import `easy_timepro_id` column) captures the easy TimePro ID
+> mandatory, format letters/numbers/dot/underscore/hyphen, no spaces,
+> max 32, unique case-insensitive with a clear duplicate error; it is
+> stored as the Employee ID, shown in the invitation mail and profile
+> as "Employee ID (easy TimePro ID)", and the biometric mapping is
+> auto-created from it for every active device in the employee's
+> office (new device registration auto-maps office employees too).
+> Attendance Excel accepts an `easy_timepro_id` column and matches
+> case-insensitively. Existing employees are NOT auto-changed — Admin
+> changes an old ID deliberately on the Employees page with a reason
+> (audited, biometric mappings follow). No new migration. And
+> everything in v37, which was v36 with mail sender name E2V Workforce
+> everywhere (render.yaml/docs/env templates; activation invite code+link
+> verified, OTP OFF) and everything in v36, which was v35 with the **premium orientation
+> greeting page** (first screen of the orientation step: candidate name +
+> designation auto-fetched from the profile, E2V branding, greeting audio
+> when configured, then a **Start Video** button — the common orientation
+> video for every employee starts only on that click, never auto-starts,
+> and stays non-skippable with server-verified watch progress; the video
+> player does not mount before Start Video) and everything in v35: **employee KPI integration and
+> salary-KPI removed entirely** per Yash 2026-12-17 (no `/kpi` page, no
+> KPI templates/cycles/scoring, no performance-linked salary split, no
+> KPI payslip engine; salary records/documents and PIP/performance
+> records remain, project KPIs are a separate project feature) +
+> **Manager direct attendance Excel upload** (Attendance page, Manager/
+> TL/HR/Admin: select the registered device, upload CSV/XLSX, preview,
+> confirm; columns `employee_code` + `timestamp` per punch OR
+> `date` + `clock_in` + `clock_out`; HRMS employee code resolves
+> directly, Excel date cells accepted, punches pair first=in second=out
+> with worked time between them, rapid duplicates within
+> 120-second duplicate grace ignored,
+> re-upload does not double-count, and a missing desktop pairing does
+> not swallow manually uploaded attendance) + **ClamAV and ADMS code
+> removed** (document uploads gated by type/size/content validation +
+> SHA-256 integrity, no scanner to install) + **all onboarding
+> fields/documents compulsory** + visible E2V rename, Policy Videos
+> page, orientation greeting name+designation
+> **+ domain installer 0.1.29 (unchanged)**
+> (`E2V-Workforce-Setup-hrms-e2vllp-0.1.29.exe`, separate file, not inside
+> the ZIP; copy it to `public/downloads/E2V-Workforce-Setup.exe`).
+> Deploying v47 MUST run `php artisan migrate --force` (124 migrations
+> total; the four KPI-payroll migrations are gone — an existing database
+> that already ran them simply keeps those unused tables, harmless) and
+> `php artisan db:seed --force` (idempotent; roles/permissions + Policy
+> Videos rows) — see §3.
+> Policy-video file uploads need the php.ini limits below
+> (`upload_max_filesize=100M`, `post_max_size=110M`); raise both on the
+> VPS if Admin will upload videos larger than 100 MB, or use link mode.
 
 Final production target: **Hostinger VPS at https://hrms.e2vllp.com**
 (domain decided by Yash 2026-12-16; deployed by the senior from the code
@@ -29,6 +143,15 @@ desktop companion + MySQL 8. PHP 8.3, Node 22 (build only), Composer 2.
   catch the rest: `pdo_mysql` (database), `gd` + `zip` (phpspreadsheet),
   `dom`/`mbstring` (dompdf), `intl` (formatting) must be checked by hand:
   `php -m` on the VPS and compare against this list before migrating.
+- **Argon2id password hashing (QA D3, 2026-12-17):** production
+  `HASH_DRIVER=argon2id` needs a PHP build with Argon2 support — it is
+  NOT an extension `php -m` lists. Verify before migrating:
+  `php -r "var_dump(PASSWORD_ARGON2ID);"` must print a string, not error.
+  Without it bootstrap/login fail; `eev:bootstrap-admin` and
+  `hrms:production-check` now stop with that exact message instead of a
+  bare `Argon2 hashing not supported`. Fix = PHP build with Argon2
+  (libsodium / `--with-password-argon2`); `HASH_DRIVER=bcrypt` only as a
+  deliberate, recorded decision.
 - Composer 2, Node 22 + npm (frontend build; can build elsewhere and upload
   `frontend/dist` instead).
 - MySQL 8 database + user **on the same VPS** (co-located; section 11 —
@@ -39,20 +162,15 @@ desktop companion + MySQL 8. PHP 8.3, Node 22 (build only), Composer 2.
   Hostinger/hPanel or certbot). Production requires HTTPS everywhere:
   session cookies are secure-only in production and desktop pairing rejects
   plain HTTP off loopback.
-- **ClamAV decision (explicit, pick one before go-live):**
-  (a) **Install it (recommended):** `clamav` + `freshclam` with current
-  signatures, `EMPLOYEE_DOCUMENT_SCANNER_BINARY=/usr/bin/clamscan`,
-  `EMPLOYEE_DOCUMENT_SCANNER_DATABASE=/var/lib/clamav` (verify both paths
-  on the VPS), `EEV_SKIP_CLAMAV_SCAN=false`. Employee-document upload
-  **fails closed** without a working scanner — that is deliberate.
-  (b) **There is no degraded mode.** `EEV_SKIP_CLAMAV_SCAN=true` does
-  **not** disable scanning in production: outside local/testing the
-  scanner fails closed, so uploads are refused (503) with the flag on,
-  with it off and no scanner installed, and with stale signatures —
-  all three look identical to employees. The skip flag only works in
-  local/testing. So during a ClamAV outage the fix is to repair
-  ClamAV/freshclam; flipping the flag will not restore uploads.
-  Install ClamAV before go-live and test one document upload in §8.
+- **No ClamAV / no ADMS (removed 2026-12-17):** do NOT install a
+  malware scanner for this app and do not configure any ADMS/iclock
+  device push — that code is deleted. Document uploads are gated by
+  strict type/size/content validation (PDF/PNG/JPEG/WebP ≤5 MB, active
+  PDF content rejected) + SHA-256 integrity on store/download.
+  Biometric attendance enters via Admin CSV/XLSX import (or the
+  token-authenticated device-ingestion API); punches pair up
+  clock-in/clock-out regardless of the device label. Test one document
+  upload + download in §8.
 
 ## 2. Environment (`.env` on the server)
 
@@ -66,7 +184,7 @@ The table below is the checklist the template already implements:
 
 | Variable | Production value / notes |
 |---|---|
-| `APP_NAME` | `EEV Workforce` |
+| `APP_NAME` | `E2V Workforce` |
 | `APP_ENV` | `production` |
 | `APP_DEBUG` | `false` (never true in production — stack traces leak) |
 | `APP_KEY` | Generate once: `php artisan key:generate`. Keep secret; rotating it invalidates encrypted session data and (if `JWT_SECRET` is blank) issued JWTs. |
@@ -88,22 +206,23 @@ The table below is the checklist the template already implements:
 | `MAIL_USERNAME` `MAIL_PASSWORD` | SMTP only: full mailbox address + mailbox password (secret) |
 | `HOSTINGER_MAIL_API_TOKEN` | Mail-API only: token created in Hostinger hPanel (secret). Required when `MAIL_MAILER=hostinger`. |
 | `HOSTINGER_MAILBOX_RESOURCE_ID` | Mail-API only, optional: set when the token manages several mailboxes; blank = match by `MAIL_FROM_ADDRESS` |
-| `MAIL_FROM_ADDRESS` / `MAIL_FROM_NAME` | The managed mailbox address / `EEV Workforce` |
+| `MAIL_FROM_ADDRESS` / `MAIL_FROM_NAME` | The managed mailbox address / `E2V Workforce` |
 | `INVITATION_URL` / `PASSWORD_RECOVERY_URL` | **Optional.** Blank derives from `APP_URL` (`/activate-invitation`, `/reset-password`). Set only for a different trusted HTTPS origin. |
 | `SANCTUM_STATEFUL_DOMAINS` | `hrms.e2vllp.com` only. No localhost entries in production. |
 | `CORS_ALLOWED_ORIGINS` | `https://hrms.e2vllp.com` (same origin; no `*`, no localhost in production) |
 | `TRUSTED_PROXIES` | **Never `*`** — that makes `X-Forwarded-For` client-controlled and resets login throttling per spoofed IP. Blank/loopback (`127.0.0.1,::1`) when PHP is reached directly or via a same-host reverse proxy; otherwise list only the real proxy IPs/CIDRs. Loopback is always merged in by `bootstrap/app.php`. |
-| `VITE_EEV_DESKTOP_DOWNLOAD_URL` | **Build-time only.** Production value: `/downloads/EEV-Workforce-Setup.exe` (same-origin; the portal validator only accepts that exact same-origin path or an approved HTTPS/Drive URL). Host the rebuilt installer at `public/downloads/EEV-Workforce-Setup.exe` so it serves from `https://hrms.e2vllp.com/downloads/EEV-Workforce-Setup.exe`. Changing it needs a frontend rebuild + redeploy (§4), not just an env edit. Blank = built-in same-origin default `/downloads/EEV-Workforce-Setup.exe` in `frontend/src/App.tsx`. Publish the new SHA-256 (§5). |
-| `VITE_EEV_DESKTOP_CURRENT_VERSION` | **Build-time only** (`0.1.26`). Export it in the §4 build command (Vite does not load the repo-root `.env`); editing `.env` alone does nothing. Blank/invalid = `desktopReadiness.ts` default. Bump with each installer release. |
+| `VITE_EEV_DESKTOP_DOWNLOAD_URL` | **Build-time only.** Production value: `/downloads/E2V-Workforce-Setup.exe` (same-origin; the portal validator only accepts that exact same-origin path or an approved HTTPS/Drive URL). Host the rebuilt installer at `public/downloads/E2V-Workforce-Setup.exe` so it serves from `https://hrms.e2vllp.com/downloads/E2V-Workforce-Setup.exe`. Changing it needs a frontend rebuild + redeploy (§4), not just an env edit. Blank = built-in same-origin default `/downloads/E2V-Workforce-Setup.exe` in `frontend/src/App.tsx`. Publish the new SHA-256 (§5). |
+| `VITE_EEV_DESKTOP_CURRENT_VERSION` | **Build-time only** (`0.1.29`). Export it in the §4 build command (Vite does not load the repo-root `.env`); editing `.env` alone does nothing. Blank/invalid = `desktopReadiness.ts` default. Bump with each installer release. |
 | `VITE_REALTIME_WS_URL` | Optional build-time WebSocket URL. Leave unset in production = SSE fallback (default). Set only if a WS server is deployed behind TLS. |
-| `EEV_DESKTOP_INSTALLER_DOWNLOAD_URL` | Server-side fallback redirect (`https://` only) when `public/downloads/EEV-Workforce-Setup.exe` is absent. Blank on Hostinger (file hosted same-origin). |
+| `EEV_DESKTOP_INSTALLER_DOWNLOAD_URL` | Server-side fallback redirect (`https://` only) when `public/downloads/E2V-Workforce-Setup.exe` is absent. Blank on Hostinger (file hosted same-origin). |
 | `EEV_DESKTOP_ALLOW_LOOPBACK_HTTP` | `false` in production (plain-HTTP desktop pairing is a local-rehearsal allowance only) |
 | `JWT_SECRET` | Optional dedicated JWT signing key. Blank = HMAC-derived from `APP_KEY` (rotating `APP_KEY` then invalidates JWTs). Changing either invalidates existing JWTs. |
 | `AUTH_MFA_ENFORCE` / `AUTH_MFA_REQUIRED_ROLES` | Start `false` / `Admin,HR`; enrol-then-enforce per §9. |
 | `EEV_BOOTSTRAP_ADMIN_EMAIL` / `_NAME` / `_PASSWORD` | First-admin bootstrap (§3). Blank email/password = no admin created. Remove/rotate the password after first login. |
-| `EMPLOYEE_DOCUMENT_SCANNER_BINARY` / `_DATABASE` | Absolute paths to ClamAV binary + definitions. |
-| `EEV_SKIP_CLAMAV_SCAN` | Leave unset/`false`. `true` does NOT disable scanning in production — uploads fail closed (503) until a working ClamAV exists. Skip works in local/testing only. |
+| `BIOMETRIC_CREDENTIAL_TTL_DAYS` | `30` — biometric device-ingestion credential lifetime. |
 | `WORKFORCE_BUSINESS_TIMEZONE` | `Asia/Kolkata` |
+| `HASH_DRIVER` | `argon2id` (template default; PHP build must support Argon2 — §1) |
+| `GOOGLE_DRIVE_*` | Master Drive sync — see §13. Off by default; Admin settings override email/folder/toggle. |
 
 ### 2.1 Mail: Hostinger SMTP vs Hostinger Mail API
 
@@ -125,8 +244,8 @@ The table below is the checklist the template already implements:
 On a **fresh, empty** production database, in this order:
 
 ```sh
-php artisan migrate --force          # schema (122 migration files at HEAD, 2026-12-16; includes 2026_12_16_160000_add_created_by_to_leave_policies — MUST run on deploy)
-php artisan db:seed --force          # roles + permissions (DatabaseSeeder)
+php artisan migrate --force          # schema (124 migration files, 2026-12-19 v47; includes policy-videos + greeting-identity; KPI/salary-KPI, ClamAV + ADMS removed — MUST run on deploy)
+php artisan db:seed --force          # roles + permissions + Policy Videos rows (DatabaseSeeder, idempotent)
 php artisan eev:bootstrap-admin      # first Admin from EEV_BOOTSTRAP_ADMIN_*
 php artisan audit:verify-hash-chain --backfill   # once, chains legacy audit rows
 ```
@@ -145,10 +264,10 @@ php artisan audit:verify-hash-chain --backfill   # once, chains legacy audit row
 cd frontend
 npm ci
 rm -rf dist   # never reuse an old dist: a stale bundle ships the old portal
-VITE_EEV_DESKTOP_DOWNLOAD_URL='/downloads/EEV-Workforce-Setup.exe' \
-VITE_EEV_DESKTOP_CURRENT_VERSION='0.1.26' npm run build
+VITE_EEV_DESKTOP_DOWNLOAD_URL='/downloads/E2V-Workforce-Setup.exe' \
+VITE_EEV_DESKTOP_CURRENT_VERSION='0.1.29' npm run build
 cd ..
-grep -r '0.1.26' frontend/dist/assets/*.js >/dev/null && echo 'bundle version OK'
+grep -r '0.1.29' frontend/dist/assets/*.js >/dev/null && echo 'bundle version OK'
 ```
 
 `npm run build` typechecks (`tsc --noEmit`) then emits a fresh
@@ -184,8 +303,8 @@ and `php artisan queue:restart` so workers pick up new code/config.
 - **Document root must be `public/`** — never the repo root (`.env`,
   `storage/`, `vendor/` must not be web-reachable).
 - **SPA fallback + API routing (all three shipped configs implement the
-  same contract — use exactly one):** `/api/*`, `/sanctum/*`, `/up`,
-  `/iclock/*` and POST `login|logout|two-factor-challenge|forgot-password|
+  same contract — use exactly one):** `/api/*`, `/sanctum/*`, `/up`, `/ready`
+  and POST `login|logout|two-factor-challenge|forgot-password|
   reset-password|auth/login-requirements` go to `index.php`; `/assets/*`
   served directly with long immutable caching; `index.html` served
   `no-cache`; existing files served directly; everything else falls back
@@ -208,12 +327,24 @@ and `php artisan queue:restart` so workers pick up new code/config.
   from the §4 build MUST exist, or emailed activation links break.
 - **php.ini limits** (mirrors `Dockerfile`): `upload_max_filesize=100M`,
   `post_max_size=110M`, `max_execution_time=120`, `max_input_time=120`,
-  opcache enabled. Also raise the web-server body limit to match
+  **`expose_php=Off`** (QA D2: stop `X-Powered-By: PHP/x.y.z` leaking;
+  Laravel strips it on app responses and the web-server configs unset /
+  hide it, but php.ini is the root switch), opcache enabled.
+- **Security headers (QA D2, 2026-12-17):** Laravel `SecurityHeaders`
+  middleware sets HSTS (HTTPS only), `X-Frame-Options: DENY`,
+  `X-Content-Type-Options: nosniff`, Referrer-Policy, CSP (self +
+  Google Fonts + YouTube orientation player), Permissions-Policy
+  (geolocation self-only for the geofence; camera/mic off) and
+  Cross-Origin-Opener-Policy on every web/api response;
+  `deploy/nginx-eev.conf`, `public/.htaccess` and
+  `docker/apache-hrms.conf` mirror the same set for static files.
+  Verify in §12 step 14 — a missing header means the web-server config
+  in use is not the shipped one. Also raise the web-server body limit to match
   (already `client_max_body_size 110m;` in `deploy/nginx-eev.conf`).
 - **TLS:** valid certificate for `hrms.e2vllp.com`, HTTP→HTTPS redirect
   (in `deploy/nginx-eev.conf`; on Apache do it at vhost/panel level, not
   blindly in `.htaccess` — behind a TLS-terminating proxy that loops),
-  HSTS once HTTPS is proven. Desktop pairing and secure session cookies
+  HSTS is shipped in the configs (HTTPS responses only). Desktop pairing and secure session cookies
   require it. Force-HTTPS is therefore: canonical `APP_URL=https://…` +
   web-server redirect + `SESSION_SECURE_COOKIE=true`; `TRUSTED_PROXIES`
   stays blank (loopback only) when Nginx/Apache and PHP-FPM are on the
@@ -225,11 +356,14 @@ and `php artisan queue:restart` so workers pick up new code/config.
 ### Desktop installer (baked API origin)
 
 The Windows companion has its API origin **baked in at build time**
-(`EEV_API_BASE_URL` / `desktop/src/release-config.cjs`). The currently
-hosted installer points at the Render testing origin. For Hostinger
-production you must:
+(`EEV_API_BASE_URL` / `desktop/src/release-config.cjs`). The domain
+installer 0.1.29 handed over with this ZIP is already built for
+`https://hrms.e2vllp.com` (artifact slot below) — **do not rebuild it
+for this deploy**; just copy it to `public/downloads/` (step 2). The
+rebuild instructions in step 1 are only for a future installer release.
+Only the domain installer above is part of this package — there is no Render installer to host.
 
-1. Rebuild the installer on Windows from `desktop/` with the exact origin
+1. (Future releases only) Rebuild the installer on Windows from `desktop/` with the exact origin
    `EEV_API_BASE_URL=https://hrms.e2vllp.com` (verified 2026-12-16 against
    `desktop/src/release-config.cjs`: the override is baked into
    `extraMetadata.eevApiBaseUrl`; the pairing deep-link scheme
@@ -247,7 +381,7 @@ production you must:
      npm run dist:win
      ```
      Production mode refuses to build unsigned (no publisher/cert = hard
-     error). Artifact: `desktop/dist/EEV-Workforce-Setup.exe`.
+     error). Artifact: `desktop/dist/E2V-Workforce-Setup.exe`.
      Note: `desktop/src/release-config.cjs` defaults
      `PRODUCTION_API_ORIGIN` to `https://hrms.e2vllp.com` and the GitHub
      workflow `.github/workflows/desktop-windows-release.yml` also sets
@@ -262,33 +396,32 @@ production you must:
      $env:EEV_API_BASE_URL = 'https://hrms.e2vllp.com'
      npm run dist:win
      ```
-     Artifact: `desktop/dist/EEV-Workforce-Setup-LOCAL-REVIEW-UNSIGNED.exe`
+     Artifact: `desktop/dist/E2V-Workforce-Setup-LOCAL-REVIEW-UNSIGNED.exe`
      with a **separate app identity** (`com.eev.workforce.companion.review`,
-     "EEV Workforce Local Review") — employees must uninstall/re-pair;
+     "E2V Workforce Local Review") — employees must uninstall/re-pair;
      pairing credentials do not migrate between identities. SmartScreen
      "More info → Run anyway" applies. (`cloud-review` mode is pinned to
      `https://hrms.e2vllp.com` in code with a separate app identity;
-     the shipped 0.1.26 domain artifact above is the `review` build.)
-   > **Installer artifact (0.1.26, for hrms.e2vllp.com):**
-   > file name: `EEV-Workforce-Setup-hrms-e2vllp-0.1.26.exe`, version
-   > 0.1.26, **158,529,510 bytes**, SHA-256
-   > `20ff9cbe743a1b40419b64e945594abb247fe09b0e37a79bdb37dae8beca0a1c`.
+     the shipped 0.1.29 domain artifact below is the `review` build.)
+   > **Installer artifact (0.1.29, for hrms.e2vllp.com — desktop
+   > periodic-sync retry-cap fix, 2026-12-17; supersedes 0.1.28; visible branding E2V):**
+   > file name: `E2V-Workforce-Setup-hrms-e2vllp-0.1.29.exe`, version
+   > 0.1.29, **158,529,758 bytes**, SHA-256
+   > `8501be6a9f8126c63a3329de0257d6a9943982345b4e755fae1a9ee93dba8021`.
    > Baked API origin verified in packaged app (`app.asar`
-   > `eevApiBaseUrl`): `https://hrms.e2vllp.com` (zero Render origin).
-   > Copy this exact file to `public/downloads/EEV-Workforce-Setup.exe`
+   > `eevApiBaseUrl`): `https://hrms.e2vllp.com`.
+   > Copy this exact file to `public/downloads/E2V-Workforce-Setup.exe`
    > on the VPS; employees/IT verify SHA-256 against this slot before
-   > publishing. (Render-testing twin, do NOT host on Hostinger:
-   > `EEV-Workforce-Setup-render-0.1.26.exe`, 158,529,482 bytes,
-   > SHA-256
-   > `0c936191144381d85274f15146f4c254f89e2d361e50bff1a84630496842686c`,
-   > baked `https://hrms-eev.onrender.com`.)
+   > publishing.
+   > Real-laptop install/pair proof for 0.1.29 is still owed — the
+   > build is verified, the laptop run is not.
 2. Re-host the new installer at
-   `https://hrms.e2vllp.com/downloads/EEV-Workforce-Setup.exe`
-   (copy the artifact to `public/downloads/EEV-Workforce-Setup.exe` on the
+   `https://hrms.e2vllp.com/downloads/E2V-Workforce-Setup.exe`
+   (copy the artifact to `public/downloads/E2V-Workforce-Setup.exe` on the
    VPS; that exact same-origin path is what the portal validator accepts).
 3. Build the frontend with
-   `VITE_EEV_DESKTOP_DOWNLOAD_URL='/downloads/EEV-Workforce-Setup.exe'`
-   and `VITE_EEV_DESKTOP_CURRENT_VERSION='0.1.26'` exported in the
+   `VITE_EEV_DESKTOP_DOWNLOAD_URL='/downloads/E2V-Workforce-Setup.exe'`
+   and `VITE_EEV_DESKTOP_CURRENT_VERSION='0.1.29'` exported in the
    build command (§4) and **rebuild/redeploy** so the portal offers
    the new installer and flags older companions as outdated.
 4. Publish the installer's **SHA-256** next to the download link so
@@ -339,11 +472,11 @@ incident, not noise (`php artisan hrms:production-check` reports it).
 
 ### Data decision: import the live dump vs fresh seed
 
-Recommended for the `hrms.e2vllp.com` cutover: **import the restore-tested
-live dump** (config, office/geofence row, settings and onboarding already
-done; only a handful of users) into the VPS MySQL, then
-`php artisan migrate --force`. Fresh seed (§3) is the fallback if Yash
-wants a clean start. Either way, after import/seed verify before inviting
+Recommended for the `hrms.e2vllp.com` cutover: **fresh database +
+seed + bootstrap-admin (§3)** on the VPS MySQL, then onboard
+Manager/TL/HR first. Importing the Render/Aiven live dump is only an
+alternative if Yash explicitly chooses it (restore-test into a scratch
+database first, then `php artisan migrate --force`). Either way, after import/seed verify before inviting
 anyone: Admin login on `https://hrms.e2vllp.com`, office row + 250m
 geofence + office hours (Admin settings), activation OTP still OFF
 (`GET /api/v1/invitations/activation-config` → `{"otp_required":false}`),
@@ -414,7 +547,8 @@ Run all of these on the production host after every deploy:
 ```sh
 php artisan hrms:production-check     # exit 0 = no FAIL; read every WARN
 php artisan audit:verify-hash-chain   # tamper-evident audit trail intact
-curl -s -o /dev/null -w '%{http_code}\n' https://hrms.e2vllp.com/up   # 200
+curl -s -o /dev/null -w '%{http_code}\n' https://hrms.e2vllp.com/up   # 200 (liveness: PHP booted)
+curl -s https://hrms.e2vllp.com/ready   # {"status":"ready"} (readiness: DB answers; 503 = DB down)
 curl -s https://hrms.e2vllp.com/api/v1/invitations/activation-config  # {"otp_required":false}
 # POST login-requirements must return JSON (419 without a pending token),
 # never the SPA index.html:
@@ -454,7 +588,7 @@ Code/config done in repo (verify, don't redo):
       in `Dockerfile` + `render.yaml`; entrypoint warns on `file` sessions/cache, session-policy drift and missing mail credentials.
 - [ ] `render.yaml` targets `hrms-eev.onrender.com`, mail default
       `hostinger` with token `sync: false`, no hard-coded DB host/name.
-- [ ] Desktop release workflow targets `hrms-eev` + `yash2595/HRMS-EEV`
+- [ ] Desktop release workflow targets `https://hrms.e2vllp.com` + `yash2595/HRMS-EEV`
       (note: pushing workflow-file changes may need Yash's own git push —
       the GitHub App lacks `workflows` permission).
 - [ ] Senior ZIP built with `scripts/build-senior-zip.sh` (tracked files
@@ -535,15 +669,15 @@ check). Work top to bottom; do not skip the verification curls.
 [ ] 1. DNS: in the e2vllp.com DNS panel add A record  hrms -> <VPS IP>
        (TTL 300 while setting up). Wait until:  dig +short hrms.e2vllp.com
        returns the VPS IP. Do not request the certificate before this.
-[ ] 2. VPS: PHP 8.3 + extensions (section 1 list, verify with php -m),
-       Composer 2, Node 22, MySQL 8, Nginx+php-fpm OR Apache, ClamAV
-       installed + freshclam current (section 1: no degraded mode exists;
-       without a working scanner document uploads fail closed).
+[ ] 2. VPS: PHP 8.3 + extensions (section 1 list, verify with php -m
+       AND php -r "var_dump(PASSWORD_ARGON2ID);" for Argon2id),
+       Composer 2, Node 22, MySQL 8, Nginx+php-fpm OR Apache.
+       (No ClamAV, no ADMS — removed; see section 1.)
 [ ] 3. Unzip the senior ZIP to the app dir (/var/www/html — the one
        placeholder root used by nginx + queue + cron; change it in all
        three together if different). The ZIP preserves executable bits
        (scripts/*.sh are 0755); verify with: ls -l scripts/backup-database.sh
-       the ZIP SHA-256 published with it before unzipping.
+       Verify the ZIP SHA-256 published with it before unzipping.
 [ ] 4. MySQL: create database + user for the app (own DB on this VPS).
        Record credentials only in the server .env (next step).
 [ ] 5. cp .env.production.example .env ; fill DB_*, MAIL_USERNAME/
@@ -562,8 +696,8 @@ check). Work top to bottom; do not skip the verification curls.
                php artisan migrate --force
        php artisan audit:verify-hash-chain --backfill   (once)
 [ ] 8. Frontend: cd frontend && npm ci && rm -rf dist &&
-       VITE_EEV_DESKTOP_DOWNLOAD_URL='/downloads/EEV-Workforce-Setup.exe'
-       VITE_EEV_DESKTOP_CURRENT_VERSION='0.1.26' npm run build &&
+       VITE_EEV_DESKTOP_DOWNLOAD_URL='/downloads/E2V-Workforce-Setup.exe'
+       VITE_EEV_DESKTOP_CURRENT_VERSION='0.1.29' npm run build &&
        cd .. && cp -a frontend/dist/. public/
        (fresh build only — never copy a pre-existing dist/)
        ls public/index.php public/.htaccess public/index.html
@@ -582,11 +716,13 @@ check). Work top to bottom; do not skip the verification curls.
         confirm storage/logs/scheduler.log advances every minute.
 [ ] 13. Installer: use the actual hrms.e2vllp.com build (name/size/
         SHA-256 in the section 5 slot; rebuild commands there if
-        rebuilding), copy to public/downloads/EEV-Workforce-Setup.exe,
+        rebuilding), copy to public/downloads/E2V-Workforce-Setup.exe,
         publish its SHA-256 next to the portal download.
 [ ] 14. Verify (all must pass before inviting employees):
         curl -s -o /dev/null -w '%{http_code}' https://hrms.e2vllp.com/up
-          -> 200
+          -> 200 (liveness only)
+        curl -s https://hrms.e2vllp.com/ready
+          -> {"status":"ready"} (database answers; /up alone proves nothing)
         curl -s https://hrms.e2vllp.com/api/v1/invitations/activation-config
           -> {"otp_required":false}
         POST /auth/login-requirements -> JSON, never index.html (section 8)
@@ -595,8 +731,11 @@ check). Work top to bottom; do not skip the verification curls.
         Mail: forgot-password + invitation to your own inbox arrive.
         Companion: install new installer, pair, clock in inside office,
         companion == dashboard numbers; clock-out needs no location.
-        One document upload + download (ClamAV path, section 1).
+        One document upload + download (type/size/content validation, section 1).
         php artisan hrms:production-check -> exit 0, read every WARN.
+        curl -sI https://hrms.e2vllp.com/ | grep -iE 'strict-transport|x-frame|x-content-type|content-security|x-powered-by'
+          -> HSTS + DENY + nosniff + CSP present, NO x-powered-by line
+             (QA D2; repeat on /up and one /assets/* file).
 [ ] 15. Backups on (DB + storage/app, offsite, retention, section 7) and one
         restore test into a scratch database done. Previous release
         ZIP kept on the server; rollback owner named (section 7).
@@ -612,7 +751,7 @@ queue:restart`, re-run step 14 verification. Never blind
 `migrate:rollback`; a bad migration means restore the pre-deploy backup
 into an isolated database first, verify, then plan cutover. Installer
 rollback = re-host the previous installer at
-`/downloads/EEV-Workforce-Setup.exe`, republish its SHA-256, employees
+`/downloads/E2V-Workforce-Setup.exe`, republish its SHA-256, employees
 reinstall manually (unsigned installs cannot be force-downgraded).
 
 ## 13. Master Drive sync (Admin only, append-only) — setup checklist
@@ -637,14 +776,22 @@ Drive failure never blocks upload/onboarding/submit.
   new versioned copy is added — never blindly deleted.
 - **Restricted sharing.** Folders are never public ("anyone with the
   link" is never set). New employee folders are shared only with the
-  Master Drive admin email (writer).
+  Master Drive admin email as **reader** (view/download only; HRMS
+  writes via the service/OAuth account). Folders shared as writer by
+  older builds (v42 and earlier) are NOT auto-downgraded (append-only)
+  — Admin must downgrade those shares to Viewer manually in Drive.
+- **Connected account = master account.** OAuth connect is rejected
+  (nothing stored) unless the signed-in Google account is exactly the
+  saved Master Drive admin email. The master email cannot be changed
+  while Google is connected to a different account — disconnect first,
+  then change, then reconnect. Test connection fails on any mismatch.
 - Changing the master email/folder affects NEW saves only. Old folders
   stay in the old master, untouched; copy manually in Drive if needed.
 
 **1-minute Admin setup (after deploy + migrate):**
 
 1. In Google Drive (Master Drive admin account), create the master
-   folder, e.g. `EEV Employee Records`. Do NOT share it publicly.
+   folder, e.g. `E2V Employee Records`. Do NOT share it publicly.
 2. HRMS → Policy Management → **Master Drive (Admin only)**: enter the
    Master Drive admin email, paste the master folder link, keep
    auto-save Off for now, Save.
@@ -677,6 +824,12 @@ Drive failure never blocks upload/onboarding/submit.
 - [ ] **2-step verification ON** for the Master Drive admin Google
       account (and recovery options set). This account holds every
       employee's documents.
+- [ ] **Dedicated account:** use a Google account ONLY for the HRMS
+      master folder — no personal/company files in it. Google connect
+      grants HRMS full-Drive scope on that account (needed to write
+      into the pre-existing master folder), so anything else in that
+      Drive is within reach of the HRMS credential. The service-account
+      option is narrower: it only reaches folders shared with it.
 - [ ] Master folder sharing = restricted: only the Master Drive admin
       (+ service account as Editor if used). Never "anyone with link".
 - [ ] Periodically (monthly) Admin reviews: Drive sharing list, trash

@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Models\Department;
+use App\Support\HashingGuard;
 use App\Models\Designation;
 use App\Models\Employee;
 use App\Models\Office;
@@ -24,6 +25,14 @@ class BootstrapAdminCommand extends Command
 
     public function handle(): int
     {
+        // QA D3 (2026-12-17): fail with the exact fix, not a bare
+        // "Argon2 hashing not supported" halfway through bootstrap.
+        if (($problem = HashingGuard::problem()) !== null) {
+            $this->error($problem);
+
+            return self::FAILURE;
+        }
+
         $email = strtolower(trim((string) env('EEV_BOOTSTRAP_ADMIN_EMAIL', '')));
         $password = (string) env('EEV_BOOTSTRAP_ADMIN_PASSWORD', '');
         $name = trim((string) env('EEV_BOOTSTRAP_ADMIN_NAME', 'Portal Administrator'));
@@ -61,10 +70,10 @@ class BootstrapAdminCommand extends Command
             ['department_id' => $dept->id, 'name' => 'Portal Administrator', 'status' => 'active'],
         );
 
-        $office = Office::query()->firstOrCreate(
-            ['code' => 'EEV-HQ'],
-            [
-                'name' => 'EEV Headquarters',
+        $office = Office::query()->whereIn('code', ['E2V-HQ', 'EEV-HQ'])->first()
+            ?? Office::query()->create([
+                'code' => 'E2V-HQ',
+                'name' => 'E2V Headquarters',
                 'address_line_1' => 'C56A/25, C Block, Phase 2, Industrial Area',
                 'city' => 'Noida',
                 'state' => 'Uttar Pradesh',
@@ -74,8 +83,7 @@ class BootstrapAdminCommand extends Command
                 'longitude' => 77.366101,
                 'geofence_radius_meters' => 250,
                 'status' => 'active',
-            ],
-        );
+            ]);
 
         $user = User::query()->create([
             'name' => $name !== '' ? $name : 'Portal Administrator',
@@ -120,6 +128,21 @@ class BootstrapAdminCommand extends Command
             'created_at' => $now,
             'updated_at' => $now,
         ]);
+
+        // Default easy TimePro device so attendance Excel upload works
+        // immediately on a fresh deploy (Manager/TL upload panel).
+        $device = \App\Models\BiometricDevice::query()->firstOrCreate(
+            ['office_id' => $office->id, 'code' => 'EASY-TIMEPRO-001'],
+            [
+                'registered_by_user_id' => $user->id,
+                'name' => 'easy TimePro Attendance',
+                'manufacturer' => 'ZKTeco',
+                'model' => 'easy TimePro',
+                'source_timezone' => 'Asia/Kolkata',
+                'status' => 'active',
+            ],
+        );
+        app(\App\Services\Biometrics\BiometricMappingService::class)->autoMapDevice($user, $device);
 
         $this->info("Bootstrapped Admin user {$email}.");
 
