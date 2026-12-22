@@ -17,7 +17,8 @@ import {
 const exceptionPayload = {
   data: [
     {
-      id: 3, employee_id: 4, attendance_day_id: 9, attendance_session_id: 12,
+      id: 3, employee_id: 4, employee_name: 'Asha Verma', employee_number: 'EMP-4',
+      attendance_day_id: 9, attendance_session_id: 12,
       desktop_activity_interval_id: 22, started_at_utc: '2026-12-11T09:02:00+00:00',
       ended_at_utc: '2026-12-11T09:12:00+00:00', reason: 'Was on a client call.',
       status: 'pending', requested_by_user_id: 7, decided_by_user_id: null,
@@ -71,7 +72,8 @@ describe('idle exceptions helpers', () => {
     const exceptions = idleExceptionsFromResponse(exceptionPayload);
     expect(exceptions).toHaveLength(1);
     expect(exceptions[0]).toEqual({
-      id: 3, employee_id: 4, attendance_day_id: 9, attendance_session_id: 12,
+      id: 3, employee_id: 4, employee_name: 'Asha Verma', employee_number: 'EMP-4',
+      attendance_day_id: 9, attendance_session_id: 12,
       desktop_activity_interval_id: 22, started_at_utc: '2026-12-11T09:02:00+00:00',
       ended_at_utc: '2026-12-11T09:12:00+00:00', reason: 'Was on a client call.',
       status: 'pending', requested_by_user_id: 7, decided_by_user_id: null,
@@ -138,7 +140,8 @@ describe('IdleExceptionsPage', () => {
     const calls = mockApiFetch();
     renderPage('Employee');
 
-    expect(await screen.findByRole('heading', { name: 'Idle Exceptions' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Idle Time' })).toBeTruthy();
+    expect(screen.getByText(/Explain genuine breaks here so they are not counted as idle\./)).toBeTruthy();
     expect(await screen.findByText(/Was on a client call\./)).toBeTruthy();
     expect(screen.queryByRole('heading', { name: 'Review queue' })).toBeNull();
 
@@ -165,8 +168,12 @@ describe('IdleExceptionsPage', () => {
     const calls = mockApiFetch();
     renderPage('Team Leader');
 
+    expect(await screen.findByRole('heading', { name: 'Idle Time Review' })).toBeTruthy();
     expect(await screen.findByRole('heading', { name: 'Review queue' })).toBeTruthy();
     expect((await screen.findAllByText(/Was on a client call\./)).length).toBeGreaterThanOrEqual(1);
+    // Review queue shows the employee name + number, not only the numeric ID.
+    expect(screen.getByText(/Asha Verma \(EMP-4\)/)).toBeTruthy();
+    expect(screen.queryByText(/^Employee 4 ·/)).toBeNull();
 
     const decisionInput = screen.getByPlaceholderText(/Verified against the call log/i);
     fireEvent.change(decisionInput, { target: { value: 'Verified.' } });

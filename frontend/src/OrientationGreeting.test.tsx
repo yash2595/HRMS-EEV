@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GREETING_NAME_ONLY_TIMEOUT_MS, OrientationGreeting } from './OrientationGreeting';
 
-describe('OrientationGreeting pre-roll', () => {
+describe('OrientationGreeting premium page (greeting first, then Start Video)', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.spyOn(window.HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
@@ -15,71 +15,97 @@ describe('OrientationGreeting pre-roll', () => {
     vi.restoreAllMocks();
   });
 
-  it('shows the candidate name and preloads the greeting audio', () => {
-    render(<OrientationGreeting candidateName="Asha Verma" audioUrl="/audio/greeting.mp3" onDone={() => {}} />);
-    expect(screen.getByRole('heading', { name: 'Welcome, Asha Verma' })).toBeTruthy();
+  it('shows name + designation auto-fetched from profile, E2V branding and steps', () => {
+    render(
+      <OrientationGreeting
+        candidateName="Yash"
+        designation="Web Developer Intern"
+        audioUrl="/audio/greeting.mp3"
+        videoDurationSeconds={3600}
+        onDone={() => {}}
+      />,
+    );
+    expect(screen.getByRole('heading', { name: /Welcome, Yash/ })).toBeTruthy();
+    expect(screen.getByText('Web Developer Intern')).toBeTruthy();
+    expect(screen.getByText('E2V Workforce')).toBeTruthy();
+    expect(screen.getByText('Orientation video')).toBeTruthy();
+    expect(screen.getByText('About 60 minutes')).toBeTruthy();
+    expect(screen.getByText('Same video for everyone')).toBeTruthy();
+    expect(screen.getByText(/skipping is off/i)).toBeTruthy();
     const audio = document.querySelector('audio');
     expect(audio?.getAttribute('preload')).toBe('auto');
     expect(audio?.getAttribute('src')).toBe('/audio/greeting.mp3');
   });
 
-  it('keeps Continue disabled until the audio ends, then enables it and advances', async () => {
+  it('Start Video stays disabled during the greeting and the video never auto-starts', async () => {
     const onDone = vi.fn();
     render(<OrientationGreeting candidateName="Asha Verma" audioUrl="/audio/greeting.mp3" onDone={onDone} />);
-    const button = screen.getByRole('button', { name: 'Continue to video' }) as HTMLButtonElement;
+    const button = screen.getByRole('button', { name: 'Start Video' }) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
+    fireEvent.click(button);
     expect(onDone).not.toHaveBeenCalled();
 
     fireEvent.ended(document.querySelector('audio')!);
     expect(button.disabled).toBe(false);
-    await act(async () => { vi.advanceTimersByTime(600); });
-    expect(onDone).toHaveBeenCalledTimes(1);
+    // No auto-advance: even long after the greeting, only the click starts it.
+    await act(async () => { vi.advanceTimersByTime(60_000); });
+    expect(onDone).not.toHaveBeenCalled();
 
-    // The manual button must not double-fire the advance.
+    fireEvent.click(button);
+    expect(onDone).toHaveBeenCalledTimes(1);
     fireEvent.click(button);
     expect(onDone).toHaveBeenCalledTimes(1);
   });
 
-  it('advances after the timeout when there is no audio', async () => {
+  it('unlocks Start Video after the name-only beat when there is no audio', async () => {
     const onDone = vi.fn();
     render(<OrientationGreeting candidateName="Asha Verma" audioUrl={null} audioMissing onDone={onDone} />);
-    expect(screen.getByRole('heading', { name: 'Welcome, Asha Verma' })).toBeTruthy();
     expect(document.querySelector('audio')).toBeNull();
-    expect((screen.getByRole('button', { name: 'Continue to video' }) as HTMLButtonElement).disabled).toBe(true);
+    const button = screen.getByRole('button', { name: 'Start Video' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
 
     await act(async () => { vi.advanceTimersByTime(GREETING_NAME_ONLY_TIMEOUT_MS); });
-    expect((screen.getByRole('button', { name: 'Continue to video' }) as HTMLButtonElement).disabled).toBe(false);
-    await act(async () => { vi.advanceTimersByTime(600); });
+    expect(button.disabled).toBe(false);
+    expect(onDone).not.toHaveBeenCalled();
+    fireEvent.click(button);
     expect(onDone).toHaveBeenCalledTimes(1);
   });
 
-  it('advances on timeout when audio is missing, with the name card only and no synthetic voice', async () => {
-    const onDone = vi.fn();
-    render(<OrientationGreeting candidateName="Rahul Jain" audioUrl={null} audioMissing onDone={onDone} />);
-    expect(screen.getByText('Your orientation video will start shortly.')).toBeTruthy();
-    await act(async () => { vi.advanceTimersByTime(GREETING_NAME_ONLY_TIMEOUT_MS); });
-    await act(async () => { vi.advanceTimersByTime(600); });
-    expect(onDone).toHaveBeenCalledTimes(1);
-  });
-
-  it('shows a non-blocking note and still advances when the audio fails to load or play', async () => {
+  it('shows a non-blocking note with Play greeting and still unlocks when audio fails', async () => {
     const onDone = vi.fn();
     render(<OrientationGreeting candidateName="Asha Verma" audioUrl="/audio/broken.mp3" onDone={onDone} />);
     fireEvent.error(document.querySelector('audio')!);
     expect(screen.getByText(/could not be played/i)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Play greeting' })).toBeTruthy();
     await act(async () => { vi.advanceTimersByTime(GREETING_NAME_ONLY_TIMEOUT_MS); });
-    await act(async () => { vi.advanceTimersByTime(600); });
+    const button = screen.getByRole('button', { name: 'Start Video' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+    fireEvent.click(button);
     expect(onDone).toHaveBeenCalledTimes(1);
   });
 
-  it('falls back to the timed advance when the browser blocks audio autoplay', async () => {
-    vi.mocked(window.HTMLMediaElement.prototype.play).mockRejectedValue(new DOMException('NotAllowedError', 'NotAllowedError'));
+  it('Play greeting after autoplay block re-locks Start until the greeting ends', async () => {
+    vi.mocked(window.HTMLMediaElement.prototype.play).mockRejectedValueOnce(
+      new DOMException('NotAllowedError', 'NotAllowedError'),
+    );
     const onDone = vi.fn();
     render(<OrientationGreeting candidateName="Asha Verma" audioUrl="/audio/greeting.mp3" onDone={onDone} />);
     await act(async () => { await Promise.resolve(); });
     expect(screen.getByText(/could not be played/i)).toBeTruthy();
-    await act(async () => { vi.advanceTimersByTime(GREETING_NAME_ONLY_TIMEOUT_MS); });
-    await act(async () => { vi.advanceTimersByTime(600); });
+
+    vi.mocked(window.HTMLMediaElement.prototype.play).mockResolvedValue(undefined);
+    fireEvent.click(screen.getByRole('button', { name: 'Play greeting' }));
+    const button = screen.getByRole('button', { name: 'Start Video' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    fireEvent.ended(document.querySelector('audio')!);
+    expect(button.disabled).toBe(false);
+    fireEvent.click(button);
     expect(onDone).toHaveBeenCalledTimes(1);
+  });
+
+  it('works without a designation (name only, no empty pill)', () => {
+    render(<OrientationGreeting candidateName="Rahul" designation={null} audioUrl={null} audioMissing onDone={() => {}} />);
+    expect(screen.getByRole('heading', { name: /Welcome, Rahul/ })).toBeTruthy();
+    expect(document.querySelector('.orientation-greeting-designation')).toBeNull();
   });
 });

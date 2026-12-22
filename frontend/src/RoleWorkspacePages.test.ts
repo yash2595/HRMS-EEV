@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { allocationPercentError, attendanceExportApi, automationApi, financeBudgetPayload, financeDateRangeError, financeExportApi, financeMoneyError, dashboardPresentation, employeeExitApi, employeeInvitationIdentity, expandPanelRows, notificationAction, notificationRuleApi, officeGeofenceApi, roleWorkspacePanels, safeFields, shiftScheduleApi, teamLeadershipApi, teamMembershipApi } from './RoleWorkspacePages';
+import { allocationPercentError, attendanceExportApi, financeBudgetPayload, financeDateRangeError, financeExportApi, financeMoneyError, dashboardPresentation, employeeExitApi, employeeInvitationIdentity, expandPanelRows, notificationAction, notificationRuleApi, officeGeofenceApi, roleWorkspacePanels, safeFields, shiftScheduleApi, teamLeadershipApi, teamMembershipApi } from './RoleWorkspacePages';
 
 describe('employee invitation identity display', () => {
   it('keeps the employee number separate from the one-time activation code', () => {
@@ -61,10 +61,8 @@ describe('role workspace API contracts', () => {
     ]);
   });
 
-  it('keeps Admin automation configuration on the Admin API', () => {
-    expect(roleWorkspacePanels('Admin', '/automations').map(({ endpoint }) => endpoint)).toEqual([
-      '/api/v1/admin/automations', '/api/v1/admin/automations/executions?limit=50',
-    ]);
+  it('has no Automation page panels (UI removed; backend reminder engine untouched)', () => {
+    expect(roleWorkspacePanels('Admin', '/automations')).toEqual([]);
   });
 
   it('shows biometric devices only through the Admin device workspace route', () => {
@@ -75,12 +73,12 @@ describe('role workspace API contracts', () => {
 
   it('does not invent an exit queue or expose sensitive fields in record rendering', () => {
     expect(roleWorkspacePanels('HR', '/exit')).toEqual([]);
-    expect(safeFields({ employee_number: 'EEV-7', api_token: 'secret', salary: 100 }).map(([key]) => key)).toEqual(['employee number', 'salary']);
+    expect(safeFields({ employee_number: 'EEV-7', api_token: 'secret', salary: 100 }).map(([key]) => key)).toEqual(['Employee ID', 'Salary']);
   });
 
   it('renders organization chart names without redundant database IDs', () => {
     expect(safeFields({ employee_id: 12, employee_name: 'Asha Rao', designation_id: 4, designation_name: 'Manager', reports_to_employee_id: 7, reports_to_employee_name: 'Dev Shah' }))
-      .toEqual([['employee name', 'Asha Rao'], ['designation name', 'Manager'], ['reports to employee name', 'Dev Shah']]);
+      .toEqual([['Employee', 'Asha Rao'], ['Designation', 'Manager'], ['Reporting manager', 'Dev Shah']]);
   });
 
   it('uses the existing employee exit API contract without inventing endpoints', () => {
@@ -94,13 +92,6 @@ describe('role workspace API contracts', () => {
       .toBe('/api/v1/attendance/employees/12/export?from=2026-12-01&to=2026-12-02');
     expect(attendanceExportApi('12', '2026-12-01', '2026-12-02', 'activity'))
       .toBe('/api/v1/attendance/employees/12/activity-export?from=2026-12-01&to=2026-12-02');
-  });
-
-  it('keeps automation configuration and retry actions on the Admin-only API contract', () => {
-    expect(automationApi.rules).toBe('/api/v1/admin/automations');
-    expect(automationApi.executions).toBe('/api/v1/admin/automations/executions?limit=50');
-    expect(automationApi.update('approval_reminders')).toBe('/api/v1/admin/automations/approval_reminders');
-    expect(automationApi.retry('19')).toBe('/api/v1/admin/automations/executions/19/retry');
   });
 
   it('uses the existing versioned Admin notification-rule contracts', () => {
@@ -192,5 +183,22 @@ describe('finance and allocation form guards', () => {
     expect(allocationPercentError('101')).toMatch(/between 1% and 100%/);
     expect(allocationPercentError('50.5')).toMatch(/whole number/);
     expect(allocationPercentError('')).toMatch(/whole number/);
+  });
+});
+
+
+describe('expandPanelRows pagination safety', () => {
+  it('unwraps a Laravel paginator envelope to rows only', () => {
+    const rows = expandPanelRows({ data: { current_page: 1, data: [{ id: 1, employee_name: 'Asha Rao', status: 'approved' }], first_page_url: 'https://hrms.e2vllp.com/api/v1/x?page=1', last_page: 1, last_page_url: 'https://hrms.e2vllp.com/api/v1/x?page=1', links: [{ url: null, label: '&laquo; Previous', active: false }], next_page_url: null, path: 'https://hrms.e2vllp.com/api/v1/x', per_page: 25, prev_page_url: null, to: 1, total: 1 } });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].title).toBe('Asha Rao');
+    const rendered = JSON.stringify(rows);
+    expect(rendered).not.toContain('laquo');
+    expect(rendered).not.toContain('current_page');
+    expect(rendered).not.toContain('hrms.e2vllp.com/api');
+  });
+
+  it('shows a clean empty list for an empty paginator', () => {
+    expect(expandPanelRows({ data: { current_page: 1, data: [], total: 0, per_page: 25, links: [] } })).toEqual([]);
   });
 });

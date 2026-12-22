@@ -10,6 +10,8 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, api } from './api';
+import { navItemForPath } from './navigation';
+import type { Role } from './workspace';
 
 export const HOLIDAYS_URL = '/api/v1/hr/holidays';
 export const HOLIDAY_IMPORT_PREVIEW_URL = '/api/v1/hr/holidays/import/preview';
@@ -242,7 +244,7 @@ export function importErrorLines(error: unknown): string[] {
   return lines;
 }
 
-export function HolidayCalendarPage() {
+export function HolidayCalendarPage({ role = 'Admin' }: { role?: Role } = {}) {
   const client = useQueryClient();
   const currentYear = new Date().getFullYear();
   const [year, setYear] = useState(currentYear);
@@ -392,9 +394,14 @@ export function HolidayCalendarPage() {
   const cancelError = cancelling ? validateCancelReason(cancelReason) : null;
 
   return <div className="role-task-workspace">
-    <div className="hero compact"><div><h1>Holiday Calendar</h1></div></div>
+    <div className="hero compact"><div><h1>Holiday Calendar</h1>{navItemForPath(role, '/holiday-calendar')?.description && <p>{navItemForPath(role, '/holiday-calendar')?.description}</p>}</div></div>
     <section className="glass-card" aria-label="Holiday calendar">
       <p className="page-lead">Holidays uploaded here automatically mark those days as no-geofence days.</p>
+      {officesQuery.isPending && <p role="status" className="status">Loading offices…</p>}
+      {officesQuery.isError && <p role="alert" className="status error">
+        Offices could not be loaded, so office-specific selection is unavailable. Holidays below still load;
+        a holiday added now will apply to all offices. <button type="button" className="secondary-button" onClick={() => void officesQuery.refetch()}>Retry offices</button>
+      </p>}
       <p className="form-note">
         The file needs columns: date (YYYY-MM-DD), name, type (public/company/optional),
         office (office code or name; blank = all offices).
@@ -487,8 +494,8 @@ export function HolidayCalendarPage() {
           </select>
         </label>
         <label>Office
-          <select value={addOffice} onChange={(event) => setAddOffice(event.target.value)}>
-            <option value="">All offices</option>
+          <select value={addOffice} disabled={officesQuery.isPending || officesQuery.isError} onChange={(event) => setAddOffice(event.target.value)}>
+            <option value="">{officesQuery.isPending ? 'Loading offices…' : officesQuery.isError ? 'Offices unavailable — applies to all offices' : 'All offices'}</option>
             {offices.map((office) => <option key={office.id} value={office.id}>{office.name}{office.code ? ` (${office.code})` : ''}</option>)}
           </select>
         </label>
@@ -508,8 +515,8 @@ export function HolidayCalendarPage() {
           </select>
         </label>
         <label>Office
-          <select value={officeFilter} onChange={(event) => setOfficeFilter(event.target.value)}>
-            <option value="">All offices</option>
+          <select value={officeFilter} disabled={officesQuery.isPending || officesQuery.isError} onChange={(event) => setOfficeFilter(event.target.value)}>
+            <option value="">{officesQuery.isPending ? 'Loading offices…' : officesQuery.isError ? 'Offices unavailable' : 'All offices'}</option>
             {offices.map((office) => <option key={office.id} value={office.id}>{office.name}{office.code ? ` (${office.code})` : ''}</option>)}
           </select>
         </label>
@@ -522,7 +529,7 @@ export function HolidayCalendarPage() {
         </label>
       </form>
       {holidaysQuery.isPending && <p role="status" className="dashboard-empty">Loading holidays…</p>}
-      {holidaysQuery.isError && <p role="alert" className="status error">Holidays could not be loaded.</p>}
+      {holidaysQuery.isError && <p role="alert" className="status error">Holidays could not be loaded. <button type="button" className="secondary-button" onClick={() => void holidaysQuery.refetch()}>Retry</button></p>}
       {holidaysQuery.isSuccess && holidays.length === 0 && <p className="dashboard-empty">No holidays for {year}.</p>}
       {holidays.length > 0 && <div className="employee-table-wrap"><table>
         <thead>

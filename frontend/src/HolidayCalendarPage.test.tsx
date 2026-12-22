@@ -19,7 +19,7 @@ import { ApiError } from './api';
 
 const officesPayload = {
   data: [
-    { id: 1, code: 'HQ', name: 'EEV Headquarters', city: 'Noida', state: 'UP', country_code: 'IN', status: 'active' },
+    { id: 1, code: 'HQ', name: 'E2V Headquarters', city: 'Noida', state: 'UP', country_code: 'IN', status: 'active' },
     { id: 2, code: 'BR', name: 'Branch Office', city: 'Delhi', state: 'DL', country_code: 'IN', status: 'active' },
   ],
   meta: { current_page: 1, per_page: 100, total: 2 },
@@ -38,7 +38,7 @@ const previewOkPayload = {
   data: {
     rows: [
       { row: 2, holiday_date: '2026-01-26', name: 'Republic Day', holiday_type: 'public', office: '', office_id: null, office_name: null, status: 'ok', errors: [] },
-      { row: 3, holiday_date: '2026-11-08', name: 'Diwali', holiday_type: 'public', office: 'HQ', office_id: 1, office_name: 'EEV Headquarters', status: 'duplicate', errors: [] },
+      { row: 3, holiday_date: '2026-11-08', name: 'Diwali', holiday_type: 'public', office: 'HQ', office_id: 1, office_name: 'E2V Headquarters', status: 'duplicate', errors: [] },
     ],
     valid_count: 1, invalid_count: 0, duplicate_count: 1, total_count: 2,
   },
@@ -48,7 +48,7 @@ const previewInvalidPayload = {
   data: {
     rows: [
       { row: 2, holiday_date: '2026-13-40', name: '', holiday_type: 'public', office: '', office_id: null, office_name: null, status: 'invalid', errors: ['Invalid date.', 'Name is required.'] },
-      { row: 3, holiday_date: '2026-11-08', name: 'Diwali', holiday_type: 'public', office: 'HQ', office_id: 1, office_name: 'EEV Headquarters', status: 'ok', errors: [] },
+      { row: 3, holiday_date: '2026-11-08', name: 'Diwali', holiday_type: 'public', office: 'HQ', office_id: 1, office_name: 'E2V Headquarters', status: 'ok', errors: [] },
     ],
     valid_count: 1, invalid_count: 1, duplicate_count: 0, total_count: 2,
   },
@@ -113,7 +113,7 @@ describe('holiday calendar helpers', () => {
     expect(holidaysFromResponse({ data: [{ id: 'bad' }] })).toEqual([]);
     expect(holidaysFromResponse({})).toEqual([]);
     expect(officesFromResponse(officesPayload)).toEqual([
-      { id: 1, code: 'HQ', name: 'EEV Headquarters' },
+      { id: 1, code: 'HQ', name: 'E2V Headquarters' },
       { id: 2, code: 'BR', name: 'Branch Office' },
     ]);
     const preview = previewFromResponse(previewInvalidPayload);
@@ -181,7 +181,7 @@ describe('HolidayCalendarPage', () => {
     expect(screen.getByText('Holi')).toBeTruthy();
     // Null office renders as "All offices".
     expect(screen.getAllByText('All offices').length).toBeGreaterThan(0);
-    expect(screen.getByText('EEV Headquarters')).toBeTruthy();
+    expect(screen.getByText('E2V Headquarters')).toBeTruthy();
   });
 
   it('re-queries the list for the selected year', async () => {
@@ -220,7 +220,7 @@ describe('HolidayCalendarPage', () => {
 
     expect(await screen.findByText(/Preview — 2 rows/)).toBeTruthy();
     expect(screen.getByText('duplicate')).toBeTruthy();
-    expect(screen.getAllByText('EEV Headquarters').length).toBeGreaterThan(1); // list row + preview row
+    expect(screen.getAllByText('E2V Headquarters').length).toBeGreaterThan(1); // list row + preview row
     const confirm = screen.getByRole('button', { name: 'Confirm Import' });
     expect((confirm as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(confirm);
@@ -288,5 +288,27 @@ describe('HolidayCalendarPage', () => {
       });
     });
     expect(await screen.findByText(/added for 2026-11-08/)).toBeTruthy();
+  });
+
+  it('shows an offices error with retry while holidays still load', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const okJson = (payload: unknown, status = 200) =>
+        new Response(JSON.stringify(payload), { status, headers: { 'Content-Type': 'application/json' } });
+      if (url.includes('/api/v1/organization/offices')) return okJson({ message: 'Server error' }, 500);
+      if (url.includes('/api/v1/hr/holidays')) return okJson(holidaysPayload);
+      return okJson({ data: [] });
+    });
+    renderPage();
+
+    expect(await screen.findByText(/Offices could not be loaded/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Retry offices' })).toBeTruthy();
+    // Holidays are not blanked by the offices failure.
+    expect(await screen.findByText('Diwali')).toBeTruthy();
+    // Office selects are disabled and say so instead of silently implying "All offices" was chosen.
+    const officeSelects = screen.getAllByLabelText('Office') as HTMLSelectElement[];
+    expect(officeSelects.length).toBeGreaterThanOrEqual(2);
+    for (const select of officeSelects) expect(select.disabled).toBe(true);
+    expect(screen.getByText(/Offices unavailable — applies to all offices/)).toBeTruthy();
   });
 });

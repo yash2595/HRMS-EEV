@@ -77,9 +77,17 @@ describe('ManagerProjectFinance redesign', () => {
 
     expect(await screen.findByText('Revenue records (1)')).toBeTruthy();
     expect(screen.getByText('Milestone 1')).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'XLSX' }).getAttribute('href')).toBe('/api/v1/projects/5/finance/export?format=xlsx');
-    expect(screen.getByRole('link', { name: 'PDF' }).getAttribute('href')).toBe('/api/v1/projects/5/finance/export?format=pdf');
-    expect(screen.getByRole('link', { name: 'CSV' }).getAttribute('href')).toBe('/api/v1/projects/5/finance/export');
+    // Export is an in-app apiBlob download (button), not a plain anchor
+    // that would open a raw JSON error page on 401/403/500.
+    expect(screen.queryByRole('link', { name: 'XLSX' })).toBeNull();
+    URL.createObjectURL = vi.fn(() => 'blob:finance-export');
+    URL.revokeObjectURL = vi.fn();
+    fireEvent.click(screen.getByRole('button', { name: 'XLSX' }));
+    expect(await screen.findByText(/Finance report downloaded as XLSX/)).toBeTruthy();
+    const fetchMock = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
+    expect(fetchMock.mock.calls.some(([input]) => String(input) === '/api/v1/projects/5/finance/export?format=xlsx')).toBe(true);
+    expect(screen.getByRole('button', { name: 'PDF' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'CSV' })).toBeTruthy();
     expect(screen.getByText(/blank never clears the budget/i)).toBeTruthy();
     expect((screen.getByRole('button', { name: 'Save budget' }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByRole('button', { name: 'Mark paid today' })).toBeTruthy();

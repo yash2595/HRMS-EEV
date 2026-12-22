@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { attendanceDaysFromResponse, employeeWorkspaceEndpoints, mfaConfirmationRequestBody, mfaEnrollmentRequestBody, mfaEnrollmentResult, mfaProofPayload, mfaStatusSummary, projectOptionsFromResponse, taskOptionsFromResponse, tcrDraftFromResponse, tcrEntriesFromResponse, tcrMinutesTotal } from './EmployeeWorkspacePages';
+import { attendanceDaysFromResponse, normalizeDisplayRows, employeeWorkspaceEndpoints, mfaConfirmationRequestBody, mfaEnrollmentRequestBody, mfaEnrollmentResult, mfaProofPayload, mfaStatusSummary, projectOptionsFromResponse, taskOptionsFromResponse, tcrDraftFromResponse, tcrEntriesFromResponse, tcrMinutesTotal } from './EmployeeWorkspacePages';
 
 describe('employee page API contracts', () => {
   it('supplies the date filters required by attendance history and summary endpoints', () => {
@@ -92,5 +92,40 @@ describe('employee TCR response mapping', () => {
       report: { id: 41, status: 'draft' },
       entries: [{ work_description: 'Reviewed submitted session evidence', hours: 2, minutes: 10 }],
     })).toMatchObject({ reportId: 41, status: 'draft', entries: [{ work_description: 'Reviewed submitted session evidence', hours: 2, minutes: 10 }] });
+  });
+});
+
+describe('paginated API payload display', () => {
+  const paginator = (rows: unknown[]) => ({
+    data: {
+      current_page: 1, data: rows, first_page_url: 'https://hrms.e2vllp.com/api/v1/me/login-geofence-exemptions?page=1',
+      from: rows.length ? 1 : null, last_page: 1,
+      last_page_url: 'https://hrms.e2vllp.com/api/v1/me/login-geofence-exemptions?page=1',
+      links: [{ url: null, label: '&laquo; Previous', active: false }],
+      next_page_url: null, path: 'https://hrms.e2vllp.com/api/v1/me/login-geofence-exemptions',
+      per_page: 25, prev_page_url: null, to: rows.length || null, total: rows.length,
+    },
+  });
+
+  it('shows no rows for an empty exemption paginator instead of dumping pagination fields', () => {
+    expect(normalizeDisplayRows('/api/v1/me/login-geofence-exemptions', paginator([]))).toEqual([]);
+  });
+
+  it('maps exemption rows to employee, reason, validity and status only', () => {
+    const rows = normalizeDisplayRows('/api/v1/me/login-geofence-exemptions', paginator([{
+      id: 5, employee_name: 'Navneet', reason: 'Client site visit',
+      valid_from_utc: '2026-12-20T03:30:00Z', valid_to_utc: '2026-12-20T12:30:00Z', status: 'approved',
+    }]));
+    expect(rows).toHaveLength(1);
+    expect(rows[0].title).toBe('Navneet');
+    const labels = rows[0].fields.map(([label]) => label);
+    expect(labels).toEqual(['Employee', 'Reason', 'Valid from', 'Valid through', 'Status']);
+    expect(JSON.stringify(rows)).not.toMatch(/current_page|first_page_url|laquo|per_page/);
+  });
+
+  it('unwraps paginators for other generic list endpoints too', () => {
+    const rows = normalizeDisplayRows('/api/v1/wfh-requests', paginator([{ id: 2, status: 'pending', reason: 'Home' }]));
+    expect(rows).toHaveLength(1);
+    expect(JSON.stringify(rows)).not.toMatch(/current_page|first_page_url|laquo/);
   });
 });

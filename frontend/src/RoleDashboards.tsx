@@ -39,6 +39,7 @@ function asArr(val: unknown): Row[] {
   if (val && typeof val === 'object') {
     const inner = (val as Row).data;
     if (Array.isArray(inner)) return inner.filter((x): x is Row => Boolean(x) && typeof x === 'object' && !Array.isArray(x));
+    if (inner && typeof inner === 'object') return asArr(inner);
   }
   return [];
 }
@@ -177,6 +178,12 @@ function WorkspaceRoleDashboard({ role, name, unread = 0 }: { role: Role; name: 
   if (dashboardQuery.isPending) {
     return <p role="status" className="dashboard-empty">Loading {role} workspace dashboard…</p>;
   }
+  if (dashboardQuery.isError) {
+    return <section className="glass-card employee-data-card"><h2>{role} Dashboard</h2>
+      <p role="alert" className="status error">Dashboard could not be loaded, so no summary numbers are shown. Please retry.</p>
+      <button type="button" className="secondary-button" onClick={() => void dashboardQuery.refetch()}>Retry</button>
+    </section>;
+  }
   const overview = asObj(sectionMap.workspace_overview);
   const dashboardMetricsUnavailable = dashboardQuery.isError || overview.availability === 'unavailable';
   const retryDashboardMetrics = () => { void dashboardQuery.refetch(); };
@@ -269,9 +276,9 @@ function WorkspaceRoleDashboard({ role, name, unread = 0 }: { role: Role; name: 
           };
         })
       : [
-          { title: 'Pending invitations', sub: `${Number(invitations.pending_count ?? 0)} open invite(s)`, time: 'Live', color: B, icon: 'mail' as const },
-          { title: 'Desktop connectivity', sub: `${Number(desktopConn.recent_heartbeat_devices ?? 0)} online · ${Number(desktopConn.active_devices ?? 0)} paired`, time: 'Live', color: G, icon: 'mon' as const },
-          { title: 'Policy compliance', sub: `${Number(policyCompliance.employee_acceptances ?? 0)} acceptance(s)`, time: 'Live', color: P, icon: 'shield' as const },
+          { title: 'Pending invitations', sub: `${Number(invitations.pending_count ?? 0)} open invite(s)`, time: 'Queue', color: B, icon: 'mail' as const },
+          { title: 'Desktop connectivity', sub: `${Number(desktopConn.recent_heartbeat_devices ?? 0)} online · ${Number(desktopConn.active_devices ?? 0)} paired`, time: 'Queue', color: G, icon: 'mon' as const },
+          { title: 'Policy compliance', sub: `${Number(policyCompliance.employee_acceptances ?? 0)} acceptance(s)`, time: 'Queue', color: P, icon: 'shield' as const },
         ];
 
     const pendingInvitesOrOnboarding = Number(invitations.pending_count ?? 0) + onboardingPendingCount;
@@ -488,16 +495,16 @@ function WorkspaceRoleDashboard({ role, name, unread = 0 }: { role: Role; name: 
           const nd = asObj(n.data);
           return {
             title: extractNotificationHeadline(n),
-            sub: String(nd.body ?? '').slice(0, 50),
+            sub: (() => { const body = String(nd.body ?? n.body ?? ''); return body.length > 60 ? `${body.slice(0, 60)}…` : body; })(),
             time: n.created_at ? formatTimestamp(String(n.created_at)) : 'Recent',
             color: [G, P, B, Y, P][i % 5],
             icon: (['ok', 'doc', 'clip', 'box', 'mail'] as const)[i % 5],
           };
         })
       : [
-          { title: 'Onboarding queue', sub: `${onboardingPendingCount} awaiting review`, time: 'Live', color: P, icon: 'uadd' as const },
-          { title: 'Document verification', sub: `${Number(docs.pending_verification_count ?? 0)} document(s) pending`, time: 'Live', color: Y, icon: 'doc' as const },
-          { title: 'Active invitations', sub: `${Number(invitations.pending_count ?? 0)} open invite(s)`, time: 'Live', color: B, icon: 'mail' as const },
+          { title: 'Onboarding queue', sub: `${onboardingPendingCount} awaiting review`, time: 'Queue', color: P, icon: 'uadd' as const },
+          { title: 'Document verification', sub: `${Number(docs.pending_verification_count ?? 0)} document(s) pending`, time: 'Queue', color: Y, icon: 'doc' as const },
+          { title: 'Active invitations', sub: `${Number(invitations.pending_count ?? 0)} open invite(s)`, time: 'Queue', color: B, icon: 'mail' as const },
         ];
 
     return (
@@ -645,7 +652,7 @@ function WorkspaceRoleDashboard({ role, name, unread = 0 }: { role: Role; name: 
                 {[
                   { label: 'Leave', icon: 'calok' as const, tone: P, sub: `${leaveTotal} Records`, to: '/leave' },
                   { label: 'TCR', icon: 'doc' as const, tone: B, sub: `${tcrTotal} Reports`, to: '/attendance' },
-                  { label: 'KPI', icon: 'bars' as const, tone: G, sub: `${perfTotal} Reviews`, to: '/performance' },
+                  { label: 'Performance', icon: 'bars' as const, tone: G, sub: `${perfTotal} Records`, to: '/performance' },
                   { label: 'Assets', icon: 'box' as const, tone: Y, sub: `${assetTotal} Assigned`, to: '/assets' },
                   { label: 'Exits', icon: 'exit' as const, tone: R, sub: `${exitTotal} Exit(s)`, to: '/exit' },
                 ].map((m) => (
@@ -756,7 +763,7 @@ function WorkspaceRoleDashboard({ role, name, unread = 0 }: { role: Role; name: 
                 <Link className="vd-link" to="/attendance">View Full Attendance →</Link>
               </div>
               {orgChartMembers.length === 0 ? (
-                <p className="dashboard-empty">No reporting team members found in the current Team Leader scope.</p>
+                <p className="dashboard-empty">{orgChartQuery.isPending ? 'Loading team members…' : orgChartQuery.isError ? 'Team members could not be loaded. Please retry from the Team page.' : 'No reporting team members found in the current Team Leader scope.'}</p>
               ) : (
                 <div className="tw">
                   <table>
@@ -835,7 +842,7 @@ function WorkspaceRoleDashboard({ role, name, unread = 0 }: { role: Role; name: 
                 <Link className="vd-link" to="/assignments">View All →</Link>
               </div>
               {teamProjects.length === 0 ? (
-                <p className="dashboard-empty">No assigned projects currently active in your team scope.</p>
+                <p className="dashboard-empty">{teamProjectQuery.isPending ? 'Loading projects…' : teamProjectQuery.isError ? 'Projects could not be loaded. Please retry from the Projects page.' : 'No assigned projects currently active in your team scope.'}</p>
               ) : (
                 teamProjects.slice(0, 4).map((proj, idx) => {
                   const pct = Math.min(100, Math.max(0, Number(proj.completion_percent ?? 0)));
@@ -844,7 +851,7 @@ function WorkspaceRoleDashboard({ role, name, unread = 0 }: { role: Role; name: 
                       key={`${proj.id ?? idx}`}
                       style={{
                         display: 'grid',
-                        gridTemplateColumns: 'auto 1fr 110px',
+                        gridTemplateColumns: 'auto minmax(0,1fr) 110px',
                         gap: 12,
                         alignItems: 'center',
                         padding: '10px 12px',
@@ -1025,7 +1032,7 @@ function WorkspaceRoleDashboard({ role, name, unread = 0 }: { role: Role; name: 
               <Link className="vd-link" to="/projects">View All Projects →</Link>
             </div>
             {teamProjects.length === 0 ? (
-              <p className="dashboard-empty">No projects currently visible in your Manager scope.</p>
+              <p className="dashboard-empty">{teamProjectQuery.isPending ? 'Loading projects…' : teamProjectQuery.isError ? 'Projects could not be loaded. Please retry from the Projects page.' : 'No projects currently visible in your Manager scope.'}</p>
             ) : (
               teamProjects.slice(0, 4).map((p, i) => {
                 const pct = Math.min(100, Math.max(0, Number(p.completion_percent ?? 0)));
@@ -1052,7 +1059,7 @@ function WorkspaceRoleDashboard({ role, name, unread = 0 }: { role: Role; name: 
               <Link className="vd-link" to="/team">View Team →</Link>
             </div>
             {orgChartMembers.length === 0 ? (
-              <p className="dashboard-empty">No direct or indirect reporting lines returned yet.</p>
+              <p className="dashboard-empty">{orgChartQuery.isPending ? 'Loading team…' : orgChartQuery.isError ? 'Team could not be loaded. Please retry from the Team page.' : 'No direct or indirect reporting lines returned yet.'}</p>
             ) : (
               orgChartMembers.slice(0, 5).map((m, i) => {
                 const empName = String(m.employee_name ?? m.name ?? `Employee ${i + 1}`);
@@ -1063,7 +1070,7 @@ function WorkspaceRoleDashboard({ role, name, unread = 0 }: { role: Role; name: 
                       <b>{empName}</b>
                       <small>{String(m.designation_name ?? 'Team Member')}</small>
                     </span>
-                    <span className="pill"><i />Active</span>
+                    {typeof m.status === 'string' && m.status ? <span className="pill"><i />{formatEnumText(m.status)}</span> : null}
                   </div>
                 );
               })

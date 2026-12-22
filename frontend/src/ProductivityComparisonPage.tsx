@@ -3,6 +3,8 @@ import { useQuery } from '@tanstack/react-query';
 import { ApiError, api } from './api';
 import { formatSecondsClock } from './format';
 import { currentMonthIst, isMonthParam, monthLabel } from './MonthlyAnalyticsPage';
+import { navItemForPath } from './navigation';
+import type { Role } from './workspace';
 
 /**
  * Team-wise and department-wise productivity comparison (spec-gaps G1,
@@ -96,8 +98,7 @@ export function comparisonFromResponse(payload: unknown): ComparisonData | null 
   };
 }
 
-function ComparisonTable({ title, caption, data, memberLabel }: { title: string; caption: string; data: ComparisonData | null | undefined; memberLabel: string }) {
-  if (!data) return null;
+function ComparisonTable({ title, caption, data, memberLabel }: { title: string; caption: string; data: ComparisonData; memberLabel: string }) {
   return <section className="c" aria-label={title}>
     <div className="hd"><h3>{title}</h3><small>{caption}</small></div>
     {data.organizationProductivityPercent !== null && <p className="form-note">
@@ -129,7 +130,46 @@ function ComparisonTable({ title, caption, data, memberLabel }: { title: string;
   </section>;
 }
 
-export function ProductivityComparisonPage() {
+type ComparisonQueryState = {
+  isPending: boolean;
+  isError: boolean;
+  error: unknown;
+  refetch: () => unknown;
+};
+
+/**
+ * One comparison half (teams or departments) with its own loading / error /
+ * empty state, so a failure in one half never blanks or zeroes the other.
+ */
+function ComparisonSection({ title, caption, data, memberLabel, query }: {
+  title: string;
+  caption: string;
+  data: ComparisonData | null;
+  memberLabel: string;
+  query: ComparisonQueryState;
+}) {
+  const notAvailable = query.isError && query.error instanceof ApiError
+    && (query.error.status === 404 || query.error.status === 501);
+  return <>
+    {query.isPending && !data && <section className="c" aria-label={title}>
+      <div className="hd"><h3>{title}</h3><small>{caption}</small></div>
+      <p role="status" className="dashboard-empty">Loading {title.toLowerCase()}…</p>
+    </section>}
+    {query.isError && <div role="alert" className="status error status-action-row">
+      <span>{notAvailable
+        ? `${title} is not available on this server yet — this comparison endpoint is still being rolled out.`
+        : `${title} could not be loaded.${data ? ' Showing the last loaded data.' : ''} Try again.`}</span>
+      <button type="button" className="secondary-button" onClick={() => void query.refetch()}>Retry {title.toLowerCase()}</button>
+    </div>}
+    {data && <ComparisonTable title={title} caption={caption} data={data} memberLabel={memberLabel} />}
+    {!query.isPending && !query.isError && !data && <section className="c" aria-label={title}>
+      <div className="hd"><h3>{title}</h3><small>{caption}</small></div>
+      <p className="dashboard-empty">No {title.toLowerCase()} data was returned for this month.</p>
+    </section>}
+  </>;
+}
+
+export function ProductivityComparisonPage({ role = 'Manager' }: { role?: Role } = {}) {
   const [month, setMonth] = useState(() => currentMonthIst());
 
   const teamsQuery = useQuery({
@@ -150,11 +190,9 @@ export function ProductivityComparisonPage() {
   });
   const teams = useMemo(() => comparisonFromResponse(teamsQuery.data), [teamsQuery.data]);
   const departments = useMemo(() => comparisonFromResponse(departmentsQuery.data), [departmentsQuery.data]);
-  const isNotAvailable = (query: { isError: boolean; error: unknown }) => query.isError && query.error instanceof ApiError && (query.error.status === 404 || query.error.status === 501);
-  const loading = teamsQuery.isPending || departmentsQuery.isPending;
 
   return <div className="resource-page role-workspace-page">
-    <div className="hero compact"><div><div className="hero-kicker">Reporting · Productivity comparison</div><h1>Team &amp; Department Comparison</h1></div></div>
+    <div className="hero compact"><div><div className="hero-kicker">Reporting · Compare team members</div><h1>Compare Team Members</h1>{navItemForPath(role, '/team-comparison')?.description && <p>{navItemForPath(role, '/team-comparison')?.description}</p>}</div></div>
 
     <section className="c" aria-label="Month selector">
       <form className="role-inline" onSubmit={(event) => event.preventDefault()}>
@@ -169,18 +207,8 @@ export function ProductivityComparisonPage() {
       <p className="form-note">Showing {monthLabel(month)} · Team-vs-team and department productivity use the same active / (active + idle) formula as the daily work-mode summary.</p>
     </section>
 
-    {loading && <p role="status" className="dashboard-empty">Loading productivity comparison…</p>}
-    {(teamsQuery.isError || departmentsQuery.isError) && <div role="alert" className="status error status-action-row">
-      <span>{isNotAvailable(teamsQuery) || isNotAvailable(departmentsQuery)
-        ? 'Productivity comparison is not available on this server yet — the comparison endpoints are still being rolled out.'
-        : 'Productivity comparison could not be loaded. Try again.'}</span>
-      <button type="button" className="secondary-button" onClick={() => { void teamsQuery.refetch(); void departmentsQuery.refetch(); }}>Retry</button>
-    </div>}
-
-    {!loading && !teamsQuery.isError && !departmentsQuery.isError && <>
-      <ComparisonTable title="Team comparison" caption={`${monthLabel(month)} · ranked by productivity`} data={teams} memberLabel="Members" />
-      <ComparisonTable title="Department comparison" caption={`${monthLabel(month)} · ranked by productivity`} data={departments} memberLabel="Employees" />
-    </>}
+    <ComparisonSection title="Team comparison" caption={`${monthLabel(month)} · ranked by productivity`} data={teams} memberLabel="Members" query={teamsQuery} />
+    <ComparisonSection title="Department comparison" caption={`${monthLabel(month)} · ranked by productivity`} data={departments} memberLabel="Employees" query={departmentsQuery} />
     <p className="status">Comparison reads completed (clocked-out) sessions only; productive = login − idle − break. Managers and Team Leaders see only the teams they lead and the departments of employees they may view.</p>
   </div>;
 }

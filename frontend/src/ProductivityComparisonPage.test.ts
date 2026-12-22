@@ -1,5 +1,9 @@
-import { describe, expect, it } from 'vitest';
-import { comparisonFromResponse, departmentsComparisonUrl, teamsComparisonUrl } from './ProductivityComparisonPage';
+// @vitest-environment jsdom
+import { createElement } from 'react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { cleanup, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { comparisonFromResponse, departmentsComparisonUrl, ProductivityComparisonPage, teamsComparisonUrl } from './ProductivityComparisonPage';
 
 describe('productivity comparison helpers', () => {
   it('builds the team and department endpoint URLs with the YYYY-MM month', () => {
@@ -63,5 +67,58 @@ describe('productivity comparison helpers', () => {
   it('returns null for an empty payload', () => {
     expect(comparisonFromResponse({})).toBeNull();
     expect(comparisonFromResponse(null)).toBeNull();
+  });
+});
+
+describe('ProductivityComparisonPage partial failure', () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  function renderPage() {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(createElement(QueryClientProvider, { client: queryClient }, createElement(ProductivityComparisonPage)));
+  }
+
+  it('shows departments and a team error when only the teams endpoint fails', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/v1/analytics/departments')) {
+        return new Response(JSON.stringify({
+          data: {
+            month: '2026-12',
+            rows: [{ department_id: 2, department_name: 'Engineering', department_code: 'ENG', employee_count: 5, active_seconds: 9000, idle_seconds: 1000, productive_seconds: 8900, worked_days: 5, productivity_percent: 90, rank: 1 }],
+            organization_productivity_percent: 90, organization_active_seconds: 9000, organization_idle_seconds: 1000, note: null,
+          },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({ message: 'Server error' }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+    });
+    renderPage();
+    expect(await screen.findByText(/Engineering \(ENG\)/)).toBeTruthy();
+    expect(await screen.findByText(/Team comparison could not be loaded/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Retry team comparison/i })).toBeTruthy();
+    expect(screen.queryByText(/Department comparison could not be loaded/)).toBeNull();
+  });
+
+  it('shows teams and a department error when only the departments endpoint fails', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/v1/analytics/teams')) {
+        return new Response(JSON.stringify({
+          data: {
+            month: '2026-12',
+            rows: [{ team_id: 1, team_name: 'Alpha', team_code: 'ALPHA', member_count: 2, active_seconds: 3000, idle_seconds: 661, productive_seconds: 3006, worked_days: 2, productivity_percent: 82, rank: 1 }],
+            organization_productivity_percent: 82, organization_active_seconds: 3000, organization_idle_seconds: 661, note: null,
+          },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({ message: 'Server error' }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+    });
+    renderPage();
+    expect(await screen.findByText(/Alpha \(ALPHA\)/)).toBeTruthy();
+    expect(await screen.findByText(/Department comparison could not be loaded/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Retry department comparison/i })).toBeTruthy();
   });
 });

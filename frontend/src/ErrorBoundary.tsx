@@ -27,7 +27,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
     // Keep a console trace for support; never surface internals in UI.
-    console.error('EEV portal page error', error, info.componentStack);
+    console.error('E2V portal page error', error, info.componentStack);
   }
 
   private retry = (): void => {

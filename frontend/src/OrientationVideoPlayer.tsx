@@ -70,6 +70,8 @@ export function OrientationVideoPlayer({
   onCompleted,
   onProgressSync,
 }: OrientationPlayerProps) {
+  const onCompletedRef = useRef(onCompleted);
+  onCompletedRef.current = onCompleted;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const progressBarRef = useRef<HTMLDivElement | null>(null);
@@ -137,7 +139,7 @@ export function OrientationVideoPlayer({
         setResumePromptAt(d.resume_at);
       }
       if (d.completed) {
-        onCompleted();
+        onCompletedRef.current();
       }
     }).catch((err) => {
       if (!cancelled) {
@@ -145,7 +147,9 @@ export function OrientationVideoPlayer({
       }
     });
     return () => { cancelled = true; };
-  }, [onCompleted]);
+    // Session lease is created once per mount; parent re-renders must not recreate it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const sendHeartbeat = useCallback(async (overrideState?: OrientationHeartbeatPayload['state']) => {
     const el = videoRef.current;

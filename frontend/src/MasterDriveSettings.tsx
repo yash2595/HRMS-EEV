@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, api } from './api';
 
 // Master Drive settings (Admin only, Yash spec 2026-12-16).
-// Every employee's documents + details auto-save into one master Google
+// Every employee's documents and accepted-policy acknowledgement auto-save into one master Google
 // Drive folder, one folder per employee. Access is Admin ONLY: HR,
 // Manager, Team Leader and Employee never see this section, the master
 // link/mail, folder links or sync status.
@@ -59,6 +59,22 @@ export function connectionStatusLabel(data: MasterDriveSettingsData): string {
   return 'Not connected yet';
 }
 
+// Yash 2026-12-19: Save with Auto-save On must open Google sign-in by
+// itself when Drive is not connected yet — no separate Connect click.
+// Same-tab redirect (not a popup), so popup blockers cannot stop it.
+export function shouldAutoStartDriveConnect(data: MasterDriveSettingsData, autoSaveOn: boolean): boolean {
+  return autoSaveOn
+    && data.oauth_connect_available
+    && data.connection_mode !== 'oauth'
+    && data.connection_mode !== 'service_account'
+    && data.connection_mode !== 'fake';
+}
+
+export const DRIVE_OAUTH_NOT_SETUP_MESSAGE =
+  'Settings saved, but Google sign-in is not set up on the server yet, so the sign-in page cannot open. '
+  + 'Sir must add the Google OAuth Client ID and Secret in the server .env and clear the config. '
+  + 'Until then Drive will not connect and no data will copy.';
+
 function errorMessage(error: unknown, fallback: string): string {
   if (error instanceof ApiError) {
     const first = Object.values(error.errors ?? {})[0]?.[0];
@@ -96,23 +112,38 @@ export function MasterDriveSettings() {
   }, []);
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ['admin-drive-sync-settings'] });
+  const connect = useMutation({
+    mutationFn: () => api<{ data: { url: string } }>(DRIVE_CONNECT_URL),
+    onSuccess: (result) => { window.location.href = result.data.url; },
+    onError: (error) => setNotice(errorMessage(error,
+      'Google sign-in could not start. Sir must check the Google OAuth setup on the server.')),
+  });
   const save = useMutation({
     mutationFn: () => api<{ data: MasterDriveSettingsData }>(DRIVE_SETTINGS_URL, {
       method: 'PUT',
       body: JSON.stringify({ master_admin_email: email.trim(), master_folder_link: folderLink.trim(), enabled }),
     }),
-    onSuccess: () => { setNotice('Master Drive settings saved. Run Test connection to verify.'); void invalidate(); },
+    onSuccess: (result) => {
+      void invalidate();
+      const saved = result.data;
+      if (enabled && saved.connection_mode !== 'oauth'
+        && saved.connection_mode !== 'service_account' && saved.connection_mode !== 'fake') {
+        if (shouldAutoStartDriveConnect(saved, enabled)) {
+          setNotice('Settings saved. Opening Google sign-in… sign in with the Master Drive admin email above.');
+          connect.mutate();
+          return;
+        }
+        setNotice(DRIVE_OAUTH_NOT_SETUP_MESSAGE);
+        return;
+      }
+      setNotice('Master Drive settings saved. Run Test connection to verify.');
+    },
     onError: (error) => setNotice(errorMessage(error, 'Master Drive settings could not be saved.')),
   });
   const test = useMutation({
     mutationFn: () => api<{ data: DriveTestResult }>(DRIVE_TEST_URL, { method: 'POST' }),
     onSuccess: (result) => setTestResult(result.data),
     onError: (error) => setNotice(errorMessage(error, 'Connection test could not run.')),
-  });
-  const connect = useMutation({
-    mutationFn: () => api<{ data: { url: string } }>(DRIVE_CONNECT_URL),
-    onSuccess: (result) => { window.location.href = result.data.url; },
-    onError: (error) => setNotice(errorMessage(error, 'Google sign-in could not start.')),
   });
   const disconnect = useMutation({
     mutationFn: () => api<{ data: MasterDriveSettingsData }>(DRIVE_DISCONNECT_URL, { method: 'POST' }),
@@ -127,9 +158,10 @@ export function MasterDriveSettings() {
   return <section className="glass-card employee-data-card" aria-label="Master Drive settings">
     <h2>Master Drive (Admin only)</h2>
     <p className="page-lead">
-      Every employee&apos;s documents and details auto-save into one master Google Drive folder —
-      one folder per employee (&quot;EmployeeCode - Full Name&quot;) with Documents, Attendance, TCR,
-      Orientation and Tasks inside. Only Admin can see this section, the master link and sync status.
+      Every employee&apos;s documents and accepted-policy acknowledgement auto-save into one master Google Drive folder —
+      one folder per employee (&quot;EmployeeCode - Full Name&quot;), documents and the
+      accepted-policy acknowledgement directly inside — nothing else. Only Admin can see this
+      section, the master link and sync status.
       HR, Manager, Team Leader and Employee have no Drive access.
     </p>
     <p className="form-note" role="note">
@@ -147,7 +179,7 @@ export function MasterDriveSettings() {
           <input type="email" required value={email} placeholder="e.g. director@company.com"
             onChange={(e) => setEmail(e.target.value)} />
         </label>
-        <p className="status">The Google account that owns the master folder. Employee folders are shared with this email only.</p>
+        <p className="status">The Google account that owns the master folder. Employee folders are shared with this email only, view-only. Connect Google Drive with this same account.</p>
         {email !== '' && emailError && <p role="alert" className="status error">{emailError}</p>}
         <label>Master Drive folder link
           <input required value={folderLink} placeholder="https://drive.google.com/drive/folders/…"
@@ -177,8 +209,10 @@ export function MasterDriveSettings() {
       </form>
       {!data.oauth_connect_available && data.connection_mode === 'not_connected' && (
         <p className="status">
-          To connect: either ask the developer to enable Google sign-in (OAuth), or share the master
-          folder with the HRMS service-account email as Editor. Never share Drive passwords or keys in chat.
+          Google sign-in is not set up on the server yet, so the sign-in page cannot open by itself.
+          Sir must add the Google OAuth Client ID and Secret in the server .env and clear the config,
+          or share the master folder with the HRMS service-account email as Editor.
+          Never share Drive passwords or keys in chat.
         </p>
       )}
       {testResult && <div aria-label="Connection test result">

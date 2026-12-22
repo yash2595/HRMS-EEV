@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, api } from './api';
+import { navItemForPath } from './navigation';
+import type { Role } from './workspace';
 
 // Idle Exceptions (Dec 2026, PDF §8): an employee raises an exception for a
 // window of recorded idle time ("was in a meeting / on a call — this idle
@@ -14,6 +16,8 @@ import { ApiError, api } from './api';
 export interface IdleExceptionItem {
   id: number;
   employee_id: number;
+  employee_name: string | null;
+  employee_number: string | null;
   attendance_day_id: number | null;
   attendance_session_id: number | null;
   desktop_activity_interval_id: number | null;
@@ -93,6 +97,9 @@ function asIdleException(value: unknown): IdleExceptionItem | null {
   return {
     id: row.id as number,
     employee_id: row.employee_id as number,
+    employee_name: typeof row.employee_name === 'string' && row.employee_name.trim() !== '' ? row.employee_name
+      : typeof row.full_name === 'string' && row.full_name.trim() !== '' ? row.full_name : null,
+    employee_number: typeof row.employee_number === 'string' && row.employee_number.trim() !== '' ? row.employee_number : null,
     attendance_day_id: asNumber(row.attendance_day_id),
     attendance_session_id: asNumber(row.attendance_session_id),
     desktop_activity_interval_id: asNumber(row.desktop_activity_interval_id),
@@ -183,6 +190,10 @@ function Notice({ message }: { message: string | null }) {
 export function IdleExceptionsPage({ role }: { role: string }) {
   const queryClient = useQueryClient();
   const isApprover = role === 'Team Leader' || role === 'Admin';
+  // Heading + description match the sidebar entry for this role:
+  // Employee sees "Idle Time", Team Leader/Admin "Idle Time Review".
+  const navItem = navItemForPath(role as Role, '/idle-exceptions');
+  const pageTitle = navItem?.label ?? (isApprover ? 'Idle Time Review' : 'Idle Time');
   const [raiseStart, setRaiseStart] = useState('');
   const [raiseEnd, setRaiseEnd] = useState('');
   const [raiseReason, setRaiseReason] = useState('');
@@ -292,7 +303,7 @@ export function IdleExceptionsPage({ role }: { role: string }) {
 
   return (
     <div className="employee-module">
-      <header className="hero compact"><div><div className="hero-kicker">Work &amp; Time</div><h1>Idle Exceptions</h1></div></header>
+      <header className="hero compact"><div><div className="hero-kicker">Work &amp; Time</div><h1>{pageTitle}</h1>{navItem?.description && <p>{navItem.description}</p>}</div></header>
       <p className="page-lead">
         Idle time that should not count — a meeting, a call, approved work away from the keyboard —
         can be raised here and approved by a Team Leader or Admin. Approved idle is excluded from
@@ -360,7 +371,7 @@ export function IdleExceptionsPage({ role }: { role: string }) {
                 {queueQuery.data.map((item) => (
                   <article className="data-card-item" key={item.id}>
                     <div className="data-card-head">
-                      <strong className="data-card-title">Employee {item.employee_id} · {formatIdleTimestamp(item.started_at_utc)} – {formatIdleTimestamp(item.ended_at_utc)}</strong>
+                      <strong className="data-card-title">{item.employee_name ?? `Employee ${item.employee_id}`}{item.employee_number ? ` (${item.employee_number})` : ''} · {formatIdleTimestamp(item.started_at_utc)} – {formatIdleTimestamp(item.ended_at_utc)}</strong>
                     </div>
                     <p>{item.reason}</p>
                     <div className="employee-action-form">

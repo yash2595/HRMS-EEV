@@ -64,7 +64,7 @@ describe('overtime approval review visibility', () => {
     expect(await screen.findByText(/Full eligible overtime: 4 h \(240 minutes\)/)).toBeTruthy();
     expect(screen.getByText(/Claimable under cap: 3 h \(180 minutes\)/)).toBeTruthy();
     expect(screen.getByText(/Cap applied: 180 of 240 minutes claimable under daily\/weekly cap/)).toBeTruthy();
-    expect(screen.getByText(/Work date: 2026-12-13/)).toBeTruthy();
+    expect(screen.getByText(/Work date: 13 Dec 2026/)).toBeTruthy();
     expect(screen.getByText(/Reason: After-hours release work till midnight/)).toBeTruthy();
 
     // Approved minutes defaults to claimable and cannot exceed it.

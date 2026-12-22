@@ -3,8 +3,10 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  DRIVE_OAUTH_NOT_SETUP_MESSAGE,
   MasterDriveSettings,
   connectionStatusLabel,
+  shouldAutoStartDriveConnect,
   validateMasterEmail,
   validateMasterFolderLink,
   type MasterDriveSettingsData,
@@ -47,6 +49,22 @@ describe('Master Drive validation', () => {
   });
 });
 
+describe('auto-start Google sign-in on save (Yash 2026-12-19)', () => {
+  it('auto-starts only when Auto-save is On, OAuth is set up and Drive is not connected', () => {
+    expect(shouldAutoStartDriveConnect(payload, true)).toBe(true);
+    expect(shouldAutoStartDriveConnect(payload, false)).toBe(false);
+    expect(shouldAutoStartDriveConnect({ ...payload, oauth_connect_available: false }, true)).toBe(false);
+    expect(shouldAutoStartDriveConnect({ ...payload, connection_mode: 'oauth' }, true)).toBe(false);
+    expect(shouldAutoStartDriveConnect({ ...payload, connection_mode: 'service_account' }, true)).toBe(false);
+  });
+
+  it('not-setup message tells Admin exactly what Sir must do on the server', () => {
+    expect(DRIVE_OAUTH_NOT_SETUP_MESSAGE).toMatch(/not set up on the server/);
+    expect(DRIVE_OAUTH_NOT_SETUP_MESSAGE).toMatch(/Client ID and Secret in the server \.env/);
+    expect(DRIVE_OAUTH_NOT_SETUP_MESSAGE).toMatch(/no data will copy/);
+  });
+});
+
 describe('MasterDriveSettings', () => {
   afterEach(() => {
     cleanup();
@@ -61,6 +79,14 @@ describe('MasterDriveSettings', () => {
       calls.push({ url, method, body: typeof init?.body === 'string' ? init.body : null });
       const okJson = (body: unknown) => new Response(JSON.stringify(body),
         { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if (url.includes('/oauth/connect-url')) {
+        return okJson({ data: { url: 'https://accounts.google.com/o/oauth2/v2/auth?test=1' } });
+      }
+      if (method === 'PUT') {
+        return okJson({ data: { ...payload, enabled: true,
+          master_admin_email: 'master@company.com',
+          master_folder_link: 'https://drive.google.com/drive/folders/abc123XYZ_-folder' } });
+      }
       if (url.includes('/test-connection')) {
         return okJson({ data: { ok: true, checked_at_utc: '2026-12-16T00:00:00Z', checks: [
           { name: 'Master folder access', ok: true, detail: 'Folder "Master" is reachable.' },
@@ -90,7 +116,9 @@ describe('MasterDriveSettings', () => {
     expect((saveButton as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(saveButton);
 
-    expect(await screen.findByText(/Master Drive settings saved/)).toBeTruthy();
+    // Save with Auto-save On auto-opens Google sign-in, no Connect click.
+    expect(await screen.findByText(/Opening Google sign-in/)).toBeTruthy();
+    expect(calls.some((call) => call.url.includes('/oauth/connect-url'))).toBe(true);
     const put = calls.find((call) => call.method === 'PUT');
     expect(put?.url).toContain('/api/v1/admin/drive-sync/settings');
     expect(JSON.parse(put?.body ?? '{}')).toEqual({

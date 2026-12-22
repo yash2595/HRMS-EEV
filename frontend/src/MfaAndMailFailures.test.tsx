@@ -177,10 +177,10 @@ describe('App MFA grace nag from status read', () => {
     await new Promise((resolve) => { setTimeout(resolve, 50); });
     // Still on the portal, not flipped to login.
     expect(view.container.querySelector('main')).toBeTruthy();
-    expect(screen.queryByText('Welcome to EEV')).toBeNull();
+    expect(screen.queryByText('Welcome to E2V')).toBeNull();
 
     setSessionExpiryHold(false);
-    expect(await screen.findByText('Welcome to EEV')).toBeTruthy();
+    expect(await screen.findByText('Welcome to E2V')).toBeTruthy();
     expect(screen.getByText(/session expired or access was revoked/)).toBeTruthy();
   });
 
@@ -308,7 +308,7 @@ describe('Pending invitation email delivery visibility', () => {
     renderWithQuery(<EmployeeProvisioning workspace="Admin" />, '/employees');
 
     expect(await screen.findByText('Failed Person')).toBeTruthy();
-    expect(screen.getByText(/Failed \(smtp_unavailable\) · 2 attempts/)).toBeTruthy();
+    expect(screen.getByText(/Failed — delivery failed, check mail settings · 2 attempts/)).toBeTruthy();
     expect(screen.getByText('Sent Person')).toBeTruthy();
 
     fireEvent.change(screen.getByLabelText('Invitation email delivery filter'), { target: { value: 'failed' } });

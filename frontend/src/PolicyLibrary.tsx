@@ -2,6 +2,8 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, api, apiBlob } from './api';
 import { policyContentPath } from './onboarding';
+import { PolicyPdfReader, PolicyVideoReader } from './PolicyPdfReader';
+import { formatEnumText } from './format';
 
 type PolicyRecord = {
   id: number;
@@ -13,6 +15,7 @@ type PolicyRecord = {
   size_bytes: number;
   mandatory: boolean;
   accepted?: boolean;
+  read_completed?: boolean;
   status?: 'draft' | 'published' | 'retired';
   content_url: string;
 };
@@ -63,7 +66,7 @@ export function PolicyManagement() {
       return api('/api/v1/onboarding/policies', { method: 'POST', body });
     },
     onSuccess: async () => {
-      setNotice('Policy saved as a private draft. Preview it, then publish to replace the previous policy.'); setError('');
+      setNotice('Policy saved as a private draft. Preview it, then publish it — publishing replaces only the previous version of the same policy type.'); setError('');
       setVersion(''); setTitle(''); setFile(null); setFileInputKey((key) => key + 1);
       await refreshPolicies();
     },
@@ -79,8 +82,13 @@ export function PolicyManagement() {
       if (editFile) body.set('file', editFile);
       return api(`/api/v1/onboarding/policies/${id}/update`, { method: 'POST', body });
     },
-    onSuccess: async () => {
-      setNotice('Policy updated cleanly. The latest version is now active.'); setError('');
+    onSuccess: async (result) => {
+      const status = (result as { data?: { status?: string } } | undefined)?.data?.status;
+      setNotice(status === 'published'
+        ? 'Policy updated. The new version is now published and active for employees.'
+        : status === 'draft'
+          ? 'Policy updated and saved as a draft. It is not visible to employees until you publish it.'
+          : 'Policy updated.'); setError('');
       setEditingId(null); setEditFile(null);
       await refreshPolicies();
     },
@@ -88,7 +96,7 @@ export function PolicyManagement() {
   });
   const publish = useMutation({
     mutationFn: (id: number) => api(`/api/v1/onboarding/policies/${id}/publish`, { method: 'POST', body: JSON.stringify({}) }),
-    onSuccess: async () => { setNotice('Policy published and previous policy replaced.'); setError(''); await refreshPolicies(); },
+    onSuccess: async () => { setNotice('Policy published. Only the previous version of the same policy type was replaced; other policies stay published.'); setError(''); await refreshPolicies(); },
     onError: (failure) => { setError(failure instanceof ApiError ? failure.message : 'Policy could not be published.'); setNotice(''); },
   });
   const policies = query.data?.data?.policies ?? [];
@@ -97,25 +105,25 @@ export function PolicyManagement() {
 
   return <section className="glass-card employee-data-card policy-library-management">
     <h2>Private company policies</h2>
-    <p>PDFs and MP4 videos are stored in private storage, scanned before saving, and hidden from employees until you publish them.</p>
+    <p>PDFs and MP4 videos are stored in private storage, checked for file type, size and content before saving, and hidden from employees until you publish them.</p>
     <form className="employee-action-form" onSubmit={(event) => { event.preventDefault(); setError(''); setNotice(''); upload.mutate(); }}>
       <label>Policy category<select value={policyType} onChange={(event) => setPolicyType(event.target.value)}>{categories.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
       <label>Version<input value={version} onChange={(event) => setVersion(event.target.value)} maxLength={32} placeholder="2026.1" required /></label>
       <label>Policy title<input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={190} placeholder="Company policy title" required /></label>
       <label>PDF document or MP4 video<input key={fileInputKey} type="file" accept=".pdf,application/pdf,.mp4,video/mp4" onChange={(event) => setFile(event.target.files?.[0] ?? null)} required /></label>
-      <p className="form-hint">PDF up to 5 MB · MP4 up to 40 MB. Uploads stay private and require malware scanning.</p>
+      <p className="form-hint">PDF up to 5 MB · MP4 up to 40 MB. Uploads stay private and are validated for file type, size and content.</p>
       <label className="checkbox-field"><input type="checkbox" checked={mandatory} onChange={(event) => setMandatory(event.target.checked)} /> Require employees to review and accept this policy</label>
-      <button className="primary-button" type="submit" disabled={upload.isPending || !file}>{upload.isPending ? 'Scanning and saving…' : 'Upload private draft'}</button>
+      <button className="primary-button" type="submit" disabled={upload.isPending || !file}>{upload.isPending ? 'Checking and saving…' : 'Upload private draft'}</button>
     </form>
     {error && <p className="status error" role="alert">{error}</p>}{notice && <p className="status" role="status">{notice}</p>}
     {query.isPending && <p role="status" className="dashboard-empty">Loading policy library…</p>}
-    {query.isError && <p className="status error" role="alert">Private policy library could not be loaded.</p>}
+    {query.isError && <p className="status error" role="alert">Private policy library could not be loaded. <button type="button" className="secondary-button" onClick={() => void query.refetch()}>Retry</button></p>}
     {query.data && activePolicies.length === 0 && <p className="dashboard-empty">No active company policies have been uploaded yet.</p>}
     {activePolicies.map((policy) => {
       const isEditing = editingId === policy.id;
       return <article className="onboarding-record" key={policy.id}>
         <strong>{policy.title}</strong>
-        <span>{policy.policy_type.replaceAll('_', ' ')} · v{policy.version} · {policy.media_type.toUpperCase()} · {displayBytes(policy.size_bytes)} · {policy.mandatory ? 'Required' : 'Optional'} · <span className={`role-field role-status-badge status-${policy.status}`}>{policy.status}</span></span>
+        <span>{formatEnumText(policy.policy_type)} · v{policy.version} · {policy.media_type.toUpperCase()} · {displayBytes(policy.size_bytes)} · {policy.mandatory ? 'Required' : 'Optional'} · <span className={`role-field role-status-badge status-${policy.status}`}>{formatEnumText(policy.status ?? 'published')}</span></span>
         <span>{policy.original_filename || 'Private policy file'}</span>
         <div className="onboarding-actions">
           <button type="button" className="secondary-button" onClick={() => {
@@ -149,40 +157,130 @@ export function PolicyManagement() {
       <summary style={{ cursor: 'pointer', fontSize: 13 }}>Previous replaced versions ({retiredPolicies.length})</summary>
       {retiredPolicies.map((policy) => <article className="onboarding-record" key={policy.id} style={{ opacity: 0.78 }}>
         <strong>{policy.title}</strong>
-        <span>{policy.policy_type.replaceAll('_', ' ')} · v{policy.version} · Replaced</span>
+        <span>{formatEnumText(policy.policy_type)} · v{policy.version} · Replaced</span>
       </article>)}
     </details>}
   </section>;
 }
 
 export function EmployeePolicyLibrary() {
+  const client = useQueryClient();
   const [openError, setOpenError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [openPolicyId, setOpenPolicyId] = useState<number | null>(null);
+  const [blobs, setBlobs] = useState<Record<number, Blob>>({});
+  const [loadingId, setLoadingId] = useState<number | null>(null);
+  const [ackChecked, setAckChecked] = useState<Record<number, boolean>>({});
+  const [readDone, setReadDone] = useState<Record<number, boolean>>({});
   const query = useQuery({ queryKey: ['employee-policy-library'], queryFn: () => api<PolicyPayload>('/api/v1/onboarding/policies') });
   const policies = query.data?.data?.policies ?? [];
+  const pendingMandatory = policies.filter((policy) => policy.mandatory && !policy.accepted);
+
+  const openPolicy = async (policy: PolicyRecord) => {
+    const path = policyContentPath(policy.content_url);
+    if (!path) { setOpenError('The policy returned an invalid private content path.'); return; }
+    setOpenError(''); setNotice('');
+    setOpenPolicyId(policy.id);
+    if (blobs[policy.id]) return;
+    setLoadingId(policy.id);
+    try {
+      // Fetching the content also records "opened" server-side, which
+      // the read acknowledgement below requires.
+      const blob = await apiBlob(path);
+      setBlobs((current) => ({ ...current, [policy.id]: blob }));
+    } catch (err) {
+      setOpenError(err instanceof ApiError ? err.message : 'Unable to open this policy. Please retry.');
+      setOpenPolicyId(null);
+    } finally {
+      setLoadingId(null);
+    }
+  };
+
+  const markRead = async (policy: PolicyRecord): Promise<boolean> => {
+    try {
+      await api(`/api/v1/onboarding/policies/${policy.id}/read`, {
+        method: 'POST',
+        body: JSON.stringify(policy.media_type === 'mp4' ? { video_completed: true } : { scroll_acknowledged: true }),
+      });
+      setReadDone((current) => ({ ...current, [policy.id]: true }));
+      void client.invalidateQueries({ queryKey: ['employee-policy-library'] });
+      return true;
+    } catch (err) {
+      setOpenError(err instanceof ApiError ? err.message : 'Your reading progress could not be saved.');
+      return false;
+    }
+  };
+
+  const accept = useMutation({
+    mutationFn: (policy: PolicyRecord) => api(`/api/v1/onboarding/policies/${policy.id}/accept`, {
+      method: 'POST', body: JSON.stringify({ scroll_acknowledged: true }),
+    }),
+    onSuccess: async (_result, policy) => {
+      setNotice(`“${policy.title || formatEnumText(policy.policy_type)}” accepted. Thank you.`);
+      setOpenError('');
+      setOpenPolicyId(null);
+      await client.invalidateQueries({ queryKey: ['employee-policy-library'] });
+    },
+    onError: (err) => {
+      setNotice('');
+      setOpenError(err instanceof ApiError ? err.message : 'This policy could not be accepted. Please retry.');
+    },
+  });
+
   return <section className="glass-card employee-data-card policy-library">
     <h2>Company policies</h2>
     <p>Published policies are available only to signed-in, authorized employees.</p>
+    {pendingMandatory.length > 0 && <p className="status" role="status">
+      {pendingMandatory.length} required {pendingMandatory.length === 1 ? 'policy needs' : 'policies need'} your review and acceptance below.
+    </p>}
     {query.isPending && <p role="status" className="dashboard-empty">Loading company policies…</p>}
-    {query.isError && <p className="status error" role="alert">Company policies could not be loaded.</p>}
+    {query.isError && <p className="status error" role="alert">Company policies could not be loaded. <button type="button" className="secondary-button" onClick={() => void query.refetch()}>Retry</button></p>}
     {openError && <p className="status error" role="alert">{openError}</p>}
-    {query.data && policies.length === 0 && <p className="dashboard-empty">No published policies are available.</p>}
+    {notice && <p className="status" role="status">{notice}</p>}
+    {query.data && !query.isError && policies.length === 0 && <p className="dashboard-empty">No published policies are available.</p>}
     {policies.map((policy) => {
       const path = policyContentPath(policy.content_url);
+      const isOpen = openPolicyId === policy.id;
+      const blob = blobs[policy.id];
+      const readCompleted = Boolean(policy.read_completed || readDone[policy.id] || policy.accepted);
       return <article className="onboarding-record" key={policy.id}>
-        <strong>{policy.title || policy.policy_type.replaceAll('_', ' ')}</strong>
+        <strong>{policy.title || formatEnumText(policy.policy_type)}</strong>
         <span>Version {policy.version} · {policy.media_type.toUpperCase()} · {policy.mandatory ? 'Required' : 'Optional'} · <span className={`role-field role-status-badge ${policy.accepted ? 'status-approved' : 'status-pending'}`}>{policy.accepted ? 'Accepted' : 'Review required'}</span></span>
-        {path && policy.media_type === 'mp4'
-          ? <video className="orientation-video" src={path} controls playsInline preload="metadata" aria-label={`${policy.title} policy video`} />
-          : path && <button type="button" className="secondary-button" onClick={() => {
-            void apiBlob(path).then((blob) => {
-              const url = URL.createObjectURL(blob);
-              window.open(url, '_blank', 'noopener,noreferrer');
-              window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-            }).catch((err) => {
-              setOpenError(err instanceof ApiError ? err.message : 'Unable to open policy PDF.');
-            });
-          }}>Open private policy PDF</button>}
         {!path && <p className="status error" role="alert">The policy returned an invalid private content path.</p>}
+        {path && !isOpen && <div className="onboarding-actions">
+          <button type="button" className="secondary-button" disabled={loadingId === policy.id} onClick={() => void openPolicy(policy)}>
+            {loadingId === policy.id ? 'Opening…' : policy.accepted ? 'View policy' : policy.media_type === 'mp4' ? 'Watch and accept' : 'Read and accept'}
+          </button>
+        </div>}
+        {path && isOpen && !blob && <p role="status" className="dashboard-empty">Loading policy…</p>}
+        {path && isOpen && blob && <>
+          {policy.media_type === 'mp4'
+            ? <PolicyVideoReader blob={blob} title={policy.title || formatEnumText(policy.policy_type)}
+                readCompleted={readCompleted} onWatchedToEnd={() => markRead(policy)} />
+            : <PolicyPdfReader blob={blob} title={policy.title || formatEnumText(policy.policy_type)}
+                readCompleted={readCompleted} onReachedEnd={() => markRead(policy)} />}
+          {!policy.accepted && <>
+            <label className="onboarding-checkbox">
+              <input type="checkbox" checked={Boolean(ackChecked[policy.id])} disabled={!readCompleted}
+                onChange={(event) => setAckChecked((current) => ({ ...current, [policy.id]: event.target.checked }))} />
+              {' '}I have {policy.media_type === 'mp4' ? 'watched' : 'read'} and accept this policy.
+            </label>
+            <div className="onboarding-actions">
+              <button type="button" className="primary-button"
+                disabled={!readCompleted || !ackChecked[policy.id] || accept.isPending}
+                onClick={() => accept.mutate(policy)}>
+                {accept.isPending ? 'Saving acceptance…' : 'Accept this policy'}
+              </button>
+              <button type="button" className="secondary-button" onClick={() => setOpenPolicyId(null)}>Close</button>
+            </div>
+            {!readCompleted && <p className="status">{policy.media_type === 'mp4'
+              ? 'Watch the video to the end to unlock acceptance.'
+              : 'Scroll inside the PDF to its last page to unlock acceptance.'}</p>}
+          </>}
+          {policy.accepted && <div className="onboarding-actions">
+            <button type="button" className="secondary-button" onClick={() => setOpenPolicyId(null)}>Close</button>
+          </div>}
+        </>}
       </article>;
     })}
   </section>;

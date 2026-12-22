@@ -17,6 +17,7 @@ import {
   formatReadableValue,
   formatTimestamp,
   isHiddenTechnicalKey,
+  isInternalDisplayKey,
   notificationSelectOption,
 } from './format';
 import {
@@ -31,6 +32,11 @@ import { MySessionsPanel } from './RoleWorkspacePages';
 import { useDesktopReadiness } from './desktopReadiness';
 import { ProjectExtensionPanel } from './WorkTasksPage';
 import { AssetDocumentsPanel, LocationNoticeBanner, OwnApprovedIncentives } from './SpecCompliancePanels';
+import { navItemForPath } from './navigation';
+import { roleFromWorkspace, type Role } from './workspace';
+import { attendanceDaysFromResponse, type AttendanceDayOption } from './attendanceDays';
+
+export { attendanceDaysFromResponse, type AttendanceDayOption };
 
 type PageItem = { label: string; path: string };
 type PageData = { data?: unknown; meta?: Record<string, unknown> };
@@ -41,44 +47,6 @@ const date = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }
 const dateOffset = (days: number) => { const d = new Date(); d.setDate(d.getDate() + days); return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(d); };
 export const attendanceHistoryEndpoint = () => `/api/v1/attendance/me/days?from=${dateOffset(-90)}&to=${date()}&per_page=100`;
 
-export type AttendanceDayOption = {
-  id: number; work_date: string; status: string;
-  sessions: Array<{ id: number; check_in_at_utc: string | null; check_out_at_utc: string | null; breaks: Array<{ id: number; started_at_utc: string | null; ended_at_utc: string | null }> }>;
-};
-
-export function attendanceDaysFromResponse(value: unknown): AttendanceDayOption[] {
-  return records(value).flatMap((entry) => {
-    if (!entry || typeof entry !== 'object') return [];
-    const row = entry as Record<string, unknown>;
-    const id = Number(row.id);
-    if (!Number.isSafeInteger(id) || id < 1 || typeof row.work_date !== 'string') return [];
-    const sessions = Array.isArray(row.sessions) ? row.sessions.flatMap((raw) => {
-      if (!raw || typeof raw !== 'object') return [];
-      const session = raw as Record<string, unknown>;
-      const sessionId = Number(session.id);
-      if (!Number.isSafeInteger(sessionId) || sessionId < 1) return [];
-      const breaks = Array.isArray(session.breaks) ? session.breaks.flatMap((rawBreak) => {
-        if (!rawBreak || typeof rawBreak !== 'object') return [];
-        const item = rawBreak as Record<string, unknown>;
-        const breakId = Number(item.id);
-        return Number.isSafeInteger(breakId) && breakId > 0
-          ? [{
-            id: breakId,
-            started_at_utc: typeof item.started_at_utc === 'string' ? item.started_at_utc : null,
-            ended_at_utc: typeof item.ended_at_utc === 'string' ? item.ended_at_utc : null,
-          }]
-          : [];
-      }) : [];
-      return [{
-        id: sessionId,
-        check_in_at_utc: typeof session.check_in_at_utc === 'string' ? session.check_in_at_utc : null,
-        check_out_at_utc: typeof session.check_out_at_utc === 'string' ? session.check_out_at_utc : null,
-        breaks,
-      }];
-    }) : [];
-    return [{ id, work_date: row.work_date, status: String(row.status ?? ''), sessions }];
-  });
-}
 
 const emptyTcrEntry = (): TcrEntryDraft => ({ project_id: '', project_task_id: '', work_task_id: '', work_description: '', work_completed: '', start_time: '', hours: 0, minutes: 0, additional_allocation: '', remarks: '' });
 
@@ -157,6 +125,14 @@ function records(value: unknown): unknown[] {
   if (Array.isArray(value)) return value;
   if (value && typeof value === 'object') {
     const r = value as Record<string, unknown>;
+    // Laravel paginator wrapped in the API envelope:
+    // { data: { current_page, data: [...rows], total, links, ... } }
+    // Unwrap to the rows only — pagination metadata is never a record.
+    if (r.data && typeof r.data === 'object' && !Array.isArray(r.data)) {
+      const paginator = r.data as Record<string, unknown>;
+      if (Array.isArray(paginator.data)) return paginator.data;
+      if (Array.isArray(paginator.items)) return paginator.items;
+    }
     if (Array.isArray(r.data)) return r.data;
     if (Array.isArray(r.items)) return r.items;
   }
@@ -194,11 +170,12 @@ function employeeCardTitle(path: string): string {
   if (cleanPath.endsWith('/emergency-contacts')) return 'Emergency contacts';
   if (cleanPath.endsWith('/me/workspaces')) return 'Authorized workspaces';
   if (cleanPath.endsWith('/me/mfa')) return 'MFA security status';
+  if (cleanPath.endsWith('/login-geofence-exemptions')) return 'Login geofence exemptions';
   const last = cleanPath.split('/').filter(Boolean).slice(-1)[0] ?? 'Details';
   return formatFieldLabel(last);
 }
 
-function normalizeDisplayRows(path: string, value: unknown): Array<{ id: string; title: string; fields: Array<[string, string]> }> {
+export function normalizeDisplayRows(path: string, value: unknown): Array<{ id: string; title: string; fields: Array<[string, string]> }> {
   const cleanPath = path.split('?')[0];
   const payload = value && typeof value === 'object' && 'data' in (value as Record<string, unknown>)
     ? (value as Record<string, unknown>).data
@@ -255,7 +232,7 @@ function normalizeDisplayRows(path: string, value: unknown): Array<{ id: string;
     if (typeof obj.work_date === 'string') fields.push(['Work date', formatDateOnly(obj.work_date)]);
     fields.push(['Day status', obj.attendance_day_status ? formatEnumText(String(obj.attendance_day_status)) : 'Not recorded']);
     for (const [k, v] of Object.entries(summary)) {
-      if (v !== null && v !== undefined && !isHiddenTechnicalKey(k)) {
+      if (v !== null && v !== undefined && !isHiddenTechnicalKey(k) && !isInternalDisplayKey(k) && !(typeof v === 'string' && /^(?:https?:\/\/|www\.|\/api\/)/i.test(v.trim()))) {
         fields.push([formatFieldLabel(k), formatReadableValue(k, v)]);
       }
     }
@@ -279,6 +256,22 @@ function normalizeDisplayRows(path: string, value: unknown): Array<{ id: string;
       return { id: String(i), title: `Item ${i + 1}`, fields: [['Value', formatReadableValue('value', row)]] };
     }
     const record = row as Record<string, unknown>;
+    if (cleanPath.endsWith('/login-geofence-exemptions')) {
+      const fields: Array<[string, string]> = [];
+      if (record.employee_name) fields.push(['Employee', String(record.employee_name)]);
+      if (record.reason) fields.push(['Reason', String(record.reason)]);
+      if (record.valid_from_utc) fields.push(['Valid from', formatTimestamp(String(record.valid_from_utc))]);
+      if (record.valid_to_utc) fields.push(['Valid through', formatTimestamp(String(record.valid_to_utc))]);
+      fields.push(['Status', formatEnumText(String(record.status ?? 'pending'))]);
+      if (typeof record.decision_reason === 'string' && record.decision_reason !== '') {
+        fields.push(['Decision reason', record.decision_reason]);
+      }
+      return {
+        id: String(record.id ?? i),
+        title: String(record.employee_name ?? record.reason ?? `Exemption ${i + 1}`),
+        fields,
+      };
+    }
     if (cleanPath.endsWith('/me/workspaces')) {
       const perms = Array.isArray(record.permissions) ? record.permissions.length : 0;
       return {
@@ -415,12 +408,40 @@ function TaskTimeSummaryCard({ title, value }: { title: string; value: unknown }
   </section>;
 }
 
+function notificationPayload(n: Record<string, unknown>): Record<string, unknown> {
+  // The API stores title/body inside the `data` JSON column; older
+  // responses send it as a JSON string, newer ones also expose
+  // title/body at the top level. Parse either shape so the real
+  // message always shows instead of a bare "Notification".
+  if (n.data && typeof n.data === 'object' && !Array.isArray(n.data)) return n.data as Record<string, unknown>;
+  if (typeof n.data === 'string' && n.data.trim().startsWith('{')) {
+    try {
+      const parsed: unknown = JSON.parse(n.data);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+    } catch { /* fall through to top-level fields */ }
+  }
+  return {};
+}
+
 function NotificationsFeedCard({ title, value, filter }: { title: string; value: unknown; filter: string }) {
   const items = records(value).filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'));
   const q = filter.trim().toLowerCase();
+  // Clean list: drop exact duplicate rows (same category + title + body)
+  // left behind by older repeated alerts; keep the newest one.
+  const seen = new Set<string>();
+  const deduped = items.filter((n) => {
+    const payload = notificationPayload(n);
+    const key = `${n.category ?? ''}|${n.title ?? payload.title ?? ''}|${n.body ?? payload.body ?? ''}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
   const visible = q
-    ? items.filter((n) => `${n.title ?? ''} ${n.body ?? ''} ${n.category ?? ''}`.toLowerCase().includes(q))
-    : items;
+    ? deduped.filter((n) => {
+      const payload = notificationPayload(n);
+      return `${n.title ?? payload.title ?? ''} ${n.body ?? payload.body ?? ''} ${n.category ?? ''}`.toLowerCase().includes(q);
+    })
+    : deduped;
 
   return <section className="glass-card employee-data-card">
     <div className="att-card-header">
@@ -431,9 +452,10 @@ function NotificationsFeedCard({ title, value, filter }: { title: string; value:
       ? <p className="dashboard-empty">{items.length === 0 ? 'You are all caught up.' : 'No matching notifications.'}</p>
       : <div className="notif-feed">{visible.map((n, idx) => {
         const unread = !n.read_at_utc && !n.read_at;
+        const payload = notificationPayload(n);
         const category = n.category ? formatEnumText(String(n.category)) : 'Update';
-        const heading = String(n.title ?? n.subject ?? 'Notification');
-        const body = String(n.body ?? n.message ?? '');
+        const heading = String(n.title ?? payload.title ?? n.subject ?? payload.subject ?? category);
+        const body = String(n.body ?? payload.body ?? n.message ?? payload.message ?? '');
         const when = n.created_at_utc ?? n.created_at;
         return <article className={`notif-item${unread ? ' unread' : ''}`} key={String(n.id ?? idx)}>
           <div className="notif-dot" aria-hidden="true" />
@@ -465,7 +487,7 @@ function DataCard({ path, value, filter }: { path: string; value: unknown; filte
     : allRows;
 
   return <section className="glass-card employee-data-card"><h2>{title}</h2>{visibleRows.length === 0
-    ? <p className="dashboard-empty">{allRows.length === 0 ? 'No records returned for this date range.' : 'No matching records for the current filter.'}</p>
+    ? <p className="dashboard-empty">{allRows.length === 0 ? (cleanPath.endsWith('/login-geofence-exemptions') ? 'No exemptions yet.' : 'No records returned for this date range.') : 'No matching records for the current filter.'}</p>
     : <div className="data-card-list">{visibleRows.map((row) => {
       const cleanFields = row.fields.filter(([label, val]) => !(label === 'Name' && val === row.title) && !(label === 'Title' && val === row.title));
       const nonTimestamp = cleanFields.filter(([label]) => label !== 'Created' && label !== 'Updated');
@@ -544,7 +566,12 @@ function RequestForm({ kind, onDone }: { kind: 'leave' | 'wfh' | 'overtime' | 'o
   </form>;
 }
 
-export function EmployeeWorkspacePage({ item, user }: { item: PageItem; user: CurrentUser }) {
+export function EmployeeWorkspacePage({ item, user, role }: { item: PageItem; user: CurrentUser; role?: Role }) {
+  // One-line "what is this page for" under the heading, from the same
+  // nav metadata as the sidebar. Role comes from the caller when it
+  // has one (profile/security render here for every role); otherwise
+  // fall back to the active workspace, then Employee.
+  const pageDescription = navItemForPath(role ?? roleFromWorkspace(user.active_workspace) ?? 'Employee', item.path)?.description;
   const paths = useMemo(() => employeeWorkspaceEndpoints(item.path, user.employee?.id), [item.path, user.employee?.id]);
   const liveInterval = item.path === '/notifications' ? 60_000 : ['/attendance', '/tasks'].includes(item.path) ? 45_000 : false;
   // Per-endpoint failure isolation (overnight audit 2026-12-14): one
@@ -573,26 +600,30 @@ export function EmployeeWorkspacePage({ item, user }: { item: PageItem; user: Cu
         : item.path === '/on-duty' ? '/api/v1/official-duty-requests'
           : item.path === '/meetings' ? '/api/v1/meetings' : '';
   const requestList = queries.data?.find(({ path }) => path.split('?')[0] === requestListPath)?.payload;
-  const notificationList = queries.data?.find(({ path }) => path.startsWith('/api/v1/notifications'))?.payload;
-  const leaveTypesPayload = queries.data?.find(({ path }) => path.split('?')[0] === '/api/v1/leave/types')?.payload;
-  const cardPaths = queries.data?.filter(({ path }) => !path.includes('/salary-documents') && !path.includes('/tcr/daily/') && !path.endsWith('/me/mfa') && !(item.path === '/leave-calendar' && path.split('?')[0] === '/api/v1/calendar') && !(item.path === '/leave' && path.split('?')[0] === '/api/v1/leave/types')) ?? [];
-  return <main className="employee-module"><header className="hero compact"><div><div className="hero-kicker">Employee workspace</div><h1>{item.label}</h1></div><label className="employee-filter">Filter rows<input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Search visible results" /></label></header>
+  const notificationEntry = queries.data?.find(({ path }) => path.startsWith('/api/v1/notifications'));
+  const notificationList = notificationEntry?.payload;
+  const requestListEntry = queries.data?.find(({ path }) => path.split('?')[0] === requestListPath);
+  const leaveTypesEntry = queries.data?.find(({ path }) => path.split('?')[0] === '/api/v1/leave/types');
+  const salaryDocumentsEntry = queries.data?.find(({ path }) => path.includes('/salary-documents'));
+  const cardPaths = queries.data?.filter(({ path }) => !path.includes('/salary-documents') && !path.includes('/tcr/daily/') && !path.endsWith('/me/mfa') && !path.endsWith('/me/login-geofence-exemptions') && !(item.path === '/leave-calendar' && path.split('?')[0] === '/api/v1/calendar') && !(item.path === '/leave' && path.split('?')[0] === '/api/v1/leave/types')) ?? [];
+  return <main className="employee-module"><header className="hero compact"><div><div className="hero-kicker">Employee workspace</div><h1>{item.label}</h1>{pageDescription && <p>{pageDescription}</p>}</div><label className="employee-filter">Filter rows<input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Search visible results" /></label></header>
     <LocationNoticeBanner />
     {queries.isPending && <p role="status" className="dashboard-empty">Loading current records…</p>}{queries.isError && <div role="alert" className="inline-error">{queries.error instanceof ApiError && queries.error.status === 403 ? 'This account cannot access these records in the active workspace.' : 'The service is unavailable. Your current page data was not changed.'}<button onClick={() => void queries.refetch()}>Retry</button></div>}
     {item.path === '/leave-calendar' && <MonthlyCalendarCard filter={filter} />}
-    {item.path === '/leave' && leaveTypesPayload && <LeaveTypesCard value={leaveTypesPayload} filter={filter} />}
+    {item.path === '/leave' && <LeaveTypesCard value={leaveTypesEntry?.payload} filter={filter} pending={queries.isPending} error={leaveTypesEntry?.error ?? null} onRetry={() => void queries.refetch()} />}
     {cardPaths.map(({ path, payload, error }) => error ? <section className="glass-card" key={path}><p role="alert" className="status error">This section could not be loaded: {error}</p><button type="button" className="secondary-button" onClick={() => void queries.refetch()}>Retry</button></section> : <DataCard key={path} path={path} value={payload} filter={filter} />)}
     {item.path === '/policies' && <EmployeePolicyLibrary />}
     {item.path === '/sessions' && <MySessionsPanel />}
-    {item.path === '/notifications' && <NotificationActions notifications={notificationList} onChanged={() => void queries.refetch()} />}
+    {item.path === '/notifications' && <NotificationActions notifications={notificationList} pending={queries.isPending} error={notificationEntry?.error ?? null} onRetry={() => void queries.refetch()} onChanged={() => void queries.refetch()} />}
     {item.path === '/profile' && user.employee?.id && <ProfileEditor employeeId={user.employee.id} onSaved={() => void queries.refetch()} />}
-    {item.path === '/salary' && user.employee?.id && <SalaryDocumentDownloads employeeId={user.employee.id} documents={queries.data?.find(({ path }) => path.includes('/salary-documents'))?.payload.data} />}
+    {item.path === '/salary' && user.employee?.id && <SalaryDocumentDownloads employeeId={user.employee.id} documents={salaryDocumentsEntry?.payload.data} pending={queries.isPending} error={salaryDocumentsEntry?.error ?? null} onRetry={() => void queries.refetch()} />}
     {item.path === '/salary' && <OwnApprovedIncentives />}
     {item.path === '/assets' && <AssetDocumentsPanel assetIds={records(queries.data?.find(({ path }) => path.split('?')[0].endsWith('/assets'))?.payload.data).map((row) => Number((row as Record<string, unknown>).asset_id)).filter((id) => Number.isSafeInteger(id) && id > 0)} />}
     {item.path === '/security' && <MfaControls />}
     {item.path === '/security' && <EmployeeLocationExemption />}
-    {['/leave','/wfh','/overtime','/on-duty','/meetings'].includes(item.path) && <ExistingRequestActions kind={item.path} requests={requestList} onDone={() => void queries.refetch()} />}
-    {paths.length === 0 && item.path !== '/sessions' && <section className="glass-card"><p className="dashboard-empty">No records are available for this section.</p></section>}
+    {['/leave','/wfh','/overtime','/on-duty','/meetings'].includes(item.path) && <ExistingRequestActions kind={item.path} requests={requestList} pending={queries.isPending} error={requestListEntry?.error ?? null} onRetry={() => void queries.refetch()} onDone={() => void queries.refetch()} />}
+    {paths.length === 0 && item.path === '/profile' && !user.employee?.id && <section className="glass-card"><p role="alert" className="status error">No employee record is linked to this account yet, so there is no profile to show. Ask HR or Admin to link your employee record, then sign in again.</p></section>}
+    {paths.length === 0 && item.path !== '/sessions' && item.path !== '/profile' && <section className="glass-card"><p className="dashboard-empty">No records are available for this section.</p></section>}
     {kind && <section className="glass-card"><RequestForm kind={kind} onDone={() => { void queries.refetch(); void client.invalidateQueries({ queryKey: ['workspace-dashboard'] }); }} /></section>}
     {item.path === '/tasks' && user.employee?.id && <TaskTimer
       employeeId={user.employee.id}
@@ -899,14 +930,14 @@ function TaskTimer({ employeeId, onChanged }: { employeeId: number; onChanged: (
       <strong className="att-stat-value">{current.isPending ? 'Loading timer…' : current.isError ? 'Current timer could not be verified.' : activeTimerSummary}</strong>
     </div>
     {current.isError && <p role="alert" className="inline-error">Timer state is unavailable; start, resume, pause and stop are disabled until it can be checked. <button onClick={() => void current.refetch()}>Retry</button></p>}
-    {desktopReadinessQuery.isError && <p role="alert" className="inline-error">EEV Workforce Desktop status could not be verified. Start, resume and switch stay disabled until status is available. <button onClick={() => void desktopReadinessQuery.refetch()}>Retry</button></p>}
+    {desktopReadinessQuery.isError && <p role="alert" className="inline-error">E2V Workforce Desktop status could not be verified. Start, resume and switch stay disabled until status is available. <button onClick={() => void desktopReadinessQuery.refetch()}>Retry</button></p>}
     {!desktopReadinessQuery.isError && !desktopHeartbeatFresh && <p role="status" className="form-note">{desktopReadiness.reason === 'device_mismatch'
-      ? 'A different EEV desktop is connected, not the one bound to this browser. Connect this device from the desktop banner to start, resume or switch a task timer. Pause and stop remain available for a running timer.'
-      : desktopReadiness.message ?? 'To start, resume or switch a task timer, pair and connect EEV Workforce Desktop. Pause and stop remain available for a running timer.'}</p>}
+      ? 'A different E2V desktop is connected, not the one bound to this browser. Connect this device from the desktop banner to start, resume or switch a task timer. Pause and stop remain available for a running timer.'
+      : desktopReadiness.message ?? 'To start, resume or switch a task timer, pair and connect E2V Workforce Desktop. Pause and stop remain available for a running timer.'}</p>}
     {projects.isError && <p role="alert" className="inline-error">Assigned projects could not be loaded. <button onClick={() => void projects.refetch()}>Retry</button></p>}
     <div className="att-controls-row">
       <label>Active project<select value={project} onChange={(e) => { setProject(e.target.value); setTask(''); }} disabled={projects.isPending || act.isPending}><option value="">Choose a project</option>{projects.data?.options.map((item) => <option key={item.id} value={item.id}>{item.project_code ? `${item.project_code} · ` : ''}{item.name}</option>)}</select></label>
-      <label>Assigned task<select value={task} onChange={(e) => setTask(e.target.value)} disabled={!project || tasks.isPending || act.isPending}><option value="">{!project ? 'Select a project first' : tasks.isPending ? 'Loading assigned tasks…' : 'Choose an assigned task'}</option>{tasks.data?.options.map((item) => <option key={item.id} value={item.id}>{item.task_code ? `${item.task_code} · ` : ''}{item.title} ({item.status.replaceAll('_', ' ')})</option>)}</select></label>
+      <label>Assigned task<select value={task} onChange={(e) => setTask(e.target.value)} disabled={!project || tasks.isPending || act.isPending}><option value="">{!project ? 'Select a project first' : tasks.isPending ? 'Loading assigned tasks…' : 'Choose an assigned task'}</option>{tasks.data?.options.map((item) => <option key={item.id} value={item.id}>{item.task_code ? `${item.task_code} · ` : ''}{item.title} ({formatEnumText(item.status)})</option>)}</select></label>
     </div>
     {tasks.isError && <p role="alert" className="inline-error">Tasks for this project could not be loaded. <button onClick={() => void tasks.refetch()}>Retry</button></p>}
     <div className="employee-actions"><button className="primary-button" disabled={!canStartOrResume} onClick={() => act.mutate({ action: 'start', projectId: selectedProject, taskId: selectedTask })}>Start</button><button className="secondary-button" disabled={!canStartOrResume} onClick={() => act.mutate({ action: 'resume', projectId: selectedProject, taskId: selectedTask })}>Resume</button>
@@ -996,7 +1027,7 @@ function AttendanceControls({ employeeId, assignedOfficeId, assignedOfficeName, 
         if (!freshReadiness.connected) {
           throw new Error(freshReadiness.reason === 'device_mismatch'
             ? 'Clock-in blocked — a different desktop is connected, not the one bound to this browser. Connect this device from the desktop banner, then clock in.'
-            : `Clock-in blocked — ${freshReadiness.message ?? 'EEV Workforce Desktop is not connected. Connect it from the desktop banner, then clock in.'}`);
+            : `Clock-in blocked — ${freshReadiness.message ?? 'E2V Workforce Desktop is not connected. Connect it from the desktop banner, then clock in.'}`);
         }
         // Mirror the dashboard flow (overnight audit 2026-12-14): POST
         // without location first — outside the shift the server needs
@@ -1098,8 +1129,8 @@ function AttendanceControls({ employeeId, assignedOfficeId, assignedOfficeName, 
     {activeSessions.length === 0 ? (
       <div className="att-controls-row">
         <label>Work mode<select value={mode} onChange={(e) => setMode(e.target.value)}><option value="office">Office</option><option value="remote">Remote</option><option value="field">Field</option></select></label>
-        <button type="button" className="primary-button" disabled={busy || history.isPending || history.isError || !desktopReadiness.connected || (mode === 'office' && assignedOfficeId === null)} title={!desktopReadiness.connected ? 'Connect EEV Workforce Desktop before clocking in.' : undefined} onClick={() => void act('start')}>Start work session</button>
-        {!desktopReadiness.connected && <p role="status" className="form-note">Clock-in is blocked — {desktopReadiness.reason === 'device_mismatch' ? 'a different desktop is connected, not the one bound to this browser. Connect this device from the desktop banner.' : desktopReadiness.message ?? 'EEV Workforce Desktop must be paired, open and connected before clock-in.'}</p>}
+        <button type="button" className="primary-button" disabled={busy || history.isPending || history.isError || !desktopReadiness.connected || (mode === 'office' && assignedOfficeId === null)} title={!desktopReadiness.connected ? 'Connect E2V Workforce Desktop before clocking in.' : undefined} onClick={() => void act('start')}>Start work session</button>
+        {!desktopReadiness.connected && <p role="status" className="form-note">Clock-in is blocked — {desktopReadiness.reason === 'device_mismatch' ? 'a different desktop is connected, not the one bound to this browser. Connect this device from the desktop banner.' : desktopReadiness.message ?? 'E2V Workforce Desktop must be paired, open and connected before clock-in.'}</p>}
       </div>
     ) : (
       <div className="att-controls-stack">
@@ -1159,7 +1190,7 @@ function ProfileEditor({ employeeId, onSaved }: { employeeId: number; onSaved: (
   return <section className="glass-card employee-action-form"><h2>Update permitted profile details</h2><form onSubmit={(e)=>{e.preventDefault();mutation.mutate();}}>{([['personal_email','Personal email','email'],['mobile_number','Mobile number','tel'],['alternate_number','Alternate number','tel']] as const).map(([key,label,type])=><label key={key}>{label}<input type={type} maxLength={type==='tel'?10:undefined} pattern={type==='tel'?'[0-9]{10}':undefined} placeholder={type==='tel'?'10-digit phone number':undefined} value={values[key]} onChange={(e)=>setValues({...values,[key]:type==='tel'?e.target.value.replace(/\D/g,'').slice(0,10):e.target.value})}/></label>)}<div className="employee-actions"><button className="primary-button" disabled={mutation.isPending}>Save profile</button></div></form>{notice&&<p role={mutation.isError?'alert':'status'} className={mutation.isError?'status error':'status'}>{notice}</p>}</section>;
 }
 
-function SalaryDocumentDownloads({ employeeId, documents }: { employeeId: number; documents: unknown }) {
+function SalaryDocumentDownloads({ employeeId, documents, pending, error, onRetry }: { employeeId: number; documents: unknown; pending: boolean; error: string | null; onRetry: () => void }) {
   const [busy, setBusy] = useState(''); const [notice, setNotice] = useState('');
   const value = documents && typeof documents === 'object' ? documents as Record<string, unknown> : {};
   const slips = Array.isArray(value.salary_slips) ? value.salary_slips as Record<string, unknown>[] : [];
@@ -1177,6 +1208,10 @@ function SalaryDocumentDownloads({ employeeId, documents }: { employeeId: number
     } catch (error) { setNotice(error instanceof ApiError ? error.message : 'The document could not be downloaded.'); }
     finally { setBusy(''); }
   }
+  // Pending/error must never read as "no documents": the empty state
+  // below is only for a successful response with nothing in it.
+  if (pending) return <section className="glass-card"><h2>Salary documents</h2><p role="status" className="dashboard-empty">Loading salary documents…</p></section>;
+  if (error) return <section className="glass-card"><h2>Salary documents</h2><p role="alert" className="status error">Salary documents could not be loaded: {error}</p><button type="button" className="secondary-button" onClick={onRetry}>Retry</button></section>;
   if (slips.length === 0 && forms.length === 0) return <section className="glass-card"><h2>Salary documents</h2><p className="dashboard-empty">No available salary slips or Form 16 documents were returned for this account.</p></section>;
   return <section className="glass-card employee-action-form"><h2>Download salary documents</h2><p className="status">Files are fetched through the authenticated private API; no public storage URL is exposed.</p>
     {slips.map((slip) => <div className="employee-actions" key={`slip:${String(slip.id)}`}><span className="att-flag-chip">Salary slip · <b>{String(slip.period_year)}-{String(slip.period_month).padStart(2, '0')}</b></span><button type="button" className="secondary-button" disabled={Boolean(busy)} onClick={() => void download('slip', slip.id)}>{busy === `slip:${String(slip.id)}` ? 'Downloading…' : 'Download slip'}</button></div>)}
@@ -1185,7 +1220,7 @@ function SalaryDocumentDownloads({ employeeId, documents }: { employeeId: number
   </section>;
 }
 
-function NotificationActions({ notifications, onChanged }: { notifications: unknown; onChanged: () => void }) {
+function NotificationActions({ notifications, onChanged, pending = false, error = null, onRetry }: { notifications: unknown; onChanged: () => void; pending?: boolean; error?: string | null; onRetry?: () => void }) {
   const client = useQueryClient();
   const [id, setId] = useState(''); const [notice, setNotice] = useState('');
   const options = records(notifications).flatMap((value) => {
@@ -1203,6 +1238,9 @@ function NotificationActions({ notifications, onChanged }: { notifications: unkn
     },
     onError: (e) => setNotice(e instanceof ApiError ? e.message : 'Could not update notification.'),
   });
+  if (pending) return <section className="glass-card employee-action-form"><h2>Mark notification read</h2><p role="status" className="dashboard-empty">Loading notifications…</p></section>;
+  if (error) return <section className="glass-card employee-action-form"><h2>Mark notification read</h2><p role="alert" className="status error">Notifications could not be loaded, so none can be marked read yet. {onRetry && <button type="button" className="secondary-button" onClick={onRetry}>Retry</button>}</p></section>;
+  if (options.length === 0) return <section className="glass-card employee-action-form"><h2>Mark notification read</h2><p className="dashboard-empty">No notifications available to update.</p></section>;
   return <section className="glass-card employee-action-form"><h2>Mark notification read</h2><label>Notification<select required value={id} onChange={(e) => setId(e.target.value)}><option value="">Choose a notification</option>{options.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label><div className="employee-actions"><button className="primary-button" disabled={!id || mutation.isPending} onClick={() => mutation.mutate()}>{mutation.isPending ? 'Saving…' : 'Mark read'}</button></div>{notice && <p role={mutation.isError ? 'alert' : 'status'} className={mutation.isError ? 'status error' : 'status'}>{notice}</p>}</section>;
 }
 
@@ -1467,7 +1505,7 @@ function MfaControls() {
   </section>;
 }
 
-function ExistingRequestActions({kind,requests,onDone}:{kind:string;requests:unknown;onDone:()=>void}){
+function ExistingRequestActions({kind,requests,onDone,pending=false,error=null,onRetry}:{kind:string;requests:unknown;onDone:()=>void;pending?:boolean;error?:string|null;onRetry?:()=>void}){
   const [id,setId]=useState('');const [reason,setReason]=useState('');const [response,setResponse]=useState('');const [notice,setNotice]=useState('');
   const [leaveForm,setLeaveForm]=useState<Record<string,string>>({starts_on:date(),ends_on:date(),half_day:'false',pay_classification:'paid'});
   const options = records(requests).flatMap((value) => {
@@ -1507,6 +1545,8 @@ function ExistingRequestActions({kind,requests,onDone}:{kind:string;requests:unk
       reason:String(row.reason??''),half_day:row.half_day?'true':'false',half_day_period:String(row.half_day_period??'first_half'),
       pay_classification:String(row.pay_classification??'paid'),supporting_document_id:String(row.supporting_document_id??'')});
   }
+  if (pending) return <section className="glass-card employee-action-form"><h2>Update an existing request</h2><p role="status" className="dashboard-empty">Loading your {requestKindLabel} requests…</p></section>;
+  if (error) return <section className="glass-card employee-action-form"><h2>Update an existing request</h2><p role="alert" className="status error">Your {requestKindLabel} request history could not be loaded, so no request can be updated yet. {onRetry && <button type="button" className="secondary-button" onClick={onRetry}>Retry</button>}</p></section>;
   if (options.length === 0) return null;
   return <section className="glass-card employee-action-form"><h2>Update an existing request</h2><label>Request<select required value={id} onChange={(e)=>chooseRequest(e.target.value)}><option value="">Choose a request</option>{options.map((item)=><option key={item.id} value={item.id}>{formatDateOnly(item.label)} · {formatEnumText(item.status)}</option>)}</select></label>{id && <>
     {(canEdit||canRespond)&&<>
@@ -1730,7 +1770,11 @@ function MonthlyCalendarCard({ filter }: { filter: string }) {
         <button type="button" className="secondary-button" onClick={() => setMonthOffset((m) => m + 1)}>Next</button>
       </div>
     </div>
+    {/* Pending/error replace the grid + day detail: an unloaded month
+        must not read as a month with no leave or events. */}
     {calQuery.isPending && <p role="status" className="dashboard-empty">Loading calendar…</p>}
+    {calQuery.isError && <><p role="alert" className="status error">The leave calendar could not be loaded{calQuery.error instanceof ApiError ? `: ${calQuery.error.message}` : '.'}</p><button type="button" className="secondary-button" onClick={() => void calQuery.refetch()}>Retry</button></>}
+    {!calQuery.isPending && !calQuery.isError && <>
     <div className="employee-cal-grid" role="grid" aria-label={monthLabel}>
       {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((w) => <div key={w} className="employee-cal-weekday">{w}</div>)}
       {Array.from({ length: startWeekday }).map((_, i) => <div key={`empty-${i}`} className="employee-cal-cell empty" />)}
@@ -1754,11 +1798,12 @@ function MonthlyCalendarCard({ filter }: { filter: string }) {
         ? <p className="status">{selectedIsSunday ? 'Sunday weekly off.' : 'No scheduled events or leaves on this date.'}</p>
         : <ul className="employee-cal-list">{selectedEvents.map((ev) => <li key={ev.id}><strong>{ev.title}</strong> <span>· {formatEnumText(ev.source)}{ev.status ? ` (${formatEnumText(ev.status)})` : ''}</span></li>)}</ul>}
     </div>
+    </>}
   </section>;
 }
 
 
-function LeaveTypesCard({ value, filter }: { value: unknown; filter: string }) {
+function LeaveTypesCard({ value, filter, pending, error, onRetry }: { value: unknown; filter: string; pending: boolean; error: string | null; onRetry: () => void }) {
   const queryText = filter.trim().toLowerCase();
   const rows = (records(value) as Array<Record<string, unknown>>).filter((row) => {
     if (!queryText) return true;
@@ -1768,7 +1813,11 @@ function LeaveTypesCard({ value, filter }: { value: unknown; filter: string }) {
 
   return <section className="glass-card employee-data-card">
     <h2>Leave Types</h2>
-    {rows.length === 0 ? <p className="dashboard-empty">No leave types available.</p> : <div className="leave-types-grid">
+    {/* Pending/error must never read as "no leave types": the empty
+        state below is only for a successful response. */}
+    {pending ? <p role="status" className="dashboard-empty">Loading leave types…</p>
+      : error ? <><p role="alert" className="status error">Leave types could not be loaded: {error}</p><button type="button" className="secondary-button" onClick={onRetry}>Retry</button></>
+      : rows.length === 0 ? <p className="dashboard-empty">No leave types available.</p> : <div className="leave-types-grid">
       {rows.map((row, idx) => {
         const paid = Boolean(Number(row.is_paid ?? 1));
         return <article className="leave-type-item" key={String(row.id ?? row.code ?? idx)}>

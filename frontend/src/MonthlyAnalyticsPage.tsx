@@ -2,10 +2,11 @@ import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ActivityTimelinePanel } from './ActivityTimeline';
 import { AnimatedCounter } from './AnimatedCounter';
-import { ApiError, api } from './api';
+import { ApiError, api, apiBlob } from './api';
 import { WorkflowEfficiencyPanel } from './WorkflowEfficiencyPanel';
 import { WeeklyHoursBars } from './charts';
 import { formatMinutesCompact, formatSecondsClock } from './format';
+import { navItemForPath } from './navigation';
 import type { Role } from './workspace';
 
 /**
@@ -38,6 +39,21 @@ export function monthlyAnalyticsUrl(month: string, employeeId?: number | null): 
     params.set('employee_id', String(employeeId));
   }
   return `/api/v1/analytics/monthly?${params.toString()}`;
+}
+
+export type MonthlyExportFormat = 'xlsx' | 'pdf' | 'csv';
+
+export function monthlyExportUrl(month: string, employeeId: number, format: MonthlyExportFormat): string {
+  const from = `${month}-01`;
+  const lastDay = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).getUTCDate();
+  const to = `${month}-${String(lastDay).padStart(2, '0')}`;
+  const base = `/api/v1/attendance/employees/${employeeId}/activity-export?from=${from}&to=${to}`;
+  return format === 'csv' ? base : `${base}&format=${format}`;
+}
+
+/** Clean user-facing export failure text — never the raw server body. */
+export function monthlyExportErrorMessage(format: MonthlyExportFormat): string {
+  return `The ${format.toUpperCase()} export could not be downloaded. Please try again; if it keeps failing, contact HR/Admin.`;
 }
 
 export function monthLabel(month: string): string {
@@ -253,6 +269,9 @@ function SecondsCards({ title, block, caption }: { title: string; block: Monthly
 export function MonthlyAnalyticsPage({ role, userId }: { role: Role; userId: number }) {
   const [month, setMonth] = useState(() => currentMonthIst());
   const [employeeFilter, setEmployeeFilter] = useState<number | null>(null);
+  const [exporting, setExporting] = useState<MonthlyExportFormat | null>(null);
+  const [exportError, setExportError] = useState('');
+  const [failedExport, setFailedExport] = useState<MonthlyExportFormat | null>(null);
   const canViewTeam = role === 'Manager' || role === 'Team Leader' || role === 'Admin' || role === 'HR';
 
   const query = useQuery({
@@ -285,8 +304,37 @@ export function MonthlyAnalyticsPage({ role, userId }: { role: Role; userId: num
     : null;
   const teamTitle = analytics?.scopeType === 'department' ? 'Department comparison' : 'Team comparison';
 
+  // Export via fetch/blob, never a plain link: a failed export used to
+  // navigate the browser to the API URL and print the raw JSON error
+  // on screen. Here any failure stays on this page as a clean message.
+  const downloadExport = async (format: MonthlyExportFormat) => {
+    if (exporting) return;
+    setExporting(format);
+    setExportError('');
+    setFailedExport(null);
+    try {
+      const blob = await apiBlob(monthlyExportUrl(month, employeeFilter ?? userId, format));
+      // A JSON body here is an error payload, not a file — do not save
+      // or display it.
+      if (blob.type.includes('application/json')) throw new Error('Export returned an error payload.');
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `activity-export-${month}.${format}`;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch {
+      setFailedExport(format);
+      setExportError(monthlyExportErrorMessage(format));
+    } finally {
+      setExporting(null);
+    }
+  };
+
   return <div className="resource-page role-workspace-page">
-    <div className="hero compact"><div><div className="hero-kicker">Reporting · Monthly analytics</div><h1>Monthly Analytics</h1></div></div>
+    <div className="hero compact"><div><div className="hero-kicker">Reporting · Monthly summary</div><h1>Monthly Summary</h1>{navItemForPath(role, '/monthly-analytics')?.description && <p>{navItemForPath(role, '/monthly-analytics')?.description}</p>}</div></div>
 
     <section className="c" aria-label="Month selector">
       <form className="role-inline" onSubmit={(event) => event.preventDefault()}>
@@ -303,19 +351,20 @@ export function MonthlyAnalyticsPage({ role, userId }: { role: Role; userId: num
           </select>
         </label>}
         <button type="button" className="secondary-button" onClick={() => void query.refetch()}>Refresh</button>
-        {(() => {
-          const employeeId = employeeFilter ?? userId;
-          const from = `${month}-01`;
-          const lastDay = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).getUTCDate();
-          const to = `${month}-${String(lastDay).padStart(2, '0')}`;
-          const base = `/api/v1/attendance/employees/${employeeId}/activity-export?from=${from}&to=${to}`;
-          return <span className="role-inline">
-            <a className="secondary-button" href={`${base}&format=xlsx`}>Export XLSX</a>
-            <a className="secondary-button" href={`${base}&format=pdf`}>Export PDF</a>
-            <a className="secondary-button" href={base}>Export CSV</a>
-          </span>;
-        })()}
+        <span className="role-inline">
+          {(['xlsx', 'pdf', 'csv'] as MonthlyExportFormat[]).map((format) => (
+            <button key={format} type="button" className="secondary-button" disabled={exporting !== null}
+              onClick={() => void downloadExport(format)}>
+              {exporting === format ? `Exporting ${format.toUpperCase()}…` : `Export ${format.toUpperCase()}`}
+            </button>
+          ))}
+        </span>
       </form>
+      {exportError && <div role="alert" className="status error status-action-row">
+        <span>{exportError}</span>
+        {failedExport && <button type="button" className="secondary-button" disabled={exporting !== null}
+          onClick={() => void downloadExport(failedExport)}>Retry export</button>}
+      </div>}
       <p className="form-note">
         {selectedEmployeeName ? `Showing ${selectedEmployeeName} · ${monthLabel(month)}` : `Showing ${monthLabel(month)}`}
         {analytics?.month && analytics.month !== month ? ` · server returned ${analytics.month}` : ''}
