@@ -11,8 +11,8 @@ use Symfony\Component\HttpKernel\Exception\ServiceUnavailableHttpException;
 /**
  * Supporting documents for assets (invoice, warranty card, handover
  * photo...). Reuses the employee-document pattern: strict PDF/PNG/JPEG
- * validation (EmployeeDocumentValidator), malware scan on upload AND
- * download (DocumentMalwareScanner), and durable DB media chunks so
+ * validation (EmployeeDocumentValidator: type/size/content) and
+ * durable DB media chunks so
  * files survive ephemeral filesystems.
  *
  * Permission scope: upload/withdraw need assets.manage (Admin/HR);
@@ -27,7 +27,6 @@ class AssetDocumentService
         private readonly EmployeeScopedAuthorization $scope,
         private readonly OrganizationAudit $audit,
         private readonly EmployeeDocumentValidator $validator,
-        private readonly DocumentMalwareScanner $scanner,
     ) {}
 
     /** @return list<array<string, mixed>> */
@@ -48,11 +47,10 @@ class AssetDocumentService
         abort_unless($this->scope->hasPermission($actor, 'assets.manage'), 403);
         $this->assertAssetExists($assetId);
         $info = $this->validator->inspect($file);
-        $sourcePath = $file->getRealPath();
-        if (! is_string($sourcePath) || $sourcePath === '') {
+        $sourcePath = tempnam(sys_get_temp_dir(), 'eev-upload-');
+        if ($sourcePath === false || file_put_contents($sourcePath, $info['content']) !== $info['bytes']) {
             throw new ServiceUnavailableHttpException(null, 'Document upload is unavailable.');
         }
-        $this->scanner->assertClean($sourcePath);
 
         $id = DB::transaction(function () use ($actor, $assetId, $title, $kind, $file, $info, $sourcePath): int {
             abort_if(DB::table('assets')->where('id', $assetId)->lockForUpdate()->first() === null, 404);
@@ -66,10 +64,12 @@ class AssetDocumentService
             ]);
             $this->storeChunks($documentId, $sourcePath, $info['bytes'], $info['hash']);
             $this->audit->record($actor, 'asset.document.uploaded', 'asset_document', $documentId, null,
-                ['asset_id' => $assetId, 'document_kind' => $kind, 'scan' => 'clean']);
+                ['asset_id' => $assetId, 'document_kind' => $kind, 'validation' => 'type_size_content']);
 
             return $documentId;
         }, 3);
+
+        @unlink($sourcePath);
 
         return $this->record($id);
     }
@@ -84,7 +84,9 @@ class AssetDocumentService
         abort_if($row === null, 404);
         $path = $this->materialize($row);
         try {
-            $this->scanner->assertCleanStoredFile($path, (string) $row->sha256);
+            if (! hash_equals((string) $row->sha256, (string) hash_file('sha256', $path))) {
+                throw new ServiceUnavailableHttpException(null, 'Document integrity verification failed.');
+            }
             $content = file_get_contents($path);
         } finally {
             @unlink($path);

@@ -43,8 +43,6 @@ class AdminConfigurationService
         'salary.slip_uploaded' => ['employee'],
         'employee.exit_initiated' => ['employee', 'hr', 'reporting_manager'],
         'employee.exit_completed' => ['hr', 'reporting_manager'],
-        'performance.kpi_submitted' => ['reporting_manager'],
-        'performance.kpi_reviewed' => ['employee'],
         'work_task.due_reminder' => ['assignee'],
         'work_task.overdue' => ['assignee', 'assigner', 'team_lead'],
     ];

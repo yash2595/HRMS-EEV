@@ -7,6 +7,7 @@ use App\Models\BiometricDevice;
 use App\Models\BiometricDeviceEmployeeMapping;
 use App\Models\BiometricIngestionBatch;
 use App\Models\BiometricIngestionRecord;
+use App\Models\Employee;
 use App\Models\Office;
 use App\Models\User;
 use App\Services\Employees\EmployeeOfficeAssignmentResolver;
@@ -23,7 +24,7 @@ use Throwable;
 
 class BiometricIngestionService
 {
-    private const MAX_RECORDS_PER_BATCH = 500;
+    private const MAX_RECORDS_PER_BATCH = 2000;
 
     private const MAX_RETRIES = 5;
 
@@ -59,7 +60,7 @@ class BiometricIngestionService
             'idempotency_key' => ['required', 'string', 'size:64', 'regex:/\A[a-f0-9]{64}\z/'],
         ])->validate();
         if (! array_is_list($records) || count($records) > self::MAX_RECORDS_PER_BATCH) {
-            throw ValidationException::withMessages(['records' => 'A batch must be a list of no more than 500 records.']);
+            throw ValidationException::withMessages(['records' => 'A batch must be a list of no more than 2000 records.']);
         }
 
         $requestFingerprint = $this->requestFingerprint('manual_import', $records, null, null);
@@ -91,6 +92,60 @@ class BiometricIngestionService
                 throw ValidationException::withMessages(['preview_key' => 'The import preview key is already in use.']);
             }
         }, 3);
+    }
+
+    public function isFuturePunch(CarbonImmutable $occurredAtUtc): bool
+    {
+        $skewSeconds = max(0, (int) config('biometric.future_punch_skew_seconds', 0));
+
+        return $occurredAtUtc->greaterThan(CarbonImmutable::now('UTC')->addSeconds($skewSeconds));
+    }
+
+    /**
+     * Import-preview dry run for one parsed row (batch A2): exactly the
+     * checks confirm would apply — shape, timestamp, future punch,
+     * employee resolution (device mapping or HRMS employee code) and
+     * the actor's employee scope — without writing anything. Returns
+     * the safe error code, or null when the row would be accepted, so
+     * preview rows_valid matches confirm reality.
+     *
+     * @param  array<string, mixed>  $record
+     */
+    public function previewRecordError(User $actor, BiometricDevice $device, array $record): ?string
+    {
+        unset($record['__file_row_number'], $record['__file_error'], $record['__missing_clock_out'], $record['__missing_clock_in']);
+        $data = $this->validatedEventFields($record, $device);
+        if ($data['error'] !== null) {
+            return $data['error'];
+        }
+
+        try {
+            $occurredAt = CarbonImmutable::instance(
+                $this->timestamps->normalize($data['original_timestamp'], $data['source_timezone']));
+        } catch (\InvalidArgumentException) {
+            return 'invalid_source_timestamp';
+        }
+
+        if ($this->isFuturePunch($occurredAt)) {
+            return 'future_punch';
+        }
+
+        [$employee, , $mappingError] = $this->resolveMapping(
+            $device, $data['external_employee_identifier'], $data['source_timezone'], $occurredAt, true);
+        if ($mappingError !== null) {
+            return $mappingError;
+        }
+        if ($employee === null) {
+            return 'unknown_employee_identifier';
+        }
+
+        try {
+            $this->authorization->assertEmployeeScope($actor, 'attendance.import', $device, $employee, $occurredAt);
+        } catch (AuthorizationException) {
+            return 'outside_authorized_scope';
+        }
+
+        return null;
     }
 
     public function batches(User $actor, int $deviceId, int $perPage = 20): LengthAwarePaginator
@@ -137,7 +192,7 @@ class BiometricIngestionService
         ])->validate();
 
         if (! array_is_list($records) || count($records) > self::MAX_RECORDS_PER_BATCH) {
-            throw ValidationException::withMessages(['records' => 'A batch must be a list of no more than 500 records.']);
+            throw ValidationException::withMessages(['records' => 'A batch must be a list of no more than 2000 records.']);
         }
 
         $requestFingerprint = $this->requestFingerprint($source, $records, $checkpointBefore, $checkpointAfter);
@@ -183,8 +238,11 @@ class BiometricIngestionService
                     'rejected' => 0,
                 ];
 
-                foreach ($records as $offset => $input) {
-                    $this->processRecord($batch, $device, $input, $offset + 1, $currentActor, $counts, $parsedUpload);
+                // Punch pairing is order-sensitive (1st=in, 2nd=out, ...),
+                // so process chronologically even if a device/file batch
+                // arrives shuffled. Original row numbers are preserved.
+                foreach ($this->chronologicalOrder($records, $device) as [$offset, $input]) {
+                    $this->processRecord($batch, $device, $input, $offset + 1, $currentActor, $counts, $parsedUpload, $source);
                 }
 
                 $now = CarbonImmutable::now('UTC');
@@ -324,7 +382,41 @@ class BiometricIngestionService
         }, 3);
     }
 
-    private function processRecord(BiometricIngestionBatch $batch, BiometricDevice $device, mixed $input, int $rowNumber, ?User $actor, array &$counts, bool $parsedUpload = false): void
+    /**
+     * @param  list<mixed>  $records
+     * @return list<array{0: int, 1: mixed}> [original offset, record] in punch-time order;
+     *                                       records with no parseable timestamp keep
+     *                                       their relative order at the end
+     */
+    private function chronologicalOrder(array $records, BiometricDevice $device): array
+    {
+        $keyed = [];
+        foreach ($records as $offset => $input) {
+            $sortKey = null;
+            if (is_array($input) && is_string($input['timestamp'] ?? null)) {
+                try {
+                    $timezone = is_string($input['timezone'] ?? null) ? $input['timezone'] : (string) $device->source_timezone;
+                    $sortKey = $this->timestamps->normalize($input['timestamp'], $timezone)->format('Y-m-d H:i:s.u');
+                } catch (\InvalidArgumentException) {
+                    $sortKey = null;
+                }
+            }
+            $keyed[] = [$offset, $input, $sortKey];
+        }
+
+        // usort is stable: equal timestamps keep submission order.
+        usort($keyed, static function (array $a, array $b): int {
+            if ($a[2] === null || $b[2] === null) {
+                return ($a[2] === null) <=> ($b[2] === null);
+            }
+
+            return strcmp($a[2], $b[2]);
+        });
+
+        return array_map(static fn (array $row): array => [$row[0], $row[1]], $keyed);
+    }
+
+    private function processRecord(BiometricIngestionBatch $batch, BiometricDevice $device, mixed $input, int $rowNumber, ?User $actor, array &$counts, bool $parsedUpload = false, string $source = 'automatic_sync'): void
     {
         $fileError = null;
         if ($parsedUpload && is_array($input)) {
@@ -336,7 +428,7 @@ class BiometricIngestionService
             if (is_string($candidateError) && in_array($candidateError, self::FILE_ROW_ERRORS, true)) {
                 $fileError = $candidateError;
             }
-            unset($input['__file_row_number'], $input['__file_error']);
+            unset($input['__file_row_number'], $input['__file_error'], $input['__missing_clock_out'], $input['__missing_clock_in']);
         }
         $data = $fileError === null
             ? $this->validatedEventFields($input, $device)
@@ -371,6 +463,13 @@ class BiometricIngestionService
             }
         }
 
+        // Future punch reject (batch A2): a punch ahead of server time
+        // (configurable skew, default zero) is rejected, never stored
+        // as a punch and never opens/closes a session.
+        if ($safeError === null && $occurredAt !== null && $this->isFuturePunch($occurredAt)) {
+            $safeError = 'future_punch';
+        }
+
         if ($safeError === null && $data['source_record_id'] !== null) {
             $existing = BiometricAttendancePunch::query()->with('ingestionRecord')
                 ->where('device_id', $device->id)->where('source_record_id', $data['source_record_id'])
@@ -387,10 +486,10 @@ class BiometricIngestionService
         }
 
         if ($safeError === null && $result !== 'duplicate') {
-            [$employee, $mapping, $mappingError] = $this->resolveMapping($device, $data['external_employee_identifier'], $data['source_timezone'], $occurredAt);
+            [$employee, $mapping, $mappingError] = $this->resolveMapping($device, $data['external_employee_identifier'], $data['source_timezone'], $occurredAt, $source === 'manual_import');
             if ($mappingError !== null) {
                 $safeError = $mappingError;
-            } elseif ($employee === null || $mapping === null) {
+            } elseif ($employee === null) { // mapping may be null for manual employee-code import
                 $result = 'unmapped';
             } elseif ($actor !== null) {
                 try {
@@ -468,6 +567,7 @@ class BiometricIngestionService
                     $employee,
                     $occurredAt,
                     $data['source_event_type'],
+                    $source === 'manual_import',
                 );
             } elseif ($result === 'ambiguous_duplicate' && $employee !== null && $occurredAt !== null) {
                 $this->attendanceSync->refreshAfterSourceChange($employee, $occurredAt);
@@ -548,12 +648,12 @@ class BiometricIngestionService
         return $value;
     }
 
-    private function resolveMapping(BiometricDevice $device, string $externalIdentifier, string $sourceTimezone, CarbonImmutable $occurredAt): array
+    private function resolveMapping(BiometricDevice $device, string $externalIdentifier, string $sourceTimezone, CarbonImmutable $occurredAt, bool $allowEmployeeNumber = false): array
     {
         $mappings = BiometricDeviceEmployeeMapping::query()
             ->with('employee.designation')
             ->where('device_id', $device->id)
-            ->where('external_employee_identifier', $externalIdentifier)
+            ->whereRaw('LOWER(external_employee_identifier) = ?', [mb_strtolower(trim($externalIdentifier))])
             ->where('status', '!=', 'cancelled')
             ->where('effective_from', '<=', $occurredAt->format('Y-m-d H:i:s.u'))
             ->where(fn ($query) => $query->whereNull('effective_to')->orWhere('effective_to', '>', $occurredAt->format('Y-m-d H:i:s.u')))
@@ -563,6 +663,34 @@ class BiometricIngestionService
             return [null, null, 'conflicting_employee_mappings'];
         }
         if ($mappings->isEmpty()) {
+            // Manager Excel files normally carry the HRMS employee code
+            // (e.g. EEV-003), not a device mapping id. For manual import
+            // only, resolve that code directly (office + employment-date
+            // checks below still apply, and the actor's scope is checked
+            // by the caller). Automatic device sync never falls back.
+            if ($allowEmployeeNumber) {
+                $byNumber = Employee::query()->with('designation')
+                    ->whereRaw('LOWER(employee_number) = ?', [mb_strtolower(trim($externalIdentifier))])
+                    ->orderBy('id')->limit(2)->get();
+                if ($byNumber->count() > 1) {
+                    return [null, null, 'conflicting_employee_mappings'];
+                }
+                if ($byNumber->count() === 1) {
+                    $employee = $byNumber->first();
+                    if ($this->officeAssignments->officeIdAt($employee, $occurredAt) !== (int) $device->office_id) {
+                        return [null, null, 'mapping_employee_scope_conflict'];
+                    }
+                    $sourceDate = $occurredAt->setTimezone(new DateTimeZone($sourceTimezone))->toDateString();
+                    if ($sourceDate < $employee->employment_started_at->toDateString()
+                        || ($employee->employment_ended_at !== null && $sourceDate > $employee->employment_ended_at->toDateString())
+                        || ($employee->archived_at !== null && $occurredAt->greaterThan($employee->archived_at))) {
+                        return [null, null, null];
+                    }
+
+                    return [$employee, null, null];
+                }
+            }
+
             return [null, null, null];
         }
 

@@ -32,8 +32,8 @@ class BiometricDeviceCredentialService
             }
 
             $previousCount = $device->tokens()->where('name', self::TOKEN_NAME)->count();
-            // L3 (Dec 2026): 90d -> 30d, config-driven (adms.credential_ttl_days).
-            $expiresAt = CarbonImmutable::now('UTC')->addDays((int) config('adms.credential_ttl_days', 30));
+            // Device-ingestion credential lifetime: 30 days, config-driven.
+            $expiresAt = CarbonImmutable::now('UTC')->addDays((int) config('biometric.credential_ttl_days', 30));
             $newToken = $device->createToken(self::TOKEN_NAME, [self::TOKEN_ABILITY], $expiresAt);
             $device->tokens()->where('name', self::TOKEN_NAME)->where('id', '<>', $newToken->accessToken->getKey())->delete();
             $this->audit->record($currentActor, 'biometric.device_credential_rotated', 'biometric_device', $device->id, [

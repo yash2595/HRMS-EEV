@@ -30,7 +30,7 @@ class BiometricAttendanceImportService
         $previewRows = [];
 
         foreach ($records as $offset => $record) {
-            $errorCode = $this->rowError($record, $device);
+            $errorCode = $this->rowError($record, $device, $actor);
             $rowNumber = (int) ($record['__file_row_number'] ?? $offset + 2);
             $previewRows[] = [
                 'row_number' => $rowNumber,
@@ -38,6 +38,11 @@ class BiometricAttendanceImportService
                 'timezone' => is_string($record['timezone'] ?? null) ? $record['timezone'] : $device->source_timezone,
                 'event_type' => is_string($record['event_type'] ?? null) ? $record['event_type'] : null,
                 'employee_identifier_present' => is_string($record['employee_identifier'] ?? null) && $record['employee_identifier'] !== '',
+                'missing_clock_out' => ($record['__missing_clock_out'] ?? false) === true,
+                'missing_clock_in' => ($record['__missing_clock_in'] ?? false) === true,
+                'warning_code' => ($record['__missing_clock_out'] ?? false) === true
+                    ? 'missing_clock_out'
+                    : (($record['__missing_clock_in'] ?? false) === true ? 'missing_clock_in' : null),
                 'error_code' => $errorCode,
             ];
             if ($errorCode !== null) {
@@ -57,6 +62,12 @@ class BiometricAttendanceImportService
             'preview_key' => $previewKey,
             'expires_at' => $expiresAt->toISOString(),
             'rows_seen' => count($records),
+            'source_rows_seen' => count(array_unique(array_map(static fn (array $r): int => (int) ($r['__file_row_number'] ?? 0), $records))),
+            'employees_seen' => count(array_unique(array_filter(array_map(static fn (array $r): ?string => is_string($r['employee_identifier'] ?? null) && $r['employee_identifier'] !== '' ? $r['employee_identifier'] : null, $records)))),
+            'punch_records' => count($records),
+            'single_punch_rows' => count(array_filter($records, static fn (array $r): bool => ($r['__missing_clock_out'] ?? false) === true)),
+            'missing_clock_out_rows' => count(array_filter($records, static fn (array $r): bool => ($r['__missing_clock_out'] ?? false) === true)),
+            'missing_clock_in_rows' => count(array_filter($records, static fn (array $r): bool => ($r['__missing_clock_in'] ?? false) === true)),
             'rows_valid' => count($records) - count($errors),
             'rows_invalid' => count($errors),
             'preview_rows' => array_slice($previewRows, 0, 20),
@@ -105,7 +116,7 @@ class BiometricAttendanceImportService
     }
 
     /** @param array<string, mixed> $record */
-    private function rowError(array $record, BiometricDevice $device): ?string
+    private function rowError(array $record, BiometricDevice $device, User $actor): ?string
     {
         if (isset($record['__file_error'])) {
             return is_string($record['__file_error']) ? $record['__file_error'] : 'invalid_file_row';
@@ -146,6 +157,9 @@ class BiometricAttendanceImportService
             return 'invalid_source_timestamp';
         }
 
-        return null;
+        // Dry-run the confirm checks (batch A2): unknown employee ID,
+        // outside the actor's scope and future punches are invalid at
+        // preview time, so rows_valid is the confirm-accepted count.
+        return $this->ingestion->previewRecordError($actor, $device, $record);
     }
 }

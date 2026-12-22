@@ -7,9 +7,7 @@ use App\Models\Employee;
 use App\Models\EmployeeDocument;
 use App\Models\EmployeeDriveFolder;
 use App\Models\EmployeeDriveSyncItem;
-use App\Models\TcrMonthlySubmission;
 use App\Models\User;
-use App\Services\Attendance\TcrMonthlyService;
 use App\Services\Employees\AuditHashChain;
 use App\Services\Employees\EmployeeDocumentMediaStore;
 use App\Services\Employees\WorkspaceContext;
@@ -26,7 +24,13 @@ use Illuminate\Support\Str;
  * Employee Google Drive folder sync (Yash spec 2026-12-16).
  *
  * One folder per employee inside the Admin-configured master folder:
- *   "<EmployeeCode> - <Full Name>"/{Documents,Attendance,TCR,Orientation,Tasks}
+ *   "<EmployeeCode> - <Full Name>"/  (files directly inside, no subfolders)
+ *
+ * Yash spec 2026-12-21: ONLY employee documents and the accepted-policy
+ * acknowledgement are saved. No employee-details snapshot, no TCR, no
+ * attendance, no tasks, no orientation file, and no empty subfolders.
+ * The employee folder itself is created lazily on the first document /
+ * policy acceptance, never on its own.
  *
  * Hard rules:
  *  - ACCESS ONLY ADMIN: master link/mail, folder links and sync status
@@ -67,7 +71,7 @@ class EmployeeDriveSyncService
     {
         $code = trim((string) ($employee->getAttribute('employee_number') ?? ''));
         if ($code === '') {
-            $code = 'EEV-'.$employee->getKey();
+            $code = 'E2V-'.$employee->getKey();
         }
         $name = trim((string) ($employee->user?->name ?? ''));
         if ($name === '') {
@@ -84,37 +88,20 @@ class EmployeeDriveSyncService
     // Queueing (all no-ops while disabled; never throw to the caller)
     // ------------------------------------------------------------------
 
+    /**
+     * No standalone folder provisioning (Yash 2026-12-21): an empty
+     * employee folder must never be created. The folder is created
+     * lazily when the first document / policy acceptance syncs.
+     */
     public function queueFolderProvisioning(Employee $employee, ?User $actor = null): ?EmployeeDriveSyncItem
     {
-        return $this->queue($employee, 'folder', 'employee', (int) $employee->getKey(),
-            'folder:'.$employee->getKey(), null, null, null, $actor);
+        return null;
     }
 
-    /**
-     * Details snapshot. Append-only + idempotent: the dedupe key carries
-     * the content hash, so an unchanged profile queues nothing and a
-     * changed profile adds a NEW versioned snapshot file (old remains).
-     */
+    /** Disabled (Yash 2026-12-21): no employee-details snapshot in Drive. */
     public function queueSnapshot(Employee $employee, ?User $actor = null): ?EmployeeDriveSyncItem
     {
-        if (! $this->enabled()) {
-            return null;
-        }
-        try {
-            $data = $this->snapshotData($employee);
-            unset($data['generated_at_utc']);
-            $hash = substr(hash('sha256', json_encode($data, JSON_THROW_ON_ERROR)), 0, 16);
-            $fileName = 'employee-details-'.CarbonImmutable::now('UTC')->format('Ymd-His').'-'.$hash.'.json';
-
-            return $this->queue($employee, 'snapshot', 'employee', (int) $employee->getKey(),
-                'snapshot:'.$employee->getKey().':'.$hash, null, $fileName, 'application/json', $actor);
-        } catch (\Throwable $exception) {
-            Log::warning('drive_sync.snapshot_queue_failed', [
-                'employee_id' => $employee->getKey(), 'error' => $exception->getMessage(),
-            ]);
-
-            return null;
-        }
+        return null;
     }
 
     public function queueDocument(EmployeeDocument $document, ?User $actor = null): ?EmployeeDriveSyncItem
@@ -125,78 +112,67 @@ class EmployeeDriveSyncService
         }
 
         return $this->queue($employee, 'document', 'employee_document', (int) $document->getKey(),
-            'document:'.$document->getKey(), 'Documents', null, null, $actor);
+            'document:'.$document->getKey(), null, null, null, $actor);
     }
 
-    /**
-     * Queue the submitted month's Excel + PDF copies into TCR/.
-     * With $newVersion, an already-synced month is copied again as a new
-     * versioned file (append-only); the previous copy remains.
-     */
-    public function queueTcrSubmission(TcrMonthlySubmission $submission, ?User $actor = null, bool $newVersion = false): void
+    /** Disabled (Yash 2026-12-21): no TCR copies in Drive. */
+    public function queueTcrSubmission(mixed $submission, ?User $actor = null, bool $newVersion = false): void
     {
-        $employee = $submission->employee;
-        if (! $employee instanceof Employee) {
-            return;
-        }
-        foreach (['xlsx', 'pdf'] as $format) {
-            $base = 'tcr:'.$submission->getKey().':'.$format;
-            if ($newVersion && Schema::hasTable('employee_drive_sync_items')) {
-                $version = EmployeeDriveSyncItem::query()
-                    ->where('dedupe_key', 'like', $base.'%')->count() + 1;
-                $this->queue($employee, 'tcr_'.$format, 'tcr_monthly_submission', (int) $submission->getKey(),
-                    $base.':v'.$version, 'TCR', null, null, $actor, adoptExisting: false);
-            } else {
-                $this->queue($employee, 'tcr_'.$format, 'tcr_monthly_submission', (int) $submission->getKey(),
-                    $base, 'TCR', null, null, $actor);
-            }
-        }
     }
 
+    /** Disabled (Yash 2026-12-21): no orientation file in Drive. */
     public function queueOrientationAcknowledgement(Employee $employee, ?User $actor = null): ?EmployeeDriveSyncItem
     {
-        if (! $this->enabled() || ! Schema::hasTable('orientation_completion_records')) {
-            return null;
-        }
-        $record = DB::table('orientation_completion_records')
-            ->where('employee_id', $employee->getKey())
-            ->whereNotNull('acknowledged_at_utc')
-            ->orderByDesc('acknowledged_at_utc')->orderByDesc('id')->first();
-        if ($record === null) {
-            return null;
-        }
-
-        return $this->queue($employee, 'orientation', 'orientation_completion_record', (int) $record->id,
-            'orientation:'.$record->id, 'Orientation',
-            'orientation-acknowledgement.json', 'application/json', $actor);
+        return null;
     }
 
     /**
-     * Onboarding/activation + backfill entry point: folder + snapshot,
-     * and optionally every existing document / submitted TCR /
-     * orientation acknowledgement (drive-sync:backfill for employees
-     * who existed before the feature was enabled). Idempotent.
+     * Accepted-policy acknowledgement: one small JSON proof per policy
+     * the employee accepted (policy title/type/version/hash + when it
+     * was accepted). This is the ONLY policy artefact saved to Drive.
+     */
+    public function queuePolicyAcceptance(Employee $employee, int $acceptanceId, ?User $actor = null): ?EmployeeDriveSyncItem
+    {
+        if (! $this->enabled() || ! Schema::hasTable('employee_policy_acceptances')) {
+            return null;
+        }
+        $exists = DB::table('employee_policy_acceptances')
+            ->where('id', $acceptanceId)->where('employee_id', $employee->getKey())->exists();
+        if (! $exists) {
+            return null;
+        }
+
+        return $this->queue($employee, 'policy_acceptance', 'employee_policy_acceptance', $acceptanceId,
+            'policy-acceptance:'.$acceptanceId, null, null, 'application/json', $actor);
+    }
+
+    /** Queue every policy acceptance the employee has already made. */
+    public function queuePolicyAcceptances(Employee $employee, ?User $actor = null): void
+    {
+        if (! $this->enabled() || ! Schema::hasTable('employee_policy_acceptances')) {
+            return;
+        }
+        DB::table('employee_policy_acceptances')->where('employee_id', $employee->getKey())
+            ->orderBy('id')->pluck('id')
+            ->each(fn ($id) => $this->queuePolicyAcceptance($employee, (int) $id, $actor));
+    }
+
+    /**
+     * Backfill entry point (drive-sync:backfill / Admin provision):
+     * existing employee documents + accepted-policy acknowledgements
+     * only. Without $includeExisting nothing is queued at all — no
+     * empty folder, no snapshot. Idempotent.
      */
     public function provisionEmployee(Employee $employee, ?User $actor = null, bool $includeExisting = false): void
     {
-        if (! $this->enabled()) {
-            return;
-        }
-        $this->queueFolderProvisioning($employee, $actor);
-        $this->queueSnapshot($employee, $actor);
-        if (! $includeExisting) {
+        if (! $this->enabled() || ! $includeExisting) {
             return;
         }
         if (Schema::hasTable('employee_documents')) {
             EmployeeDocument::query()->where('employee_id', $employee->getKey())
                 ->orderBy('id')->each(fn (EmployeeDocument $document) => $this->queueDocument($document, $actor));
         }
-        if (Schema::hasTable('tcr_monthly_submissions')) {
-            TcrMonthlySubmission::query()->where('employee_id', $employee->getKey())
-                ->whereIn('status', ['submitted', 'locked'])->orderBy('id')
-                ->each(fn (TcrMonthlySubmission $submission) => $this->queueTcrSubmission($submission, $actor));
-        }
-        $this->queueOrientationAcknowledgement($employee, $actor);
+        $this->queuePolicyAcceptances($employee, $actor);
     }
 
     private function queue(
@@ -304,30 +280,31 @@ class EmployeeDriveSyncService
             return;
         }
 
+        if (! in_array($item->kind, ['document', 'policy_acceptance'], true)) {
+            // Yash 2026-12-21: only documents + accepted-policy
+            // acknowledgement sync. Anything queued by an older build
+            // (snapshot/TCR/orientation/folder) is skipped, never saved.
+            $item->forceFill(['status' => 'skipped',
+                'last_error' => 'Only employee documents and accepted-policy acknowledgement are saved to Master Drive.'])->save();
+            $this->mirrorDocumentStatus($item);
+
+            return;
+        }
         $item->forceFill(['attempts' => (int) $item->attempts + 1, 'status' => 'pending'])->save();
         try {
             if ($this->settings->masterFolderId() === null) {
                 throw new DriveSyncException('Master Drive folder is not set. Set it in Admin settings (Master Drive).');
             }
-            if ($item->kind === 'folder') {
-                $folder = $this->ensureEmployeeFolder($employee, $item->queued_by_user_id);
-                $item->forceFill([
-                    'drive_file_id' => $folder->drive_folder_id,
-                    'drive_file_link' => $folder->drive_folder_link,
-                    'file_name' => $folder->folder_name,
-                ]);
-            } else {
-                $folder = $this->ensureEmployeeFolder($employee, $item->queued_by_user_id);
-                [$fileName, $mimeType, $contents] = $this->buildContents($item, $employee);
-                $parentId = $this->subfolderId($folder, $item->target_subfolder);
-                $result = $this->appendOnlyUpload($item, $parentId, $fileName, $mimeType, $contents);
-                $item->forceFill([
-                    'file_name' => $result['file_name'], 'mime_type' => $mimeType,
-                    'drive_file_id' => $result['id'], 'drive_file_link' => $result['link'],
-                    'size_bytes' => $result['size_bytes'], 'checksum_md5' => $result['md5'],
-                    'note' => $result['note'],
-                ]);
-            }
+            $folder = $this->ensureEmployeeFolder($employee, $item->queued_by_user_id);
+            [$fileName, $mimeType, $contents] = $this->buildContents($item, $employee);
+            $parentId = $this->subfolderId($folder, $item->target_subfolder);
+            $result = $this->appendOnlyUpload($item, $parentId, $fileName, $mimeType, $contents);
+            $item->forceFill([
+                'file_name' => $result['file_name'], 'mime_type' => $mimeType,
+                'drive_file_id' => $result['id'], 'drive_file_link' => $result['link'],
+                'size_bytes' => $result['size_bytes'], 'checksum_md5' => $result['md5'],
+                'note' => $result['note'],
+            ]);
             $item->forceFill([
                 'status' => 'synced', 'last_error' => null,
                 'synced_at_utc' => CarbonImmutable::now('UTC'),
@@ -448,7 +425,7 @@ class EmployeeDriveSyncService
     }
 
     /**
-     * Create (or reuse) the employee folder + subfolders in the current
+     * Create (or reuse) the employee folder in the current
      * master folder. Idempotent; existing folders are never deleted,
      * moved or renamed. If Admin changed the master folder, a NEW folder
      * is created in the new master for new saves (old master untouched)
@@ -463,11 +440,13 @@ class EmployeeDriveSyncService
         $row = EmployeeDriveFolder::query()->where('employee_id', $employee->getKey())->first()
             ?? new EmployeeDriveFolder;
         $row->forceFill(['employee_id' => $employee->getKey()]);
-        $subfolderNames = (array) config('google-drive.subfolders', ['Documents', 'Attendance', 'TCR', 'Orientation', 'Tasks']);
+        // No subfolders (Yash 2026-12-21): documents and the accepted-
+        // policy acknowledgement sit directly in the employee folder.
+        // Subfolders an older build created are left untouched in Drive
+        // (append-only); they are simply never created again.
         $knownSubfolders = is_array($row->subfolders) ? $row->subfolders : [];
         $sameMaster = $row->exists && $row->master_folder_id === $masterId;
-        if ($sameMaster && is_string($row->drive_folder_id) && $row->drive_folder_id !== ''
-            && collect($subfolderNames)->every(fn (string $name): bool => ! empty($knownSubfolders[$name]['id']))) {
+        if ($sameMaster && is_string($row->drive_folder_id) && $row->drive_folder_id !== '') {
             return $row;
         }
 
@@ -484,11 +463,6 @@ class EmployeeDriveSyncService
                 ? ['id' => $row->drive_folder_id, 'link' => (string) $row->drive_folder_link]
                 : $this->drive->ensureFolder($row->folder_name, $masterId);
             $subfolders = $isNewFolder ? [] : $knownSubfolders;
-            foreach ($subfolderNames as $name) {
-                if (empty($subfolders[$name]['id'])) {
-                    $subfolders[$name] = $this->drive->ensureFolder($name, $folder['id']);
-                }
-            }
             $row->forceFill([
                 'drive_folder_id' => $folder['id'],
                 'drive_folder_link' => $folder['link'],
@@ -519,8 +493,13 @@ class EmployeeDriveSyncService
     }
 
     /**
-     * Restricted sharing only: the Master Drive admin email (writer).
-     * Never public. Existing shares are never removed (append-only).
+     * Restricted sharing only: the Master Drive admin email (reader).
+     * Least privilege (2026-12-18 security audit): HRMS writes via the
+     * service/OAuth account; the master admin only views/downloads, so
+     * that login cannot edit or delete employee records. Never public.
+     * Existing shares are never removed (append-only) — folders shared
+     * as writer by older builds keep that share until Admin downgrades
+     * them manually in Drive (see deploy notes).
      */
     private function shareEmployeeFolder(EmployeeDriveFolder $row, ?int $actorUserId): void
     {
@@ -535,9 +514,9 @@ class EmployeeDriveSyncService
             && mb_strtolower($this->settings->oauthConnectedEmail()) === $email) {
             return;
         }
-        $this->drive->share((string) $row->drive_folder_id, $email, null, 'writer');
+        $this->drive->share((string) $row->drive_folder_id, $email, null, 'reader');
         $this->audit($actorUserId, 'drive.folder.shared', null, [
-            'employee_id' => (int) $row->employee_id, 'shared_with' => $email, 'role' => 'writer',
+            'employee_id' => (int) $row->employee_id, 'shared_with' => $email, 'role' => 'reader',
         ], (int) $row->employee_id);
     }
 
@@ -548,11 +527,10 @@ class EmployeeDriveSyncService
         }
         $subfolders = is_array($folder->subfolders) ? $folder->subfolders : [];
         $id = $subfolders[$subfolder]['id'] ?? null;
-        if (! is_string($id) || $id === '') {
-            throw new DriveSyncException('Drive subfolder "'.$subfolder.'" is missing for employee '.$folder->employee_id.'.');
-        }
-
-        return $id;
+        // Older queued items may name a subfolder that was never
+        // created (no subfolders are created any more): save directly
+        // in the employee folder instead of failing.
+        return is_string($id) && $id !== '' ? $id : (string) $folder->drive_folder_id;
     }
 
     /** @return array{0: string, 1: string, 2: string} file name, mime, contents */
@@ -560,11 +538,8 @@ class EmployeeDriveSyncService
     {
         return match ($item->kind) {
             'document' => $this->documentContents($item),
-            'snapshot' => [$item->file_name ?: 'employee-details.json', 'application/json',
-                json_encode($this->snapshotData($employee), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)],
-            'tcr_xlsx', 'tcr_pdf' => $this->tcrContents($item, $employee),
-            'orientation' => $this->orientationContents($item, $employee),
-            default => throw new DriveSyncException('Unknown Drive sync kind: '.$item->kind),
+            'policy_acceptance' => $this->policyAcceptanceContents($item, $employee),
+            default => throw new DriveSyncException('Drive sync kind is not saved to Master Drive: '.$item->kind),
         };
     }
 
@@ -596,110 +571,34 @@ class EmployeeDriveSyncService
     }
 
     /** @return array{0: string, 1: string, 2: string} */
-    private function tcrContents(EmployeeDriveSyncItem $item, Employee $employee): array
+    private function policyAcceptanceContents(EmployeeDriveSyncItem $item, Employee $employee): array
     {
-        $submission = TcrMonthlySubmission::query()->find($item->reference_id);
-        if ($submission === null) {
-            throw new DriveSyncException('TCR monthly submission '.$item->reference_id.' no longer exists.');
-        }
-        $actor = $employee->user;
-        if (! $actor instanceof User) {
-            throw new DriveSyncException('Employee account is missing; cannot generate the TCR export.');
-        }
-        $format = $item->kind === 'tcr_pdf' ? 'pdf' : 'xlsx';
-        $file = app(TcrMonthlyService::class)->export($actor, (string) $submission->month, $format, null);
-
-        return [$item->file_name ?: $file['filename'], $file['mime'], $file['contents']];
-    }
-
-    /** @return array{0: string, 1: string, 2: string} */
-    private function orientationContents(EmployeeDriveSyncItem $item, Employee $employee): array
-    {
-        $record = Schema::hasTable('orientation_completion_records')
-            ? DB::table('orientation_completion_records')->where('id', $item->reference_id)->first()
+        $record = Schema::hasTable('employee_policy_acceptances')
+            ? DB::table('employee_policy_acceptances')->where('id', $item->reference_id)
+                ->where('employee_id', $employee->getKey())->first()
             : null;
         if ($record === null) {
-            throw new DriveSyncException('Orientation completion record '.$item->reference_id.' no longer exists.');
+            throw new DriveSyncException('Policy acceptance '.$item->reference_id.' no longer exists.');
         }
+        $policy = Schema::hasTable('policy_documents')
+            ? DB::table('policy_documents')->where('id', $record->policy_document_id)->first()
+            : null;
+        $evidence = is_string($record->evidence ?? null) ? json_decode($record->evidence, true) : null;
         $payload = [
             'employee_number' => $employee->getAttribute('employee_number'),
             'full_name' => $employee->user?->name,
-            'content_version' => $record->content_version ?? null,
-            'completed_at_utc' => $record->completed_at_utc ?? null,
-            'acknowledged_at_utc' => $record->acknowledged_at_utc ?? null,
-            'acknowledged_by_user_id' => $record->acknowledged_by_user_id ?? null,
+            'policy_title' => $policy->title ?? null,
+            'policy_type' => $policy->policy_type ?? null,
+            'policy_version' => $policy->version ?? null,
+            'policy_sha256' => $policy->sha256 ?? null,
+            'accepted_at_utc' => $record->accepted_at_utc ?? null,
+            'evidence' => is_array($evidence) ? $evidence : null,
         ];
+        $slug = Str::slug((string) ($policy->policy_type ?? 'policy')).'-'.Str::slug((string) ($policy->version ?? ''));
+        $fileName = $item->file_name ?: 'accepted-policy-'.trim($slug, '-').'-'.$record->id.'.json';
 
-        return ['orientation-acknowledgement.json', 'application/json',
-            json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)];
-    }
-
-    /**
-     * Employee details snapshot: explicit allowlist only. Passwords,
-     * tokens, secrets, bank/payroll details and storage keys are never
-     * included.
-     *
-     * @return array<string, mixed>
-     */
-    public function snapshotData(Employee $employee): array
-    {
-        $user = $employee->user()->first() ?? $employee->user;
-        $personal = Schema::hasTable('employee_personal_details') ? $employee->personalDetails()->first() : null;
-        $designation = Schema::hasTable('designations') ? $employee->designation()->first() : null;
-        $department = $designation !== null && Schema::hasTable('departments') ? $designation->department()->first() : null;
-        $office = Schema::hasTable('offices') ? $employee->office()->first() : null;
-        $documents = Schema::hasTable('employee_documents')
-            ? EmployeeDocument::query()->where('employee_id', $employee->getKey())->orderBy('id')->get()
-                ->map(static fn (EmployeeDocument $document): array => [
-                    'document_type' => $document->document_type,
-                    'verification_status' => $document->verification_status,
-                    'uploaded_at_utc' => $document->uploaded_at_utc?->toIso8601String(),
-                    'size_bytes' => (int) $document->size_bytes,
-                ])->all()
-            : [];
-
-        return [
-            'generated_at_utc' => CarbonImmutable::now('UTC')->toIso8601String(),
-            'employee' => [
-                'employee_number' => $employee->getAttribute('employee_number'),
-                'full_name' => $user?->name,
-                'official_email' => $user?->email,
-                'account_status' => $user?->getAttribute('account_status'),
-                'status' => $employee->getAttribute('status'),
-                'employment_type' => $employee->getAttribute('employment_type'),
-                'employment_started_at' => $this->dateString($employee->getAttribute('employment_started_at')),
-                'employment_ended_at' => $this->dateString($employee->getAttribute('employment_ended_at')),
-            ],
-            'designation' => $designation === null ? null : [
-                'name' => $designation->name, 'code' => $designation->code,
-            ],
-            'department' => $department === null ? null : [
-                'name' => $department->name, 'code' => $department->code,
-            ],
-            'office' => $office === null ? null : [
-                'name' => $office->name, 'code' => $office->code,
-                'city' => $office->city ?? null, 'state' => $office->state ?? null,
-            ],
-            'personal' => $personal === null ? null : [
-                'father_name' => $personal->father_name,
-                'mother_name' => $personal->mother_name,
-                'date_of_birth' => $this->dateString($personal->date_of_birth),
-                'gender' => $personal->gender,
-                'personal_email' => $personal->personal_email,
-                'mobile_number' => $personal->mobile_number,
-                'alternate_number' => $personal->alternate_number,
-            ],
-            'documents' => $documents,
-        ];
-    }
-
-    private function dateString(mixed $value): ?string
-    {
-        if ($value === null || $value === '') {
-            return null;
-        }
-
-        return $value instanceof \DateTimeInterface ? $value->format('Y-m-d') : (string) $value;
+        return [$fileName, 'application/json',
+            json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)];
     }
 
     private function mirrorDocumentStatus(EmployeeDriveSyncItem $item): void
@@ -823,9 +722,10 @@ class EmployeeDriveSyncService
         if (! $this->enabled()) {
             return 0;
         }
-        $this->provisionEmployee($employee, $actor);
+        $this->provisionEmployee($employee, $actor, includeExisting: true);
         $items = EmployeeDriveSyncItem::query()
             ->where('employee_id', $employee->getKey())
+            ->whereIn('kind', ['document', 'policy_acceptance'])
             ->whereIn('status', ['pending', 'failed', 'skipped'])->get();
         foreach ($items as $item) {
             $item->forceFill(['status' => 'pending', 'attempts' => 0, 'last_error' => null,
@@ -867,6 +767,16 @@ class EmployeeDriveSyncService
             'fake' => 'Fake/test driver (no real Drive).',
             default => 'Not connected. Use "Connect Google Drive" or configure a service account.',
         });
+        if ($mode === 'oauth') {
+            $connectedEmail = $this->settings->oauthConnectedEmail();
+            $matches = $connectedEmail !== null && $email !== null
+                && mb_strtolower($connectedEmail) === $email;
+            $add('Connected account', $matches, $matches
+                ? 'Connected account matches the Master Drive admin email.'
+                : 'Connected account ('.($connectedEmail ?? 'unknown').') does not match the Master Drive '
+                    .'admin email ('.($email ?? 'not set').'). Disconnect and connect again with the '
+                    .'Master Drive admin account before enabling auto-save.');
+        }
 
         if ($masterId !== null && $mode !== 'not_connected') {
             try {
@@ -925,6 +835,30 @@ class EmployeeDriveSyncService
         ]);
     }
 
+    /**
+     * OAuth return WITHOUT a portal session (2026-12-21 fix): Sir opened
+     * the connect link from mail in a browser where he was not logged
+     * into the portal, so the old auth-guarded callback returned a raw
+     * 401 "Unauthenticated" white page and Drive never connected.
+     * The single-use state token (random 48, 10-minute expiry, bound to
+     * the Admin who started Connect, pulled on first use) IS the proof;
+     * the connected Google account must still exactly match the saved
+     * Master Drive admin email before anything is stored.
+     */
+    public function oauthCallbackFromState(string $code, string $state): void
+    {
+        $actorId = $state !== '' ? Cache::pull('drive-oauth-state.'.$state) : null;
+        $actor = is_numeric($actorId) ? User::query()->find((int) $actorId) : null;
+        if (! $actor instanceof User || ! $this->isAdmin($actor)) {
+            throw new DriveSyncException(
+                'This Google sign-in link has expired or was already used. '
+                .'Open the portal, go to Admin settings > Master Drive, and click Connect again, '
+                .'then finish Google sign-in within 10 minutes.'
+            );
+        }
+        $this->completeOauthCallback($actor, $code);
+    }
+
     public function oauthCallback(User $actor, string $code, string $state): void
     {
         abort_unless($this->isAdmin($actor), 403);
@@ -932,6 +866,11 @@ class EmployeeDriveSyncService
         if ((int) $expectedActor !== (int) $actor->getKey()) {
             throw new DriveSyncException('Google sign-in session expired or invalid. Start Connect again from Admin settings.');
         }
+        $this->completeOauthCallback($actor, $code);
+    }
+
+    private function completeOauthCallback(User $actor, string $code): void
+    {
         $response = Http::asForm()->timeout(30)->post('https://oauth2.googleapis.com/token', [
             'grant_type' => 'authorization_code',
             'code' => $code,
@@ -956,7 +895,27 @@ class EmployeeDriveSyncService
             $info = Http::withToken($accessToken)->timeout(30)
                 ->get('https://www.googleapis.com/oauth2/v3/userinfo');
             $email = $info->json('email');
-            $connectedEmail = is_string($email) ? mb_strtolower($email) : null;
+            $connectedEmail = is_string($email) && trim($email) !== ''
+                ? mb_strtolower(trim($email)) : null;
+        }
+        // Security (2026-12-18): employee records must only ever sync
+        // through the Master Drive admin account itself. Reject — and
+        // store nothing — if Google signed in a different account, if
+        // the account email could not be verified, or if no master
+        // email is saved yet to verify against.
+        $masterEmail = $this->settings->masterAdminEmail();
+        if ($masterEmail === null) {
+            throw new DriveSyncException(
+                'Save the Master Drive admin email in Admin settings first, then Connect Google Drive '
+                .'and sign in with that same account. Nothing was connected.'
+            );
+        }
+        if ($connectedEmail === null || $connectedEmail !== $masterEmail) {
+            throw new DriveSyncException(
+                'The Google account you signed in with ('.($connectedEmail ?? 'unknown').') does not match '
+                .'the Master Drive admin email ('.$masterEmail.'). Nothing was connected. '
+                .'Connect again and sign in with the Master Drive admin account.'
+            );
         }
         $this->settings->storeOauthConnection($actor, $refreshToken, $connectedEmail);
     }

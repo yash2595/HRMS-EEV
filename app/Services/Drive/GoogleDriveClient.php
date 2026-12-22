@@ -138,7 +138,7 @@ class GoogleDriveClient implements DriveClient
     private function request(string $method, string $url, ?array $json = null): Response
     {
         $pending = Http::withToken($this->accessToken())
-            ->timeout((int) config('google-drive.http_timeout_seconds', 60))
+            ->timeout((int) config('google-drive.http_timeout_seconds', 30))
             ->acceptJson();
         $response = $json === null ? $pending->{$method}($url) : $pending->{$method}($url, $json);
         $this->assertOk($response, $method.' '.parse_url($url, PHP_URL_PATH));
@@ -158,7 +158,7 @@ class GoogleDriveClient implements DriveClient
             .$contents."\r\n"
             .'--'.$boundary."--\r\n";
         $response = Http::withToken($this->accessToken())
-            ->timeout((int) config('google-drive.http_timeout_seconds', 60))
+            ->timeout((int) config('google-drive.http_timeout_seconds', 30))
             ->withHeaders(['Content-Type' => 'multipart/related; boundary='.$boundary])
             ->withBody($body, 'multipart/related; boundary='.$boundary)
             ->{$method}($url);
@@ -212,7 +212,7 @@ class GoogleDriveClient implements DriveClient
 
         $form = $this->tokenRequestForm();
         $response = Http::asForm()
-            ->timeout((int) config('google-drive.http_timeout_seconds', 60))
+            ->timeout((int) config('google-drive.http_timeout_seconds', 30))
             ->post(self::TOKEN_URL, $form);
         if (! $response->successful()) {
             $message = $response->json('error_description') ?? $response->json('error');

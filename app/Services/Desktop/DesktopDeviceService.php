@@ -76,7 +76,7 @@ class DesktopDeviceService
 
             if ($existing?->status === 'active') {
                 if (! $replaceExisting) {
-                    throw new ConflictHttpException('EEV Desktop is already set up on this computer. If it is not connecting, click Connect EEV Desktop in the portal banner; to set it up again, disconnect it first in Sessions & devices.');
+                    throw new ConflictHttpException('E2V Desktop is already set up on this computer. If it is not connecting, click Connect E2V Desktop in the portal banner; to set it up again, disconnect it first in Sessions & devices.');
                 }
                 // Explicit user-clicked Connect on a companion that shows
                 // unpaired while this (same-UUID) device row is still
@@ -92,14 +92,39 @@ class DesktopDeviceService
                 $existing = null;
             }
 
-            if ($existing !== null && $existing->enrollment_expires_at_utc?->greaterThan($now)) {
-                throw new ConflictHttpException('Connecting this computer has already started and has not finished yet. Keep EEV Desktop open and wait a few seconds; if it does not connect, wait a few minutes and click Connect again.');
+            // A half-finished earlier attempt on THIS computer must never
+            // block a fresh Connect click (Yash, 2026-12-21: repeated
+            // testing connects left the account unable to pair at all).
+            // The pending row is reused below with a brand-new pairing
+            // code, which replaces the old attempt — the old code stops
+            // working the moment its hash is overwritten.
+
+            // Any half-finished earlier attempt (pending, expired or not)
+            // is replaced by this new Connect click, never a blocker
+            // (Yash, 2026-12-21). Revoke every pending row for this
+            // employee on another UUID so its pairing code dies with it;
+            // only a genuinely active device below can still conflict.
+            $stalePendingDevices = DesktopDevice::query()
+                ->where('employee_id', $employee->getKey())
+                ->where('client_device_uuid', '!=', $data['client_device_uuid'])
+                ->where('status', 'pending')
+                ->orderByDesc('id')
+                ->lockForUpdate()
+                ->get();
+            foreach ($stalePendingDevices as $stalePendingDevice) {
+                $this->revokeDeviceForReplacement($stalePendingDevice, $user, $now, 'pending_replaced_by_new_pairing');
+                $this->audit->record($user, 'desktop.device.pending_replaced', 'desktop_device', (int) $stalePendingDevice->getKey(), ['status' => 'pending'], [
+                    'status' => 'revoked',
+                    'revocation_reason' => 'pending_replaced_by_new_pairing',
+                    'employee_id' => (int) $employee->getKey(),
+                    'revoked_by_user_id' => (int) $user->getKey(),
+                ]);
             }
 
             $otherEmployeeDevice = DesktopDevice::query()
                 ->where('employee_id', $employee->getKey())
                 ->where('client_device_uuid', '!=', $data['client_device_uuid'])
-                ->whereIn('status', ['pending', 'active'])
+                ->where('status', 'active')
                 ->orderByDesc('id')
                 ->lockForUpdate()
                 ->first();
@@ -137,22 +162,8 @@ class DesktopDeviceService
                 }
             }
             if ($otherEmployeeDevice?->status === 'active') {
-                throw new ConflictHttpException('Your account is already set up on another computer. To use this computer instead, click Pair this device or Connect EEV Desktop in the portal banner, or disconnect the other computer in Sessions & devices.');
+                throw new ConflictHttpException('Your account is already set up on another computer. To use this computer instead, click Pair this device or Connect E2V Desktop in the portal banner, or disconnect the other computer in Sessions & devices.');
             }
-            if ($otherEmployeeDevice?->enrollment_expires_at_utc?->greaterThan($now)) {
-                throw new ConflictHttpException('Connecting another computer has already started and has not finished yet. Finish that first, or wait a few minutes for it to expire, then click Connect again.');
-            }
-            if ($otherEmployeeDevice !== null) {
-                $otherEmployeeDevice->forceFill([
-                    'status' => 'revoked',
-                    'enrollment_token_hash' => null,
-                    'enrollment_expires_at_utc' => null,
-                    'revoked_at_utc' => $now->format('Y-m-d H:i:s.u'),
-                    'revoked_by_user_id' => $user->getKey(),
-                    'revocation_reason' => 'expired_enrollment_replaced',
-                ])->save();
-            }
-
             $pairingCode = bin2hex(random_bytes(32));
             $expiresAt = $now->addMinutes((int) config('desktop.enrollment_ttl_minutes', 5));
 
@@ -232,7 +243,7 @@ class DesktopDeviceService
         $clientDeviceUuid = (string) Str::uuid();
         $enrollment = $this->createEnrollment($actor, [
             'client_device_uuid' => $clientDeviceUuid,
-            'device_name' => $deviceName !== '' ? mb_substr($deviceName, 0, 120) : 'EEV Workforce Desktop',
+            'device_name' => $deviceName !== '' ? mb_substr($deviceName, 0, 120) : 'E2V Workforce Desktop',
             'platform' => $platform,
             'app_version' => $data['app_version'] ?? null,
             'replace_existing' => ($data['replace_existing'] ?? false) === true,
@@ -252,7 +263,7 @@ class DesktopDeviceService
         $tokenHash = hash('sha256', $pairingCode);
         $candidate = DesktopDevice::query()->where('enrollment_token_hash', $tokenHash)->first();
         if ($candidate === null) {
-            throw ValidationException::withMessages(['pairing_code' => 'This connect link is no longer valid. Click Connect EEV Desktop in the portal again — a fresh link is created automatically.']);
+            throw ValidationException::withMessages(['pairing_code' => 'This connect link is no longer valid. Click Connect E2V Desktop in the portal again — a fresh link is created automatically.']);
         }
 
         return DB::transaction(function () use ($tokenHash, $candidate, $clientDeviceUuid): array {
@@ -270,7 +281,7 @@ class DesktopDeviceService
                 || $device->enrollment_expires_at_utc === null
                 || $device->enrollment_expires_at_utc->lessThanOrEqualTo($now)
             ) {
-                throw ValidationException::withMessages(['pairing_code' => 'This connect link is no longer valid. Click Connect EEV Desktop in the portal again — a fresh link is created automatically.']);
+                throw ValidationException::withMessages(['pairing_code' => 'This connect link is no longer valid. Click Connect E2V Desktop in the portal again — a fresh link is created automatically.']);
             }
             $this->assertEligibleIdentity($user, $employee);
 
@@ -801,17 +812,17 @@ class DesktopDeviceService
     {
         [$message, $nextAction] = match ($reasonCode) {
             'AUTHORIZED' => ['System Work collection is authorized.', 'No action needed; tracking is running.'],
-            'NO_PORTAL_SESSION' => ['EEV is paired but no portal session is linked yet.', 'Sign in to the portal on THIS computer with the same employee account and click Connect EEV Desktop; then clock in.'],
-            'OTHER_DEVICE_CONNECTED' => ['Another device is connected for this account, so this computer is not collecting.', 'Pair/connect EEV on the computer you are working on from the portal banner; only one device collects at a time.'],
+            'NO_PORTAL_SESSION' => ['E2V is paired but no portal session is linked yet.', 'Sign in to the portal on THIS computer with the same employee account and click Connect E2V Desktop; then clock in.'],
+            'OTHER_DEVICE_CONNECTED' => ['Another device is connected for this account, so this computer is not collecting.', 'Pair/connect E2V on the computer you are working on from the portal banner; only one device collects at a time.'],
             'NO_ACTIVE_SESSION' => ['Portal is linked, but you are not clocked in, so tracking is paused.', 'In the portal select System Work and Office or Remote/WFH, then click Clock in; tracking starts within about 10 seconds.'],
             'MULTIPLE_ACTIVE_SESSIONS' => ['More than one open work session exists, so tracking cannot start safely.', 'Contact HR to close the extra session, then clock in again.'],
             'SESSION_NOT_OPEN' => ['Your work session is not open for tracking.', 'Clock out if a session is shown, then clock in again with System Work selected.'],
             'ON_BREAK' => ['Tracking is paused during your recorded break.', 'Click End Break in the portal; tracking resumes automatically.'],
             'WORK_MODE_NOT_SET' => ['You are clocked in but no work activity mode is set.', 'Select System Work in the portal to start tracking.'],
-            'NON_SYSTEM_WORK' => ['Portal session is in Non-System Work mode, so EEV tracking is off by that mode choice.', 'Switch Work Activity Mode to System Work in the portal to start tracking.'],
+            'NON_SYSTEM_WORK' => ['Portal session is in Non-System Work mode, so E2V tracking is off by that mode choice.', 'Switch Work Activity Mode to System Work in the portal to start tracking.'],
             'WFH_APPROVAL_MISSING' => ['Remote/WFH System Work needs an approved WFH period covering right now.', 'Ask your Team Lead/Manager to approve WFH for today, or clock in as Office from inside the office geofence.'],
             'CLIENT_CLOCK_SKEW' => ['This computer clock differs from server time, so tracking is paused.', 'Turn on automatic date/time in Windows settings, then wait a few seconds.'],
-            'LOCATION_VERIFICATION_REQUIRED' => ['Office System Work needs a verified office location before tracking starts.', 'Enable location sharing in EEV and stay inside the office geofence; tracking starts once location verifies.'],
+            'LOCATION_VERIFICATION_REQUIRED' => ['Office System Work needs a verified office location before tracking starts.', 'Enable location sharing in E2V and stay inside the office geofence; tracking starts once location verifies.'],
             'LOCATION_OUTSIDE_GEOFENCE' => ['Your verified location is outside the office geofence for an Office session.', 'Move inside the office area, or clock in as Remote/WFH with approved WFH.'],
             default => ['System Work collection is not authorized yet.', 'Check you are clocked in with System Work selected in the portal.'],
         };
@@ -885,7 +896,11 @@ class DesktopDeviceService
      */
     private function revokeDeviceForReplacement(DesktopDevice $device, User $user, CarbonImmutable $now, string $reason): void
     {
-        $token = $device->accessToken()->lockForUpdate()->first();
+        // A pending attempt never received a credential; only query the
+        // token table when the device actually holds one.
+        $token = $device->access_token_id !== null
+            ? $device->accessToken()->lockForUpdate()->first()
+            : null;
         if ($token !== null) {
             $token->expires_at = $now;
             $token->save();
@@ -900,7 +915,11 @@ class DesktopDeviceService
             'revocation_reason' => $reason,
         ]);
         $this->clearLease($device);
-        $this->sessionHandoffs->clearDeviceBindingForDevice((int) $device->getKey());
+        // Only an active device can hold a browser-session binding; a
+        // replaced pending attempt never got one.
+        if ($device->getOriginal('status') === 'active') {
+            $this->sessionHandoffs->clearDeviceBindingForDevice((int) $device->getKey());
+        }
         $device->save();
     }
 

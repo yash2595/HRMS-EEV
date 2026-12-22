@@ -175,7 +175,7 @@ class DriveSettings
      */
     public function update(User $actor, array $input): array
     {
-        $email = isset($input['master_admin_email']) ? trim((string) $input['master_admin_email']) : '';
+        $email = isset($input['master_admin_email']) && is_string($input['master_admin_email']) ? trim($input['master_admin_email']) : '';
         if ($email === '') {
             throw ValidationException::withMessages([
                 'master_admin_email' => 'Enter the Master Drive admin email (the Google account that owns the master folder).',
@@ -186,7 +186,7 @@ class DriveSettings
                 'master_admin_email' => 'Master Drive admin email is not a valid email address: '.$email,
             ]);
         }
-        $folderInput = isset($input['master_folder_link']) ? trim((string) $input['master_folder_link']) : '';
+        $folderInput = isset($input['master_folder_link']) && is_string($input['master_folder_link']) ? trim($input['master_folder_link']) : '';
         if ($folderInput === '') {
             throw ValidationException::withMessages([
                 'master_folder_link' => 'Paste the master Drive folder link (open the folder in Drive and copy its URL).',
@@ -197,6 +197,19 @@ class DriveSettings
             throw ValidationException::withMessages([
                 'master_folder_link' => 'That is not a Google Drive folder link. It should look like '
                     .'https://drive.google.com/drive/folders/<folder-id> — open the master folder in Drive and copy the URL from the address bar.',
+            ]);
+        }
+        // Security (2026-12-18): while Google is connected, the master
+        // email must stay the connected account — otherwise records
+        // would keep syncing through one account while settings claim
+        // another. Migration path: Disconnect, change email/folder,
+        // Connect again with the new master account.
+        $connectedEmail = $this->oauthConnectedEmail();
+        if ($connectedEmail !== null && mb_strtolower($email) !== mb_strtolower($connectedEmail)) {
+            throw ValidationException::withMessages([
+                'master_admin_email' => 'Google Drive is connected as '.$connectedEmail
+                    .'. Disconnect Google Drive first, then change the Master Drive admin email '
+                    .'and connect again with the new account.',
             ]);
         }
         $enabled = filter_var($input['enabled'] ?? false, FILTER_VALIDATE_BOOLEAN);

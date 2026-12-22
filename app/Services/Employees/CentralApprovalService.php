@@ -148,7 +148,7 @@ class CentralApprovalService
                     'reviewed_at_utc', 'review_notes',
                 ]),
                 'performance_review' => DB::table('performance_reviews')->where('id', $id)->first([
-                    'performance_cycle_id', 'reviewer_employee_id', 'weighted_kpi_score',
+                    'performance_cycle_id', 'reviewer_employee_id',
                     'manager_evaluation_score', 'final_score', 'reviewer_comments', 'status', 'reviewed_at_utc',
                 ]),
                 'salary_adjustment' => DB::table('salary_adjustment_requests')->where('id', $id)->first([

@@ -347,7 +347,7 @@ class AttendanceAlertService
             $timezone = $day?->work_timezone ?? (string) config('app.business_timezone', 'Asia/Kolkata');
             $startedLabel = $episode['started']->setTimezone($timezone)->format('H:i');
             $endedLabel = $episode['ended']->setTimezone($timezone)->format('H:i');
-            foreach ($this->recipientsFor($episode['employee_id'], true, false) as $recipientId) {
+            foreach ($this->recipientsFor($episode['employee_id'], true, false, true, true) as $recipientId) {
                 if ($this->idleEpisodeAlreadyAlerted($alreadyAlerted, $recipientId, $episode)) {
                     continue;
                 }
@@ -897,7 +897,7 @@ class AttendanceAlertService
      *
      * @return list<int>
      */
-    private function recipientsFor(int $employeeId, bool $includeTeamLeads, bool $includeManager, bool $includeEmployee = true): array
+    private function recipientsFor(int $employeeId, bool $includeTeamLeads, bool $includeManager, bool $includeEmployee = true, bool $teamLeadReportingFallback = false): array
     {
         $employee = $this->employeeRow($employeeId);
         $userIds = $includeEmployee && $employee !== null && $employee['user_id'] !== null ? [(int) $employee['user_id']] : [];
@@ -918,6 +918,28 @@ class AttendanceAlertService
                 ->pluck('leaders.user_id');
             foreach ($leads as $leadId) {
                 $userIds[] = (int) $leadId;
+            }
+            if ($teamLeadReportingFallback && $leads->isEmpty()) {
+                // Idle alerts must reach a TL even when the employee has
+                // no team/team-lead assignment: fall back to the
+                // reporting line — the primary reports-to employee is
+                // their immediate lead (same definition as
+                // ReportingHierarchy::teamLeadEmployeeId). Without this,
+                // unteamed employees' idle alerts went to nobody but
+                // themselves.
+                $fallbackUserId = DB::table('reporting_relationships as reports')
+                    ->join('employees as leaders', 'leaders.id', '=', 'reports.reports_to_employee_id')
+                    ->where('reports.employee_id', $employeeId)->where('reports.relationship_type', 'primary')
+                    ->where('reports.status', 'active')->where('reports.effective_from', '<=', $at)
+                    ->where(fn ($query) => $query->whereNull('reports.effective_to')->orWhere('reports.effective_to', '>', $at))
+                    ->where('leaders.status', 'active')->whereNull('leaders.archived_at')
+                    ->whereNotNull('leaders.user_id')
+                    ->where('leaders.id', '!=', $employeeId)
+                    ->orderByDesc('reports.effective_from')->orderByDesc('reports.id')
+                    ->value('leaders.user_id');
+                if ($fallbackUserId !== null) {
+                    $userIds[] = (int) $fallbackUserId;
+                }
             }
         }
         if ($includeManager) {

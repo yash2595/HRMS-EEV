@@ -25,7 +25,13 @@ class BiometricDeviceService
     {
         $pageSize = max(1, min($perPage, 100));
 
-        return $this->authorization->deviceQuery($actor, 'biometric.devices.manage')->paginate($pageSize);
+        try {
+            return $this->authorization->deviceQuery($actor, 'biometric.devices.manage')->paginate($pageSize);
+        } catch (\Illuminate\Auth\Access\AuthorizationException) {
+            // Team Leaders hold attendance.import.team but no device-manage
+            // scope; they still need the device list to upload attendance.
+            return $this->authorization->deviceQuery($actor, 'attendance.import')->paginate($pageSize);
+        }
     }
 
     public function device(User $actor, int $deviceId): BiometricDevice
@@ -84,12 +90,10 @@ class BiometricDeviceService
                     'status' => 'active',
                 ]);
                 $this->audit->record($currentActor, 'biometric.device_registered', 'biometric_device', $device->id, null, $this->auditState($device));
+                // Auto-map office employees: external identifier = their
+                // Employee ID (easy TimePro ID), no manual mapping step.
+                app(BiometricMappingService::class)->autoMapDevice($currentActor, $device);
 
-                // H3: a new device gets its ADMS shared secret at
-                // registration; the plaintext is returned once in the
-                // create response (see storeDevice) and never stored.
-                $issued = app(\App\Services\Biometrics\AdmsDeviceSecretService::class)->issue($currentActor, (int) $device->getKey());
-                $device->setAttribute('adms_secret_plaintext', $issued['secret']);
 
                 return $device;
             } catch (QueryException $exception) {

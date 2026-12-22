@@ -447,7 +447,7 @@ class DesktopActivitySyncService
                     $overlappingBreaks,
                     $now,
                 );
-                if ($clip['piece'] === null) {
+                if ($clip['pieces'] === []) {
                     if ($browserLoggedOutAt !== null
                         && $interval['started_at_utc']->greaterThanOrEqualTo($browserLoggedOutAt)) {
                         throw $this->reject('intervals', 'INTERVAL_AFTER_BROWSER_LOGOUT', 'Activity cannot be recorded after the linked browser session ended.');
@@ -457,68 +457,79 @@ class DesktopActivitySyncService
                     }
                     throw $this->reject('intervals', 'INTERVAL_OUTSIDE_SYSTEM_WORK', 'An activity interval falls outside its authorized System Work session (before check-in, after check-out, or during Non-System Work / break time).');
                 }
-                [$start, $end] = $clip['piece'];
-                $interval['started_at_utc'] = $start;
-                $interval['ended_at_utc'] = $end;
+                // Batch A2: store EVERY authorized piece, never just the
+                // largest (accept-and-drop lost real seconds: a 0-300s
+                // slice over a 120-150s break stored 150s, not 270s).
+                // The first piece keeps the client's UUID + payload hash
+                // so an exact replay is a duplicate; later pieces get a
+                // deterministic derived UUID + hash from the original
+                // UUID and their exact boundaries.
+                foreach ($clip['pieces'] as $pieceIndex => [$start, $end]) {
+                    $pieceInterval = $interval;
+                    $pieceInterval['started_at_utc'] = $start;
+                    $pieceInterval['ended_at_utc'] = $end;
 
-                $wfhApproval = null;
-                if ($session->work_mode === 'remote') {
-                    foreach ($wfhCandidates as $candidate) {
-                        $candidateStart = CarbonImmutable::parse($candidate->starts_at_utc)->utc();
-                        $candidateEnd = CarbonImmutable::parse($candidate->ends_at_utc)->utc();
-                        $candidateRevokedAt = $candidate->revoked_at_utc === null
-                            ? null
-                            : CarbonImmutable::parse($candidate->revoked_at_utc)->utc();
-                        if ($candidateStart->lessThanOrEqualTo($start)
-                            && $candidateEnd->greaterThanOrEqualTo($end)
-                            && ($candidateRevokedAt === null || $candidateRevokedAt->greaterThanOrEqualTo($end))) {
-                            $wfhApproval = $candidate;
-                            break;
+                    $wfhApproval = null;
+                    if ($session->work_mode === 'remote') {
+                        foreach ($wfhCandidates as $candidate) {
+                            $candidateStart = CarbonImmutable::parse($candidate->starts_at_utc)->utc();
+                            $candidateEnd = CarbonImmutable::parse($candidate->ends_at_utc)->utc();
+                            $candidateRevokedAt = $candidate->revoked_at_utc === null
+                                ? null
+                                : CarbonImmutable::parse($candidate->revoked_at_utc)->utc();
+                            if ($candidateStart->lessThanOrEqualTo($start)
+                                && $candidateEnd->greaterThanOrEqualTo($end)
+                                && ($candidateRevokedAt === null || $candidateRevokedAt->greaterThanOrEqualTo($end))) {
+                                $wfhApproval = $candidate;
+                                break;
+                            }
                         }
                     }
-                }
 
-                $overlap = false;
-                foreach ($overlappingActivityIntervals as $activity) {
-                    if ($this->overlapsInterval($start, $end, $activity['started_at_utc'], $activity['ended_at_utc'])) {
-                        $overlap = true;
-                        break;
+                    foreach ($overlappingActivityIntervals as $activity) {
+                        if ($this->overlapsInterval($start, $end, $activity['started_at_utc'], $activity['ended_at_utc'])) {
+                            throw $this->conflict('INTERVAL_OVERLAP_CONFLICT', 'Activity intervals cannot overlap within an attendance session.');
+                        }
                     }
-                }
-                if ($overlap) {
-                    throw $this->conflict('INTERVAL_OVERLAP_CONFLICT', 'Activity intervals cannot overlap within an attendance session.');
-                }
 
-                $row = new DesktopActivityInterval;
-                $row->forceFill([
-                    'desktop_device_id' => $lockedDevice->getKey(),
-                    'employee_id' => $employee->getKey(),
-                    'attendance_session_id' => $session->getKey(),
-                    'attendance_day_id' => $day->getKey(),
-                    'work_mode_interval_id' => $mode->getKey(),
-                    'offline_lease_id' => $lease['lease_id'],
-                    'client_event_uuid' => $interval['client_event_uuid'],
-                    'activity_state' => $interval['activity_state'],
-                    'connectivity_state' => $interval['connectivity_state'],
-                    'client_end_reason' => $interval['client_end_reason'],
-                    'started_at_utc' => $start->format('Y-m-d H:i:s.u'),
-                    'ended_at_utc' => $end->format('Y-m-d H:i:s.u'),
-                    'payload_hash' => $interval['payload_hash'],
-                    'received_at_utc' => $now->format('Y-m-d H:i:s.u'),
-                ])->save();
-                $this->recordIntervalPolicy(
-                    $policyInputFor($interval['started_at_utc']),
-                    $employee,
-                    $session,
-                    $locationSamples,
-                    $officeCheckInVerified,
-                    $interval,
-                    (int) $row->getKey(),
-                    $wfhApproval,
-                    true,
-                );
+                    $row = new DesktopActivityInterval;
+                    $row->forceFill([
+                        'desktop_device_id' => $lockedDevice->getKey(),
+                        'employee_id' => $employee->getKey(),
+                        'attendance_session_id' => $session->getKey(),
+                        'attendance_day_id' => $day->getKey(),
+                        'work_mode_interval_id' => $mode->getKey(),
+                        'offline_lease_id' => $lease['lease_id'],
+                        'client_event_uuid' => $pieceIndex === 0
+                            ? $interval['client_event_uuid']
+                            : self::derivedPieceUuid($interval['client_event_uuid'], $start, $end),
+                        'activity_state' => $interval['activity_state'],
+                        'connectivity_state' => $interval['connectivity_state'],
+                        'client_end_reason' => $interval['client_end_reason'],
+                        'started_at_utc' => $start->format('Y-m-d H:i:s.u'),
+                        'ended_at_utc' => $end->format('Y-m-d H:i:s.u'),
+                        'payload_hash' => $pieceIndex === 0
+                            ? $interval['payload_hash']
+                            : hash('sha256', $interval['payload_hash'].'|'.$start->format('Y-m-d H:i:s.u').'|'.$end->format('Y-m-d H:i:s.u')),
+                        'received_at_utc' => $now->format('Y-m-d H:i:s.u'),
+                    ])->save();
+                    $this->recordIntervalPolicy(
+                        $policyInputFor($start),
+                        $employee,
+                        $session,
+                        $locationSamples,
+                        $officeCheckInVerified,
+                        $pieceInterval,
+                        (int) $row->getKey(),
+                        $wfhApproval,
+                        true,
+                    );
+                    $acceptedRanges[] = ['started_at_utc' => $start, 'ended_at_utc' => $end];
+                    // Later pieces in this batch must not overlap earlier
+                    // stored pieces of another interval either.
+                    $overlappingActivityIntervals[] = ['started_at_utc' => $start, 'ended_at_utc' => $end];
+                }
                 $accepted[] = $interval['client_event_uuid'];
-                $acceptedRanges[] = ['started_at_utc' => $start, 'ended_at_utc' => $end];
             }
 
             // Buffered intervals that cover a desktop-disconnected gap
@@ -570,6 +581,50 @@ class DesktopActivitySyncService
                     $interval,
                     (int) $prior->getKey(),
                 );
+                // Batch A2 split pieces: derived-UUID rows of this same
+                // original event flip too, or part of the slice would
+                // stay active while the rest became idle. A row belongs
+                // to this event iff its UUID re-derives exactly.
+                $splitPieces = DesktopActivityInterval::query()
+                    ->where('desktop_device_id', $lockedDevice->getKey())
+                    ->where('attendance_session_id', $session->getKey())
+                    ->where('activity_state', 'system_active')
+                    ->where('client_event_uuid', '!=', $interval['client_event_uuid'])
+                    ->where('started_at_utc', '>=', $interval['started_at_utc']->format('Y-m-d H:i:s.u'))
+                    ->where('ended_at_utc', '<=', $interval['ended_at_utc']->format('Y-m-d H:i:s.u'))
+                    ->get(['id', 'client_event_uuid', 'started_at_utc', 'ended_at_utc']);
+                foreach ($splitPieces as $pieceRow) {
+                    $pieceStart = CarbonImmutable::parse($pieceRow->started_at_utc)->utc();
+                    $pieceEnd = CarbonImmutable::parse($pieceRow->ended_at_utc)->utc();
+                    if (! hash_equals(
+                        self::derivedPieceUuid($interval['client_event_uuid'], $pieceStart, $pieceEnd),
+                        (string) $pieceRow->client_event_uuid,
+                    )) {
+                        continue;
+                    }
+                    DB::table('desktop_activity_intervals')
+                        ->where('id', (int) $pieceRow->getKey())
+                        ->where('activity_state', 'system_active')
+                        ->update([
+                            'activity_state' => 'system_idle',
+                            'payload_hash' => hash('sha256', $interval['payload_hash'].'|'
+                                .$pieceStart->format('Y-m-d H:i:s.u').'|'.$pieceEnd->format('Y-m-d H:i:s.u')),
+                            'reclassified_from_active' => true,
+                            'reclassified_at_utc' => $now->format('Y-m-d H:i:s.u'),
+                        ]);
+                    $pieceInterval = $interval;
+                    $pieceInterval['started_at_utc'] = $pieceStart;
+                    $pieceInterval['ended_at_utc'] = $pieceEnd;
+                    $this->recordIntervalPolicy(
+                        $policyInputFor($pieceStart),
+                        $employee,
+                        $session,
+                        $locationSamples,
+                        $officeCheckInVerified,
+                        $pieceInterval,
+                        (int) $pieceRow->getKey(),
+                    );
+                }
                 $reclassified[] = $interval['client_event_uuid'];
             }
 
@@ -582,23 +637,25 @@ class DesktopActivitySyncService
     }
 
     /**
-     * Largest authorized sub-range of [start, end]: intersected with
-     * [sessionStart, sessionEnd] and the authorized mode ranges, with
-     * break ranges subtracted. Adjacent pieces merge (SYSTEM_WORK
-     * ending where a disconnected gap begins is seamless). Returns
-     * piece=null with reason 'break' when authorized coverage existed
-     * but breaks consumed all of it, else 'outside'.
+     * ALL authorized sub-ranges of [start, end] (batch A2): intersected
+     * with [sessionStart, sessionEnd] and the authorized mode ranges,
+     * with break ranges subtracted. Adjacent pieces merge (SYSTEM_WORK
+     * ending where a disconnected gap begins is seamless); disjoint
+     * pieces (e.g. either side of a break) are ALL returned so no
+     * authorized second is accept-and-dropped. Returns pieces=[] with
+     * reason 'break' when authorized coverage existed but breaks
+     * consumed all of it, else 'outside'.
      *
      * @param  list<array{started_at_utc: CarbonImmutable, ended_at_utc: CarbonImmutable|null}>  $modeRanges
      * @param  list<array{started_at_utc: CarbonImmutable, ended_at_utc: CarbonImmutable|null}>  $breaks
-     * @return array{piece: array{0: CarbonImmutable, 1: CarbonImmutable}|null, reason: string}
+     * @return array{pieces: list<array{0: CarbonImmutable, 1: CarbonImmutable}>, reason: string}
      */
     private function clipToAuthorized(CarbonImmutable $start, CarbonImmutable $end, CarbonImmutable $sessionStart, CarbonImmutable $sessionEnd, array $modeRanges, array $breaks, CarbonImmutable $now): array
     {
         $boundStart = $start->greaterThan($sessionStart) ? $start : $sessionStart;
         $boundEnd = $end->lessThan($sessionEnd) ? $end : $sessionEnd;
         if ($boundEnd->lessThanOrEqualTo($boundStart)) {
-            return ['piece' => null, 'reason' => 'outside'];
+            return ['pieces' => [], 'reason' => 'outside'];
         }
         $pieces = [];
         foreach ($modeRanges as $range) {
@@ -610,7 +667,7 @@ class DesktopActivitySyncService
             }
         }
         if ($pieces === []) {
-            return ['piece' => null, 'reason' => 'outside'];
+            return ['pieces' => [], 'reason' => 'outside'];
         }
         usort($pieces, static fn (array $a, array $b): int => $a[0]->getPreciseTimestamp(6) <=> $b[0]->getPreciseTimestamp(6));
         $merged = [];
@@ -641,25 +698,34 @@ class DesktopActivitySyncService
             }
             $merged = $remaining;
             if ($merged === []) {
-                return ['piece' => null, 'reason' => 'break'];
+                return ['pieces' => [], 'reason' => 'break'];
             }
         }
-        $best = null;
-        $bestMicros = 0;
-        foreach ($merged as $piece) {
-            $micros = $piece[1]->getPreciseTimestamp(6) - $piece[0]->getPreciseTimestamp(6);
-            if ($micros > $bestMicros) {
-                $bestMicros = $micros;
-                $best = $piece;
-            }
-        }
-        // Server minimum interval is 1s; a sub-second authorized sliver
-        // is not countable evidence.
-        if ($best === null || $bestMicros < 1_000_000) {
-            return ['piece' => null, 'reason' => 'outside'];
+        // Server minimum interval is 1s; sub-second authorized slivers
+        // are not countable evidence. Every remaining piece is stored.
+        $countable = array_values(array_filter($merged, static fn (array $piece): bool => $piece[1]->getPreciseTimestamp(6) - $piece[0]->getPreciseTimestamp(6) >= 1_000_000));
+        if ($countable === []) {
+            return ['pieces' => [], 'reason' => 'outside'];
         }
 
-        return ['piece' => $best, 'reason' => 'clipped'];
+        return ['pieces' => $countable, 'reason' => 'clipped'];
+    }
+
+    /**
+     * Deterministic UUID for a split-off authorized piece: same
+     * original event + same exact boundaries always derive the same
+     * UUID (UUIDv5-shaped), so retries/replays can never mint a
+     * second identity for the same piece.
+     */
+    private static function derivedPieceUuid(string $originalUuid, CarbonImmutable $start, CarbonImmutable $end): string
+    {
+        $hex = substr(hash('sha256', "desktop-activity-piece\n".strtolower($originalUuid)."\n"
+            .$start->format('Y-m-d H:i:s.u')."\n".$end->format('Y-m-d H:i:s.u')), 0, 32);
+        $hex[12] = '5';
+        $hex[16] = dechex((hexdec($hex[16]) & 0x3) | 0x8);
+
+        return substr($hex, 0, 8).'-'.substr($hex, 8, 4).'-'.substr($hex, 12, 4).'-'
+            .substr($hex, 16, 4).'-'.substr($hex, 20, 12);
     }
 
     private function overlapsInterval(

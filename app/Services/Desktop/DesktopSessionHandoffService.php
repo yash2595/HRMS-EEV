@@ -100,7 +100,7 @@ class DesktopSessionHandoffService
                 'connected' => false,
                 'state' => 'not_registered',
                 'code' => 'DESKTOP_NOT_PAIRED',
-                'message' => 'Your employee profile is not active yet, so EEV Desktop cannot connect. Ask Admin/HR for help.',
+                'message' => 'Your employee profile is not active yet, so E2V Desktop cannot connect. Ask Admin/HR for help.',
                 'last_heartbeat_at_utc' => null,
                 'max_age_seconds' => $maxAge,
                 'device_id' => null,
@@ -132,8 +132,8 @@ class DesktopSessionHandoffService
                 'state' => $wasPreviouslyPaired ? 'not_connected' : 'not_registered',
                 'code' => $wasPreviouslyPaired ? 'DESKTOP_NOT_CONNECTED' : 'DESKTOP_NOT_PAIRED',
                 'message' => $wasPreviouslyPaired
-                    ? 'EEV Desktop is not connected anymore. Keep it open on this computer and click Connect EEV Desktop in the portal banner before clocking in.'
-                    : 'EEV Desktop is needed to clock in. Install it, keep it open, and click Connect EEV Desktop in the portal banner.',
+                    ? 'E2V Desktop is not connected anymore. Keep it open on this computer and click Connect E2V Desktop in the portal banner before clocking in.'
+                    : 'E2V Desktop is needed to clock in. Install it, keep it open, and click Connect E2V Desktop in the portal banner.',
                 'last_heartbeat_at_utc' => null,
                 'max_age_seconds' => $maxAge,
                 'device_id' => $previousDevice === null ? null : (int) $previousDevice->getKey(),
@@ -168,7 +168,7 @@ class DesktopSessionHandoffService
                 'connected' => false,
                 'state' => 'stale',
                 'code' => 'DESKTOP_HEARTBEAT_STALE',
-                'message' => 'EEV Desktop has not responded for a while. Open it on this computer, wait a few seconds, then try again.',
+                'message' => 'E2V Desktop has not responded for a while. Open it on this computer, wait a few seconds, then try again.',
                 ...$describe($devices->first(), false),
             ];
         }
@@ -206,7 +206,7 @@ class DesktopSessionHandoffService
                 'connected' => false,
                 'state' => 'not_connected',
                 'code' => 'DESKTOP_NOT_CONNECTED',
-                'message' => 'EEV Desktop is open but not connected to this portal yet. Click Connect EEV Desktop in the portal banner, then try again.',
+                'message' => 'E2V Desktop is open but not connected to this portal yet. Click Connect E2V Desktop in the portal banner, then try again.',
                 ...$describe($fresh, false),
             ];
         }
@@ -215,7 +215,7 @@ class DesktopSessionHandoffService
             'connected' => true,
             'state' => 'connected',
             'code' => null,
-            'message' => 'EEV Desktop is connected.',
+            'message' => 'E2V Desktop is connected.',
             ...$describe($boundDevice, true),
         ];
     }
@@ -250,7 +250,7 @@ class DesktopSessionHandoffService
                     ], $request->ip());
                 }
                 throw new HttpResponseException(response()->json([
-                    'message' => 'EEV Desktop on this computer is set up for a different employee. Click Connect EEV Desktop to connect it to your account, or sign in with the account it was set up for.',
+                    'message' => 'E2V Desktop on this computer is set up for a different employee. Click Connect E2V Desktop to connect it to your account, or sign in with the account it was set up for.',
                     'error_code' => 'DESKTOP_USER_MISMATCH',
                     'desktop_state' => 'user_mismatch',
                 ], 409));
@@ -340,22 +340,22 @@ class DesktopSessionHandoffService
             ->where('status', 'active')->whereNull('archived_at')->whereNull('employment_ended_at')->first(['id']);
         $code = null;
         $state = 'connected';
-        $message = 'EEV Desktop is connected.';
+        $message = 'E2V Desktop is connected.';
         if ($employee === null || (int) $device->employee_id !== (int) $employee->getKey()) {
             $code = 'DESKTOP_USER_MISMATCH';
             $state = 'user_mismatch';
-            $message = 'EEV Desktop on this computer is set up for a different employee. Click Connect EEV Desktop to connect it to your account, or sign in with the account it was set up for.';
+            $message = 'E2V Desktop on this computer is set up for a different employee. Click Connect E2V Desktop to connect it to your account, or sign in with the account it was set up for.';
         } elseif ($device->status !== 'active' || $device->credential_expires_at_utc === null
             || $device->credential_expires_at_utc->lessThanOrEqualTo($now)) {
             $code = 'DESKTOP_NOT_CONNECTED';
             $state = 'not_connected';
-            $message = 'EEV Desktop is not connected anymore. Keep it open and click Connect EEV Desktop in the portal banner, then try again.';
+            $message = 'E2V Desktop is not connected anymore. Keep it open and click Connect E2V Desktop in the portal banner, then try again.';
         } elseif ($device->last_heartbeat_at_utc === null
             || $device->last_heartbeat_at_utc->lessThan($now->subSeconds($this->heartbeatMaxAgeSeconds()))
             || $device->last_heartbeat_at_utc->greaterThan($now->addSeconds(max(0, (int) config('desktop.maximum_future_skew_seconds', 30))))) {
             $code = 'DESKTOP_HEARTBEAT_STALE';
             $state = 'stale';
-            $message = 'EEV Desktop has not responded for a while. Open it on this computer, wait a few seconds, then try again.';
+            $message = 'E2V Desktop has not responded for a while. Open it on this computer, wait a few seconds, then try again.';
         }
 
         if ($code !== null) {
@@ -687,7 +687,7 @@ class DesktopSessionHandoffService
         }
         $workspaceRoleId = $workspace['id'] ?? null;
         abort_if($workspaceRoleId === null || ! $actor->roles()->whereKey($workspaceRoleId)
-            ->where('roles.guard_name', 'web')->exists(), 409, 'Choose your workspace first, then click Connect EEV Desktop again.');
+            ->where('roles.guard_name', 'web')->exists(), 409, 'Choose your workspace first, then click Connect E2V Desktop again.');
         $employee = Employee::query()
             ->where('user_id', $actor->getKey())
             ->where('status', 'active')
@@ -698,7 +698,7 @@ class DesktopSessionHandoffService
 
         $accessSession = $this->accessSessions->touchActiveSession($actor, $request);
         if ($accessSession === null) {
-            throw new ConflictHttpException('Your portal sign-in is no longer active. Sign in again, then click Connect EEV Desktop.');
+            throw new ConflictHttpException('Your portal sign-in is no longer active. Sign in again, then click Connect E2V Desktop.');
         }
 
         $now = CarbonImmutable::now('UTC');
@@ -769,7 +769,7 @@ class DesktopSessionHandoffService
             ->whereNull('logged_out_at_utc')
             ->first(['logged_in_at_utc']);
         if ($systemSession === null || ! $this->withinMaximumSessionDuration($systemSession->logged_in_at_utc, $now)) {
-            throw new ConflictHttpException('Your portal sign-in has expired. Sign in again, then click Connect EEV Desktop.');
+            throw new ConflictHttpException('Your portal sign-in has expired. Sign in again, then click Connect E2V Desktop.');
         }
 
         // Browser identity of the issuing browser: consuming this
@@ -803,7 +803,7 @@ class DesktopSessionHandoffService
             $activeSessionId = $this->accessSessions->activeSessionIdForEmployee((int) $employee->getKey(), $request);
             if ($activeSessionId === null
                 || $activeSessionId !== (int) $accessSession['system_access_session_id']) {
-                throw new ConflictHttpException('You signed in again in another browser, so this sign-in was replaced. Sign in again here, then click Connect EEV Desktop.');
+                throw new ConflictHttpException('You signed in again in another browser, so this sign-in was replaced. Sign in again here, then click Connect E2V Desktop.');
             }
 
             $currentSystemSession = DB::table('system_access_sessions')
@@ -823,7 +823,7 @@ class DesktopSessionHandoffService
             if ($currentSystemSession === null
                 || ! $currentDevice
                 || ! $this->withinMaximumSessionDuration($currentSystemSession->logged_in_at_utc, $lockedAt)) {
-                throw new ConflictHttpException('This connection is no longer active. Refresh the page, sign in again if asked, then click Connect EEV Desktop.');
+                throw new ConflictHttpException('This connection is no longer active. Refresh the page, sign in again if asked, then click Connect E2V Desktop.');
             }
 
             $this->clearEmployeeHandoffs((int) $employee->getKey());
@@ -1040,7 +1040,7 @@ class DesktopSessionHandoffService
         });
 
         if ($result === null) {
-            throw ValidationException::withMessages(['handoff_code' => 'This connect link is no longer valid or was already used. Click Connect EEV Desktop in the portal again — a fresh link is created automatically.']);
+            throw ValidationException::withMessages(['handoff_code' => 'This connect link is no longer valid or was already used. Click Connect E2V Desktop in the portal again — a fresh link is created automatically.']);
         }
 
         try {

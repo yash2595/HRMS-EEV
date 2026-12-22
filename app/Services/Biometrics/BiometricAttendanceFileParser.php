@@ -13,13 +13,34 @@ class BiometricAttendanceFileParser
 
     private const MAX_UNCOMPRESSED_BYTES = 33_554_432;
 
-    private const MAX_ROWS = 500;
+    private const MAX_ROWS = 2000;
 
     private const MAX_SCANNED_ROWS = 10_000;
 
-    private const MAX_COLUMNS = 5;
+    private const MAX_COLUMNS = 16;
 
-    private const HEADERS = ['employee_identifier', 'timestamp', 'timezone', 'event_type', 'source_record_id'];
+    private const MAX_HEADER_SCAN_ROWS = 20;
+
+    private const HEADERS = ['employee_identifier', 'timestamp', 'clock_in', 'clock_out', 'date', 'timezone', 'event_type', 'source_record_id'];
+
+    /** Common Manager/device Excel header spellings -> canonical column. */
+    private const HEADER_ALIASES = [
+        'employee_id' => 'employee_identifier', 'employee_code' => 'employee_identifier',
+        'emp_code' => 'employee_identifier', 'emp_id' => 'employee_identifier',
+        'biometric_id' => 'employee_identifier', 'user_id' => 'employee_identifier',
+        'easy_timepro_id' => 'employee_identifier', 'timepro_id' => 'employee_identifier',
+        'easy_time_pro_id' => 'employee_identifier', 'employee_number' => 'employee_identifier',
+        'punch_time' => 'timestamp', 'punch_timestamp' => 'timestamp',
+        'date_time' => 'timestamp', 'datetime' => 'timestamp', 'attendance_time' => 'timestamp',
+        'check_in' => 'clock_in', 'checkin' => 'clock_in', 'in_time' => 'clock_in', 'clockin' => 'clock_in',
+        'check_out' => 'clock_out', 'checkout' => 'clock_out', 'out_time' => 'clock_out', 'clockout' => 'clock_out',
+        'work_date' => 'date', 'attendance_date' => 'date',
+        'punch_type' => 'event_type', 'record_id' => 'source_record_id',
+        'first_punch' => 'clock_in', 'last_punch' => 'clock_out',
+    ];
+
+    /** easy TimePro "First & Last Report" columns carried for humans only. */
+    private const IGNORED_HEADERS = ['no', 'no.', 's_no', 'serial_no', 'first_name', 'last_name', 'employee_name', 'name', 'department', 'weekday', 'total_time', 'in_temp', 'out_temp', 'in_temperature', 'out_temperature'];
 
     private const MAIN_NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 
@@ -54,54 +75,55 @@ class BiometricAttendanceFileParser
         if (! is_string($path) || ! is_file($path)) {
             throw ValidationException::withMessages(['file' => 'The CSV file could not be read.']);
         }
-
         $handle = fopen($path, 'rb');
         if ($handle === false) {
             throw ValidationException::withMessages(['file' => 'The CSV file could not be read.']);
         }
-
         try {
-            $header = fgetcsv($handle, null, ',', '"', '');
-            if (! is_array($header)) {
-                throw ValidationException::withMessages(['file' => 'The CSV file must contain a header row.']);
-            }
-            if (isset($header[0]) && is_string($header[0])) {
-                $header[0] = preg_replace('/\A\xEF\xBB\xBF/', '', $header[0]) ?? $header[0];
-            }
-            $headerMap = $this->headerMap($header);
-            $rows = [];
-            $sourceRow = 1;
-
+            $allRows = [];
+            $sourceRow = 0;
             while (($cells = fgetcsv($handle, null, ',', '"', '')) !== false) {
                 $sourceRow++;
                 if ($sourceRow > self::MAX_SCANNED_ROWS) {
                     throw ValidationException::withMessages(['file' => 'The attendance file exceeds the supported row scan limit.']);
                 }
-                if ($this->isEmptyRow($cells)) {
-                    continue;
+                if ($sourceRow === 1 && isset($cells[0]) && is_string($cells[0])) {
+                    $cells[0] = preg_replace('/\A\xEF\xBB\xBF/', '', $cells[0]) ?? $cells[0];
                 }
-                if (count($rows) >= self::MAX_ROWS) {
-                    throw ValidationException::withMessages(['file' => 'The attendance file exceeds the 500 data row limit.']);
-                }
-
-                $fileError = count($cells) > count($header) ? 'unexpected_column_count' : null;
-                foreach ($cells as $cell) {
-                    if (is_string($cell) && ! mb_check_encoding($cell, 'UTF-8')) {
-                        $fileError = 'invalid_text_encoding';
-                        break;
-                    }
-                }
-                $row = $this->mapCells($headerMap, $cells, $sourceRow);
-                if ($fileError !== null) {
-                    $row = $this->invalidRow($sourceRow, $fileError);
-                }
-                $rows[] = $row;
+                $allRows[] = [$sourceRow, $cells];
             }
-
-            return $rows;
         } finally {
             fclose($handle);
         }
+        [$headerIndex, $headerMap, $headerCount] = $this->detectHeader(array_map(
+            static fn (array $row): array => array_map(static fn ($cell): string => is_string($cell) ? $cell : '', $row[1]),
+            $allRows,
+        ));
+        $rows = [];
+        foreach (array_slice($allRows, $headerIndex + 1) as [$rowNumber, $cells]) {
+            if ($this->isEmptyRow($cells)) {
+                continue;
+            }
+            if (count($rows) >= self::MAX_ROWS) {
+                throw ValidationException::withMessages(['file' => 'The attendance file exceeds the 2000 punch record limit.']);
+            }
+            $fileError = count($cells) > $headerCount ? 'unexpected_column_count' : null;
+            foreach ($cells as $cell) {
+                if (is_string($cell) && ! mb_check_encoding($cell, 'UTF-8')) {
+                    $fileError = 'invalid_text_encoding';
+                    break;
+                }
+            }
+            if ($fileError !== null) {
+                $rows[] = $this->invalidRow($rowNumber, $fileError);
+            } else {
+                foreach ($this->mapCells($headerMap, $cells, $rowNumber) as $row) {
+                    $rows[] = $row;
+                }
+            }
+        }
+
+        return $rows;
     }
 
     /** @return list<array<string, mixed>> */
@@ -173,34 +195,37 @@ class BiometricAttendanceFileParser
                 throw ValidationException::withMessages(['file' => 'The XLSX worksheet must contain a header row.']);
             }
 
-            $headerCells = $this->readXlsxCells($sheetRows[0], $sharedStrings);
-            $header = $this->cellsToHeader($headerCells);
-            $headerMap = $this->headerMap($header);
-            $rows = [];
-            $skipHeader = true;
+            $sheetData = [];
             foreach ($sheetRows as $sheetRow) {
-                if ($skipHeader) {
-                    $skipHeader = false;
-
-                    continue;
-                }
                 $sourceRow = filter_var((string) $sheetRow->attributes()['r'], FILTER_VALIDATE_INT);
-                $sourceRow = $sourceRow === false ? count($rows) + 2 : (int) $sourceRow;
+                $sourceRow = $sourceRow === false ? count($sheetData) + 1 : (int) $sourceRow;
                 if ($sourceRow > self::MAX_SCANNED_ROWS) {
                     throw ValidationException::withMessages(['file' => 'The attendance file exceeds the supported row scan limit.']);
                 }
-                $cells = $this->readXlsxCells($sheetRow, $sharedStrings);
+                $sheetData[] = [$sourceRow, $this->readXlsxCells($sheetRow, $sharedStrings)];
+            }
+            // easy TimePro exports carry title/company/date rows above the
+            // real header (header is row 6 in the sample); detect it instead
+            // of assuming row 1.
+            [$headerIndex, $headerMap] = $this->detectHeader(array_map(
+                fn (array $row): array => $this->cellsToHeader($row[1]),
+                $sheetData,
+            ));
+            $rows = [];
+            foreach (array_slice($sheetData, $headerIndex + 1) as [$sourceRow, $cells]) {
                 if ($this->isEmptyRow($cells)) {
                     continue;
                 }
                 if (count($rows) >= self::MAX_ROWS) {
-                    throw ValidationException::withMessages(['file' => 'The attendance file exceeds the 500 data row limit.']);
+                    throw ValidationException::withMessages(['file' => 'The attendance file exceeds the 2000 punch record limit.']);
                 }
-                $row = $this->mapCells($headerMap, $cells, $sourceRow);
                 if ($cells['__file_error'] ?? null) {
-                    $row = $this->invalidRow($sourceRow, (string) $cells['__file_error']);
+                    $rows[] = $this->invalidRow($sourceRow, (string) $cells['__file_error']);
+                } else {
+                    foreach ($this->mapCells($headerMap, $cells, $sourceRow) as $row) {
+                        $rows[] = $row;
+                    }
                 }
-                $rows[] = $row;
             }
 
             return $rows;
@@ -335,17 +360,23 @@ class BiometricAttendanceFileParser
             }
 
             $type = (string) $attributes['t'];
-            if (! in_array($type, ['s', 'inlineStr', 'str'], true)) {
+            if (! in_array($type, ['s', 'inlineStr', 'str', '', 'n'], true)) {
                 if (isset($cellContent->v) && (string) $cellContent->v !== '') {
                     $values['__file_error'] = 'text_only_cells_required';
                 }
 
                 continue;
             }
+            // Numeric cells are normal in Manager Excel files (employee
+            // codes and Excel date/time serials); keep the raw number and
+            // convert it per-column in mapCells().
             $value = match ($type) {
                 's' => $this->sharedStringValue((string) $cellContent->v, $sharedStrings),
                 'inlineStr' => $this->inlineStringValue($cellContent->is),
                 'str' => (string) $cellContent->v,
+                default => isset($cellContent->v) && is_numeric((string) $cellContent->v)
+                    ? ['__numeric' => (string) $cellContent->v]
+                    : null,
             };
             $values[$column - 1] = $value;
         }
@@ -393,49 +424,234 @@ class BiometricAttendanceFileParser
         $columnIndexes = array_filter(array_keys($cells), 'is_int');
         for ($column = 0; $column <= max($columnIndexes ?: [0]); $column++) {
             $cell = $cells[$column] ?? null;
-            if (! is_string($cell)) {
-                throw ValidationException::withMessages(['file' => 'XLSX headers must be plain text cells.']);
-            }
-            $header[] = $cell;
+            // Title rows are sparse / non-text; detection simply skips them.
+            $header[] = is_string($cell) ? $cell : '';
         }
 
         return $header;
     }
 
+    /**
+     * Find the real header row within the first rows (title rows above it
+     * are skipped). Returns [index, headerMap, headerColumnCount].
+     *
+     * @param  list<list<string>>  $candidateRows
+     * @return array{0: int, 1: array<string, int>, 2: int}
+     */
+    private function detectHeader(array $candidateRows): array
+    {
+        foreach (array_slice($candidateRows, 0, self::MAX_HEADER_SCAN_ROWS) as $index => $header) {
+            $map = $this->tryHeaderMap($header);
+            if ($map !== null) {
+                return [$index, $map, count($header)];
+            }
+        }
+        throw ValidationException::withMessages(['file' => 'The file needs an employee column and timestamp or clock_in/clock_out columns (easy TimePro First Punch / Last Punch is also supported).']);
+    }
+
     /** @return array<string, int> */
+
     private function headerMap(array $header): array
     {
+        return $this->tryHeaderMap($header)
+            ?? throw ValidationException::withMessages(['file' => 'The header row contains an unknown or duplicate column, or is missing employee/timestamp columns.']);
+    }
+
+    /** @return array<string, int>|null */
+    private function tryHeaderMap(array $header): ?array
+    {
         if ($header === [] || count($header) > self::MAX_COLUMNS) {
-            throw ValidationException::withMessages(['file' => 'The attendance file header is invalid.']);
+            return null;
         }
         $map = [];
         foreach ($header as $index => $name) {
             if (! is_string($name) || ! mb_check_encoding($name, 'UTF-8')) {
-                throw ValidationException::withMessages(['file' => 'The attendance file header must be UTF-8 text.']);
+                return null;
             }
-            $normalized = strtolower(trim($name));
+            $normalized = str_replace([' ', '-'], '_', strtolower(trim($name)));
+            $normalized = trim($normalized, '_');
+            if ($normalized === '' || in_array($normalized, self::IGNORED_HEADERS, true)) {
+                continue;
+            }
+            $normalized = self::HEADER_ALIASES[$normalized] ?? $normalized;
             if (! in_array($normalized, self::HEADERS, true) || array_key_exists($normalized, $map)) {
-                throw ValidationException::withMessages(['file' => 'The header row contains an unknown or duplicate column.']);
+                return null;
             }
             $map[$normalized] = $index;
         }
-        if (! isset($map['employee_identifier'], $map['timestamp'])) {
-            throw ValidationException::withMessages(['file' => 'The file needs employee_identifier and timestamp columns.']);
+        if (! isset($map['employee_identifier']) || (! isset($map['timestamp']) && ! isset($map['clock_in']) && ! isset($map['clock_out']))) {
+            return null;
         }
 
         return $map;
     }
 
-    /** @return array<string, mixed> */
+    /**
+     * One spreadsheet row -> one punch record, or two when the Manager
+     * Excel format carries explicit clock_in + clock_out columns. The
+     * pair is later applied in chronological order (first punch = in,
+     * second = out, worked time = between them).
+     *
+     * @return list<array<string, mixed>>
+     */
     private function mapCells(array $headerMap, array $cells, int $sourceRow): array
     {
-        $record = ['__file_row_number' => $sourceRow];
+        $values = [];
         foreach ($headerMap as $name => $index) {
-            $cell = $cells[$index] ?? null;
-            $record[$name] = is_string($cell) ? trim($cell) : null;
+            $values[$name] = $this->cellText($name, $cells[$index] ?? null);
+        }
+        // easy TimePro dates are DD-MM-YYYY text; normalize to ISO so the
+        // shared timestamp normalizer never guesses month/day order.
+        if (($values['date'] ?? null) !== null) {
+            $values['date'] = $this->normalizeDateValue($values['date']);
+        }
+        $base = [
+            '__file_row_number' => $sourceRow,
+            // Exact string as in the file: leading zeros are significant
+            // (easy TimePro ID = HRMS Employee ID) and never cast to int.
+            'employee_identifier' => $values['employee_identifier'] ?? null,
+            'timezone' => $values['timezone'] ?? null,
+            'event_type' => $values['event_type'] ?? null,
+            'source_record_id' => $values['source_record_id'] ?? null,
+        ];
+        $order = static fn (array $record): array => array_merge(
+            ['__file_row_number' => $record['__file_row_number'], 'employee_identifier' => $record['employee_identifier'], 'timestamp' => $record['timestamp'] ?? null],
+            array_filter([
+                'timezone' => $record['timezone'] ?? null,
+                'event_type' => $record['event_type'] ?? null,
+                'source_record_id' => $record['source_record_id'] ?? null,
+                '__missing_clock_out' => $record['__missing_clock_out'] ?? null,
+                '__missing_clock_in' => $record['__missing_clock_in'] ?? null,
+            ], static fn ($value): bool => $value !== null),
+        );
+        if (($values['timestamp'] ?? null) !== null && $values['timestamp'] !== '') {
+            return [$order([...$base, 'timestamp' => $this->normalizeTimestampValue($values['timestamp'])])];
+        }
+        $punches = [];
+        foreach (['clock_in' => 'check_in', 'clock_out' => 'check_out'] as $column => $eventType) {
+            $value = $values[$column] ?? null;
+            if ($value === null || $value === '') {
+                continue;
+            }
+            if (preg_match('/\A\d{1,2}:\d{2}(:\d{2})?\z/', $value) === 1 && ($values['date'] ?? '') !== '') {
+                $value = $values['date'].' '.(strlen($value) === 5 ? $value.':00' : $value);
+            } else {
+                $value = $this->normalizeTimestampValue($value);
+            }
+            $punches[$column] = ['timestamp' => $value, 'event_type' => $eventType];
+        }
+        if ($punches === []) {
+            return [$order([...$base, 'timestamp' => null])];
+        }
+        // Single punch: easy TimePro prints First Punch = Last Punch (and
+        // Total Time 00:00) when the employee punched only once. That is
+        // clock-in only with a missing clock-out — never a zero-length
+        // in+out pair, and never silently dropped.
+        $singlePunch = count($punches) === 1
+            || $punches['clock_in']['timestamp'] === $punches['clock_out']['timestamp'];
+        if ($singlePunch) {
+            $only = $punches['clock_in'] ?? $punches['clock_out'];
+            $missingOut = isset($punches['clock_in']);
+
+            return [$order([
+                ...$base,
+                'timestamp' => $only['timestamp'],
+                'event_type' => $only['event_type'],
+                'source_record_id' => $this->punchSourceRecordId($base, $only),
+                '__missing_clock_out' => $missingOut ? true : null,
+                '__missing_clock_in' => $missingOut ? null : true,
+            ])];
+        }
+        $records = [];
+        foreach ($punches as $punch) {
+            $records[] = $order([
+                ...$base,
+                'timestamp' => $punch['timestamp'],
+                'event_type' => $punch['event_type'],
+                'source_record_id' => $this->punchSourceRecordId($base, $punch),
+            ]);
         }
 
-        return $record;
+        return $records;
+    }
+
+    /**
+     * Deterministic per-punch source id when the file carries none, so
+     * re-uploading the same easy TimePro / Manager file dedupes exactly
+     * (duplicate, not double-counted and not ambiguous).
+     *
+     * @param  array<string, mixed>  $base
+     * @param  array{timestamp: string, event_type: string}  $punch
+     */
+    private function punchSourceRecordId(array $base, array $punch): string
+    {
+        $given = $base['source_record_id'] ?? null;
+        if (is_string($given) && $given !== '') {
+            return $given.'-'.strtoupper($punch['event_type']);
+        }
+
+        return 'file-'.hash('sha256', implode("\0", [
+            (string) ($base['employee_identifier'] ?? ''),
+            $punch['timestamp'],
+            $punch['event_type'],
+        ]));
+    }
+
+    private function normalizeDateValue(?string $value): ?string
+    {
+        if ($value === null || $value === '') {
+            return $value;
+        }
+        if (preg_match('/\A(\d{2})[-\\/](\d{2})[-\\/](\d{4})\z/', $value, $m) === 1) {
+            return checkdate((int) $m[2], (int) $m[1], (int) $m[3])
+                ? sprintf('%04d-%02d-%02d', (int) $m[3], (int) $m[2], (int) $m[1])
+                : $value;
+        }
+
+        return $value;
+    }
+
+    private function normalizeTimestampValue(string $value): string
+    {
+        if (preg_match('/\A(\d{2})[-\\/](\d{2})[-\\/](\d{4})([ T]\d{1,2}:\d{2}(?::\d{2})?)?\z/', $value, $m) === 1
+            && checkdate((int) $m[2], (int) $m[1], (int) $m[3])) {
+            return sprintf('%04d-%02d-%02d', (int) $m[3], (int) $m[2], (int) $m[1]).($m[4] ?? '');
+        }
+
+        return $value;
+    }
+
+    private function cellText(string $column, mixed $cell): ?string
+    {
+        if (is_string($cell)) {
+            return trim($cell);
+        }
+        if (! is_array($cell) || ! isset($cell['__numeric']) || ! is_numeric($cell['__numeric'])) {
+            return null;
+        }
+        $number = (float) $cell['__numeric'];
+        if (in_array($column, ['timestamp', 'clock_in', 'clock_out'], true)) {
+            return $this->excelSerialToTimestamp($number);
+        }
+        if ($column === 'date') {
+            return $number >= 1 ? gmdate('Y-m-d', (int) round(($number - 25569) * 86400)) : null;
+        }
+        // Employee codes / record ids stored as numbers: 1001.0 -> "1001".
+        return floor($number) === $number && abs($number) < 1e15
+            ? (string) (int) $number
+            : rtrim(rtrim(number_format($number, 6, '.', ''), '0'), '.');
+    }
+
+    private function excelSerialToTimestamp(float $serial): ?string
+    {
+        if ($serial <= 0 || $serial > 2958465) { // 9999-12-31
+            return null;
+        }
+        if ($serial < 1) { // time-only cell; date column supplies the day
+            return gmdate('H:i:s', (int) round($serial * 86400) % 86400);
+        }
+
+        return gmdate('Y-m-d H:i:s', (int) round(($serial - 25569) * 86400));
     }
 
     /** @return array<string, mixed> */

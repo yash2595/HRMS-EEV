@@ -43,11 +43,50 @@ class DesktopPresenceMetricsCalculator
             }
         }
 
+        // QA D4 (2026-12-17): largest-remainder allocation (same rule as
+        // WorkModeSummaryCalculator) instead of per-bucket truncation, so
+        // the three buckets always sum to the floor of the total tracked
+        // microseconds and companion vs dashboard cannot differ by a
+        // whole second on sub-second boundaries.
+        [$activeSeconds, $idleSeconds, $unverifiedSeconds] = self::allocateSeconds(
+            [$activeMicros, $idleMicros, $unverifiedMicros],
+        );
+
         return [
-            'active_seconds' => intdiv($activeMicros, 1_000_000),
-            'idle_seconds' => intdiv($idleMicros, 1_000_000),
-            'unverified_seconds' => intdiv($unverifiedMicros, 1_000_000),
+            'active_seconds' => $activeSeconds,
+            'idle_seconds' => $idleSeconds,
+            'unverified_seconds' => $unverifiedSeconds,
             'interval_count' => $count,
         ];
+    }
+
+    /**
+     * @param  list<int>  $microBuckets
+     * @return list<int>
+     */
+    private static function allocateSeconds(array $microBuckets): array
+    {
+        $floors = array_map(static fn (int $micros): int => intdiv(max(0, $micros), 1_000_000), $microBuckets);
+        $remainder = intdiv(array_sum(array_map(static fn (int $m): int => max(0, $m), $microBuckets)), 1_000_000)
+            - array_sum($floors);
+        if ($remainder <= 0) {
+            return array_values($floors);
+        }
+        $order = array_keys($microBuckets);
+        usort($order, static function (int $a, int $b) use ($microBuckets): int {
+            $fractionA = max(0, $microBuckets[$a]) % 1_000_000;
+            $fractionB = max(0, $microBuckets[$b]) % 1_000_000;
+
+            return $fractionB <=> $fractionA ?: $a <=> $b;
+        });
+        foreach ($order as $index) {
+            if ($remainder <= 0) {
+                break;
+            }
+            $floors[$index]++;
+            $remainder--;
+        }
+
+        return array_values($floors);
     }
 }

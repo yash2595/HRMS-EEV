@@ -12,6 +12,7 @@ use App\Services\Projects\ProjectAccess;
 use App\Services\Projects\ProjectFinanceService;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Query\Builder;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -30,6 +31,19 @@ class AdminDashboardService
     public function dashboard(User $actor, array $filters, bool $includeAllFinanceRows = false): array
     {
         abort_unless($this->scope->hasPermission($actor, 'organization.dashboard.view'), 403);
+
+        // 60s cache (2026-12-21 all-portal audit): ye endpoint har poll par
+        // 56 query-calls fresh compute karta tha. Permission check cache se
+        // pehle hai, key actor+filters par hai — scope leak nahi hoga.
+        ksort($filters);
+        $cacheKey = 'admin-dash:'.$actor->getKey().':'.md5(json_encode($filters).':'.($includeAllFinanceRows ? '1' : '0'));
+
+        return Cache::remember($cacheKey, 60, fn (): array => $this->computeDashboard($actor, $filters, $includeAllFinanceRows));
+    }
+
+    /** @param array<string, mixed> $filters @return array<string, mixed> */
+    private function computeDashboard(User $actor, array $filters, bool $includeAllFinanceRows = false): array
+    {
 
         $from = (string) $filters['from'];
         $to = (string) $filters['to'];
