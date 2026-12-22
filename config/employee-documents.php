@@ -60,7 +60,6 @@ return [
     'storage_disk' => env('EMPLOYEE_DOCUMENTS_STORAGE_DISK', env('APP_ENV') === 'production' ? 'database' : 'private'),
     'max_bytes' => 5 * 1024 * 1024,
     'max_policy_video_bytes' => 40 * 1024 * 1024,
-    'policy_video_scanner_timeout' => 120,
     'types' => array_merge([
         'identity', 'identity_proof', 'pan_card', 'masked_aadhaar', 'passport_identity', 'voter_identity', 'driving_licence',
         'domicile_certificate', 'voter_id_application_screenshot',
@@ -80,10 +79,7 @@ return [
     'requirements' => $requirements,
     'exception_reason_codes' => ['not_issued', 'pending_issuance', 'unavailable'],
     'decision_reason_codes' => ['hr_approved', 'document_not_issued', 'document_unavailable', 'duplicate_evidence', 'not_applicable'],
-    // Fail closed until an operator installs ClamAV and keeps its signatures current.
-    'skip_scanner' => filter_var(env('EEV_SKIP_CLAMAV_SCAN', false), FILTER_VALIDATE_BOOLEAN),
-    'require_education_evidence' => filter_var(env('EEV_REQUIRE_EDUCATION_EVIDENCE', false), FILTER_VALIDATE_BOOLEAN),
-    'scanner_binary' => env('EMPLOYEE_DOCUMENT_SCANNER_BINARY'),
-    'scanner_database' => env('EMPLOYEE_DOCUMENT_SCANNER_DATABASE'),
-    'scanner_timeout' => (float) env('EMPLOYEE_DOCUMENT_SCANNER_TIMEOUT', 60),
+    // No malware scanner: uploads are gated by EmployeeDocumentValidator
+    // (extension + MIME + size + content structure + SHA-256 integrity).
+    'require_education_evidence' => true, // compulsory; not env-toggleable
 ];

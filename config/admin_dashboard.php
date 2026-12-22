@@ -9,7 +9,7 @@ return [
     'max_project_filter_options' => (int) env('ADMIN_DASHBOARD_MAX_PROJECT_FILTER_OPTIONS', 500),
     'page_size_options' => [10, 20, 50, 100],
     'chart_top_n' => (int) env('ADMIN_DASHBOARD_CHART_TOP_N', 10),
-    'refresh_interval_ms' => (int) env('ADMIN_DASHBOARD_REFRESH_INTERVAL_MS', 30000),
+    'refresh_interval_ms' => (int) env('ADMIN_DASHBOARD_REFRESH_INTERVAL_MS', 60000),
     'project_sort_fields' => ['project_code', 'project_name', 'status', 'completion_percent', 'earned_revenue', 'employee_cost', 'total_project_cost', 'profit', 'outstanding_receivables', 'budget_utilization_percent'],
     'employee_active_status' => 'active',
     'notice_period_status' => 'notice_period',

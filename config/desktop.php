@@ -3,7 +3,7 @@
 return [
     'api_base_url' => env('EEV_API_BASE_URL'),
     // Server-side installer download fallback: when public/downloads/
-    // EEV-Workforce-Setup.exe is absent (e.g. Render testing, where the
+    // E2V-Workforce-Setup.exe is absent (e.g. Render testing, where the
     // installer is hosted on Drive), GET that path redirects here instead
     // of returning the SPA shell. On Hostinger the real file is served
     // directly and this is unused.
@@ -61,7 +61,7 @@ return [
     'system_work_required_heartbeat_max_age_seconds' => (int) env('DESKTOP_HEARTBEAT_FRESHNESS_SECONDS', 180),
     'mid_session_heartbeat_grace_seconds' => (int) env('DESKTOP_MID_SESSION_HEARTBEAT_GRACE_SECONDS', 180),
     'count_grace_period_as_tracked' => (bool) env('DESKTOP_COUNT_GRACE_AS_TRACKED', false),
-    // Every new work session requires a healthy paired EEV desktop.
+    // Every new work session requires a healthy paired E2V desktop.
     'require_pairing_for_clock_in' => true,
     'pairing_enforced_after_utc' => env('DESKTOP_PAIRING_ENFORCED_AFTER_UTC'),
     'pairing_employee_allowlist' => array_values(array_filter(array_map(

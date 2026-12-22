@@ -5,9 +5,10 @@
 | Employee Google Drive folder sync (Yash spec 2026-12-16)
 |--------------------------------------------------------------------------
 | Every employee gets one folder inside a single master Drive folder:
-|   "<EmployeeCode> - <Full Name>"/{Documents,Attendance,TCR,Orientation,Tasks}
-| Documents, an employee-details snapshot, monthly TCR Excel/PDF and the
-| orientation acknowledgement are copied there by queued jobs. The HRMS
+|   "<EmployeeCode> - <Full Name>"/  (files directly inside, no subfolders)
+| ONLY employee documents and the accepted-policy acknowledgement are
+| copied there by queued jobs (Yash 2026-12-21). No details snapshot,
+| no TCR, no attendance/tasks/orientation, no empty folders. The HRMS
 | database/private storage stays the source of truth; Drive is a copy.
 |
 | The feature is OFF by default and stays off until an operator configures
@@ -28,6 +29,9 @@
 |   GOOGLE_DRIVE_MASTER_ADMIN_EMAIL=       master Drive admin mail (fallback;
 |                                          Admin can set it in Admin settings)
 |   GOOGLE_DRIVE_OAUTH_REDIRECT_URI=       OAuth callback URL (Admin connect)
+|   GOOGLE_DRIVE_HTTP_TIMEOUT_SECONDS=30   per-request Drive HTTP timeout,
+|                                          clamped to 5..30 (see below)
+|   GOOGLE_DRIVE_SYNC_MAX_ATTEMPTS=5       queue attempts per sync item
 |
 | Admin settings (Master Drive section) override the env fallbacks for
 | the master admin email, master folder and the enable toggle. OAuth
@@ -55,7 +59,14 @@ return [
     'oauth_refresh_token' => env('GOOGLE_DRIVE_OAUTH_REFRESH_TOKEN'),
     'master_admin_email' => env('GOOGLE_DRIVE_MASTER_ADMIN_EMAIL'),
     'oauth_redirect_uri' => env('GOOGLE_DRIVE_OAUTH_REDIRECT_URI'),
-    'subfolders' => ['Documents', 'Attendance', 'TCR', 'Orientation', 'Tasks'],
-    'http_timeout_seconds' => max(5, (int) env('GOOGLE_DRIVE_HTTP_TIMEOUT_SECONDS', 60)),
+    'subfolders' => [], // none: documents + accepted-policy acknowledgement sit directly in the employee folder
+    // Per-request HTTP timeout, clamped to 5..30s. The upper bound is a
+    // hard boundary, not a default: SyncEmployeeDriveItem::$timeout is
+    // 75s (itself below the queue retry_after of 90s) and one item makes
+    // several Drive calls, so a single call must never be allowed to
+    // eat the whole job budget — an env value above 30 is capped, not
+    // honoured. Raising this requires raising the job timeout AND
+    // DB_QUEUE_RETRY_AFTER together, keeping http < job < retry_after.
+    'http_timeout_seconds' => min(30, max(5, (int) env('GOOGLE_DRIVE_HTTP_TIMEOUT_SECONDS', 30))),
     'max_attempts' => max(1, (int) env('GOOGLE_DRIVE_SYNC_MAX_ATTEMPTS', 5)),
 ];

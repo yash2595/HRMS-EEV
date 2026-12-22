@@ -12,24 +12,13 @@ return new class extends Migration
      */
     public function up(): void
     {
-        Schema::create('kpi_templates', function (Blueprint $table): void {
-            $table->engine = 'InnoDB';
-            $table->charset = 'utf8mb4';
-            $table->collation = 'utf8mb4_unicode_ci';
-            $table->id();
-            $table->string('code', 48)->unique();
-            $table->string('name', 160);
-            $table->text('description')->nullable();
-            $table->enum('measurement_type', ['numeric', 'boolean', 'percentage']);
-            $table->string('unit', 48)->nullable();
-            $table->decimal('default_target', 14, 4)->nullable();
-            $table->enum('status', ['active', 'inactive'])->default('active');
-            $table->foreignId('created_by_user_id')->nullable()->constrained('users')->restrictOnDelete();
-            $table->timestamps(6);
-            $table->index(['status', 'name'], 'kpi_template_status_name_index');
-        });
-
-        DB::statement('ALTER TABLE kpi_templates ADD CONSTRAINT kpi_template_target_check CHECK (default_target IS NULL OR default_target >= 0)');
+        // Employee KPI tables (kpi_templates / employee_kpi_records) are
+        // intentionally NOT created: employee KPI + salary-KPI were
+        // removed entirely (Yash 2026-12-17) and no code references them.
+        // A database that already ran the earlier form of this migration
+        // keeps those unused tables, which is harmless; down() still
+        // drops them if present. Performance reviews / PIP / appraisal /
+        // incentive records below remain.
 
         Schema::create('performance_cycles', function (Blueprint $table): void {
             $table->engine = 'InnoDB';
@@ -49,29 +38,6 @@ return new class extends Migration
             $table->index(['status', 'starts_on', 'ends_on'], 'performance_cycle_status_period_index');
         });
         DB::statement('ALTER TABLE performance_cycles ADD CONSTRAINT performance_cycle_dates_check CHECK (ends_on >= starts_on AND (appraisal_window_ends_on IS NULL OR appraisal_window_starts_on IS NULL OR appraisal_window_ends_on >= appraisal_window_starts_on))');
-
-        Schema::create('employee_kpi_records', function (Blueprint $table): void {
-            $table->engine = 'InnoDB';
-            $table->charset = 'utf8mb4';
-            $table->collation = 'utf8mb4_unicode_ci';
-            $table->id();
-            $table->foreignId('employee_id')->constrained('employees')->restrictOnDelete();
-            $table->foreignId('performance_cycle_id')->constrained('performance_cycles')->restrictOnDelete();
-            $table->foreignId('kpi_template_id')->constrained('kpi_templates')->restrictOnDelete();
-            $table->foreignId('reviewer_employee_id')->nullable()->constrained('employees')->restrictOnDelete();
-            $table->decimal('target_value', 14, 4)->nullable();
-            $table->decimal('actual_value', 14, 4)->nullable();
-            $table->decimal('achievement_score', 7, 3)->nullable();
-            $table->decimal('weight_percent', 6, 3);
-            $table->decimal('weighted_score', 8, 4)->nullable();
-            $table->text('reviewer_comments')->nullable();
-            $table->enum('status', ['draft', 'submitted', 'reviewed', 'approved'])->default('draft');
-            $table->dateTime('reviewed_at_utc', 6)->nullable();
-            $table->timestamps(6);
-            $table->unique(['employee_id', 'performance_cycle_id', 'kpi_template_id'], 'employee_kpi_cycle_template_unique');
-            $table->index(['performance_cycle_id', 'employee_id', 'status'], 'employee_kpi_cycle_status_index');
-        });
-        DB::statement('ALTER TABLE employee_kpi_records ADD CONSTRAINT employee_kpi_score_range_check CHECK (weight_percent >= 0 AND weight_percent <= 100 AND (achievement_score IS NULL OR (achievement_score >= 0 AND achievement_score <= 100)) AND (weighted_score IS NULL OR weighted_score >= 0))');
 
         Schema::create('performance_reviews', function (Blueprint $table): void {
             $table->engine = 'InnoDB';
