@@ -48,9 +48,34 @@ class NotificationController extends Controller
             ['id', 'category', 'data', 'read_at', 'created_at'],
         );
 
-        return response()->json(['data' => $page->items(), 'meta' => [
+        return response()->json(['data' => $this->withPlainMessage($page->items()), 'meta' => [
             'current_page' => $page->currentPage(), 'per_page' => $page->perPage(), 'total' => $page->total(),
         ]]);
+    }
+
+    /**
+     * Title/body live inside the `data` JSON column. Expose them at the
+     * top level too (and decode `data`) so every client shows the real
+     * plain message instead of a bare "Notification" placeholder.
+     *
+     * @param  array<int, mixed>  $items
+     * @return array<int, mixed>
+     */
+    private function withPlainMessage(array $items): array
+    {
+        return array_map(static function ($item) {
+            $row = is_object($item) ? get_object_vars($item) : (array) $item;
+            $payload = is_string($row['data'] ?? null) ? json_decode($row['data'], true) : ($row['data'] ?? null);
+            if (is_array($payload)) {
+                $row['data'] = $payload;
+                $row['title'] = $payload['title'] ?? null;
+                $row['body'] = $payload['body'] ?? null;
+                $row['message'] = $payload['body'] ?? null;
+                $row['event_key'] = $payload['event_key'] ?? null;
+            }
+
+            return $row;
+        }, $items);
     }
 
     /**
@@ -73,7 +98,7 @@ class NotificationController extends Controller
             'channel' => ['sometimes', Rule::in(['in_app', 'email'])],
             'delivery_status' => ['sometimes', Rule::in(['pending', 'delivered', 'failed', 'suppressed'])],
             'from' => ['sometimes', 'date_format:Y-m-d'],
-            'to' => ['sometimes', 'date_format:Y-m-d'],
+            'to' => ['sometimes', 'date_format:Y-m-d', 'after_or_equal:from'],
             'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
         ]);
         $query = DB::table('notifications')->orderByDesc('created_at')->orderByDesc('id');
@@ -111,7 +136,7 @@ class NotificationController extends Controller
             ['id', 'notifiable_id', 'category', 'data', 'channel', 'delivery_status', 'last_error_code', 'attempt_count', 'next_attempt_at_utc', 'delivered_at_utc', 'read_at', 'created_at'],
         );
 
-        return response()->json(['data' => $page->items(), 'meta' => [
+        return response()->json(['data' => $this->withPlainMessage($page->items()), 'meta' => [
             'current_page' => $page->currentPage(), 'per_page' => $page->perPage(), 'total' => $page->total(),
         ]]);
     }
@@ -332,6 +357,15 @@ class NotificationController extends Controller
                     $query->orWhereIn('data->required_permission', $workspace['permissions']);
                 }
             });
+
+        // Attendance-exception alerts are HR-review work only. Old rows
+        // sent to employees (no required_permission) are unwanted spam —
+        // keep them out of the personal inbox; HR rows carry the
+        // reconciliation permission and still show to reviewers.
+        $query->where(static function ($notifications): void {
+            $notifications->where('category', '<>', 'attendance_exception')
+                ->orWhereNotNull('data->required_permission');
+        });
 
         // Historical submissions may have been sent to roles without a review workspace.
         // Keep those dead-end alerts out while HR and Admin have the authorized review flow.

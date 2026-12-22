@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Employee;
 use App\Models\User;
 use App\Services\Desktop\DesktopDeviceService;
+use App\Services\Employees\MfaSessionVerifier;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -29,7 +30,13 @@ class MySessionsController extends Controller
     public function index(Request $request, DesktopDeviceService $devices): JsonResponse
     {
         $user = $request->user();
-        abort_unless($user instanceof User && $user->canAuthenticate(), 401);
+        // MFA-enrolled cookie users: canAuthenticate() is false by design
+        // (it means "no MFA step outstanding"), so a verified MFA web
+        // session must also pass — otherwise every MFA user 401s here
+        // despite being fully signed in. Bearer-only MFA users (no MFA
+        // session proof) still fail closed.
+        abort_unless($user instanceof User
+            && ($user->canAuthenticate() || app(MfaSessionVerifier::class)->currentSessionMatches($user)), 401);
 
         $employee = Employee::query()->where('user_id', $user->getKey())->first();
         $currentFingerprint = $request->hasSession()
@@ -49,6 +56,7 @@ class MySessionsController extends Controller
                     'status' => $row->status,
                     'logged_in_at_utc' => $row->logged_in_at_utc,
                     'logged_out_at_utc' => $row->logged_out_at_utc,
+                    'closure_reason' => $row->closure_reason ?? null,
                     'ip_address' => $row->ip_address,
                     'browser_information' => $row->browser_information,
                     'device_information' => $row->device_information,
@@ -99,7 +107,9 @@ class MySessionsController extends Controller
     public function revokeWebSession(Request $request, int $session): JsonResponse
     {
         $user = $request->user();
-        abort_unless($user instanceof User && $user->canAuthenticate(), 401);
+        // MFA cookie-session pattern: see index().
+        abort_unless($user instanceof User
+            && ($user->canAuthenticate() || app(MfaSessionVerifier::class)->currentSessionMatches($user)), 401);
 
         $employee = Employee::query()->where('user_id', $user->getKey())->first();
         abort_if($employee === null, 404);
@@ -149,7 +159,9 @@ class MySessionsController extends Controller
     public function revokeApiToken(Request $request, int $token): JsonResponse
     {
         $user = $request->user();
-        abort_unless($user instanceof User && $user->canAuthenticate(), 401);
+        // MFA cookie-session pattern: see index().
+        abort_unless($user instanceof User
+            && ($user->canAuthenticate() || app(MfaSessionVerifier::class)->currentSessionMatches($user)), 401);
 
         $candidate = $user->tokens()->whereKey($token)->first();
         abort_if($candidate === null, 404);
@@ -176,7 +188,9 @@ class MySessionsController extends Controller
     public function revokeAllSessions(Request $request): JsonResponse
     {
         $user = $request->user();
-        abort_unless($user instanceof User && $user->canAuthenticate(), 401);
+        // MFA cookie-session pattern: see index().
+        abort_unless($user instanceof User
+            && ($user->canAuthenticate() || app(MfaSessionVerifier::class)->currentSessionMatches($user)), 401);
 
         $employee = Employee::query()->where('user_id', $user->getKey())->first();
         $now = CarbonImmutable::now('UTC');

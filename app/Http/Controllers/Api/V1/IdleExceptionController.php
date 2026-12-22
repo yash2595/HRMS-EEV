@@ -118,6 +118,8 @@ class IdleExceptionController extends Controller
         return [
             'id' => (int) $exception->getKey(),
             'employee_id' => (int) $exception->employee_id,
+            'employee_name' => $exception->employee?->user?->name,
+            'employee_number' => $exception->employee?->employee_number,
             'attendance_day_id' => $exception->attendance_day_id === null ? null : (int) $exception->attendance_day_id,
             'attendance_session_id' => $exception->attendance_session_id === null ? null : (int) $exception->attendance_session_id,
             'desktop_activity_interval_id' => $exception->desktop_activity_interval_id === null ? null : (int) $exception->desktop_activity_interval_id,
@@ -153,6 +155,8 @@ class IdleExceptionController extends Controller
     /** @param LengthAwarePaginator<int, IdleException> $page */
     private function page(LengthAwarePaginator $page): JsonResponse
     {
+        $page->getCollection()->load('employee.user');
+
         return response()->json([
             'data' => $page->getCollection()->map(fn (IdleException $exception): array => $this->exceptionPayload($exception))->all(),
             'meta' => ['current_page' => $page->currentPage(), 'per_page' => $page->perPage(), 'total' => $page->total()],

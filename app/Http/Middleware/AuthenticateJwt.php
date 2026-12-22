@@ -5,6 +5,7 @@ namespace App\Http\Middleware;
 use App\Models\User;
 use App\Services\Auth\JwtTokenService;
 use App\Services\Auth\JwtVerificationException;
+use App\Services\Employees\MfaSessionVerifier;
 use Closure;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -33,7 +34,10 @@ class AuthenticateJwt
         }
 
         $user = User::query()->whereKey((int) $claims['sub'])->first();
-        if ($user === null || ! $user->canAuthenticate()) {
+        // Same MFA pattern as the issuing controller: MFA-enrolled users
+        // pass with a verified MFA web session alongside the JWT.
+        if ($user === null
+            || (! $user->canAuthenticate() && ! app(MfaSessionVerifier::class)->currentSessionMatches($user))) {
             return response()->json(['code' => 'jwt_invalid', 'message' => 'The token subject is not an eligible account.'], 401)
                 ->header('Cache-Control', 'no-store, private');
         }

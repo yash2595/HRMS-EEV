@@ -48,7 +48,7 @@ class EmployeeDocumentController extends Controller
         ], true);
         $data = $request->validate([
             'document_type' => ['required', 'string', 'max:64'],
-            'file' => ['required', 'file', 'max:5120', 'mimes:pdf,png,jpg,jpeg'],
+            'file' => ['required', 'file', 'max:5120'],
             'employment_history_id' => [Rule::requiredIf($employment), Rule::prohibitedIf(! $employment), 'integer', 'min:1'],
             'expected_document_id' => [Rule::when($employment, ['present'], ['prohibited']), 'nullable', 'integer', 'min:1'],
             'employment_evidence_period' => [Rule::requiredIf($salarySlip), Rule::prohibitedIf(! $salarySlip), 'date_format:Y-m-d'],

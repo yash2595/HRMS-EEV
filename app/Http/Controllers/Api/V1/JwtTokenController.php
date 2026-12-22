@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\User;
 use App\Services\Auth\JwtTokenService;
 use App\Services\Auth\JwtVerificationException;
+use App\Services\Employees\MfaSessionVerifier;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -27,7 +28,11 @@ class JwtTokenController extends Controller
     public function issue(Request $request, JwtTokenService $jwt): JsonResponse
     {
         $user = $request->user();
-        abort_unless($user instanceof User && $user->canAuthenticate(), 401);
+        // Same MFA pattern as MySessionsController: an MFA-enrolled user
+        // with a verified MFA web session is fully signed in even though
+        // canAuthenticate() is false for them by design.
+        abort_unless($user instanceof User
+            && ($user->canAuthenticate() || app(MfaSessionVerifier::class)->currentSessionMatches($user)), 401);
 
         $data = $request->validate([
             'abilities' => ['sometimes', 'array', 'max:20'],
@@ -68,7 +73,11 @@ class JwtTokenController extends Controller
     public function revoke(Request $request, JwtTokenService $jwt): JsonResponse
     {
         $user = $request->user();
-        abort_unless($user instanceof User && $user->canAuthenticate(), 401);
+        // Same MFA pattern as MySessionsController: an MFA-enrolled user
+        // with a verified MFA web session is fully signed in even though
+        // canAuthenticate() is false for them by design.
+        abort_unless($user instanceof User
+            && ($user->canAuthenticate() || app(MfaSessionVerifier::class)->currentSessionMatches($user)), 401);
 
         $data = $request->validate([
             'token' => ['required', 'string', 'max:4096'],

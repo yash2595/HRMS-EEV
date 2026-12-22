@@ -18,7 +18,7 @@ class FirstLoginOtpMail extends Mailable
 
     public function envelope(): Envelope
     {
-        return new Envelope(subject: 'Your EEV Workforce activation code');
+        return new Envelope(subject: 'Your E2V Workforce activation code');
     }
 
     public function content(): Content

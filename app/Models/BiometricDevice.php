@@ -8,7 +8,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Laravel\Sanctum\HasApiTokens;
 
-#[Fillable(['office_id', 'registered_by_user_id', 'code', 'name', 'manufacturer', 'model', 'serial_number', 'api_secret_encrypted', 'api_secret_rotated_at', 'source_timezone', 'status', 'last_seen_at', 'last_synced_at', 'archived_at'])]
+#[Fillable(['office_id', 'registered_by_user_id', 'code', 'name', 'manufacturer', 'model', 'serial_number', 'source_timezone', 'status', 'last_seen_at', 'last_synced_at', 'archived_at'])]
 class BiometricDevice extends Model
 {
     use HasApiTokens;

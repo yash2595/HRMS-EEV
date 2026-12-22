@@ -34,6 +34,7 @@ class AuthenticatedUserResource extends JsonResource
             'employee' => $employee === null ? null : [
                 'id' => (int) $employee->id,
                 'employee_number' => $employee->employee_number,
+                'easy_timepro_id' => $employee->employee_number,
                 'designation' => $designation?->name,
                 'department' => $designation?->department?->name,
                 'office_id' => $office?->getKey() === null ? null : (int) $office->getKey(),

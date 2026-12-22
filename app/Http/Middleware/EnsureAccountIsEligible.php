@@ -156,7 +156,7 @@ class EnsureAccountIsEligible
             'api.v1.onboarding.orientation.sessions', 'api.v1.onboarding.orientation.heartbeat', 'api.v1.onboarding.orientation.captions',
             'api.v1.onboarding.orientation.greeting-audio', 'api.v1.onboarding.orientation.acknowledge',
             'api.v1.onboarding.payroll-bank-details.show', 'api.v1.onboarding.payroll-bank-details.save',
-            'api.v1.me', 'api.v1.onboarding.show', 'api.v1.onboarding.password.update', 'api.v1.onboarding.profile', 'api.v1.onboarding.submit',
+            'api.v1.me', 'api.v1.onboarding.show', 'api.v1.onboarding.snapshot', 'api.v1.onboarding.password.update', 'api.v1.onboarding.profile', 'api.v1.onboarding.submit',
             'api.v1.me.workspaces', 'api.v1.me.workspace.active', 'api.v1.me.workspace.switch',
         ], true) || str_starts_with($route, 'api.v1.me.mfa.') || $profileRoute || (
             $request->routeIs('api.v1.employee-documents.*')

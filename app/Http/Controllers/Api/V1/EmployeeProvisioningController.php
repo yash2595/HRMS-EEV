@@ -26,6 +26,7 @@ class EmployeeProvisioningController extends Controller
             'data' => [
                 'employee_id' => (int) $employee->getKey(),
                 'employee_number' => $employee->employee_number,
+                'easy_timepro_id' => $employee->employee_number,
                 'full_name' => $user->name,
                 'official_email' => $user->email,
                 'account_status' => $user->account_status,
@@ -33,7 +34,7 @@ class EmployeeProvisioningController extends Controller
                 'department_id' => (int) $request->validated('department_id'),
                 'designation_id' => (int) $employee->designation_id,
                 'office_id' => $employee->office_id === null ? null : (int) $employee->office_id,
-                'reporting_manager_employee_id' => (int) $request->validated('reporting_manager_employee_id'),
+                'reporting_manager_employee_id' => $request->validated('reporting_manager_employee_id') === null ? null : (int) $request->validated('reporting_manager_employee_id'),
                 'team_id' => $request->validated('team_id') === null ? null : (int) $request->validated('team_id'),
                 'joining_date' => $employee->employment_started_at?->toDateString(),
                 'pre_onboarding_date' => $employee->pre_onboarding_date?->toDateString(),

@@ -23,6 +23,20 @@ class SyncEmployeeDriveItem implements ShouldQueue
 
     public int $tries = 5;
 
+    /**
+     * Seconds before the queue worker kills this job. A sync item makes
+     * several Drive HTTP calls (folder ensure, upload, metadata verify),
+     * so the worker default (--timeout=60 in deploy/) is too tight; the
+     * job-level timeout overrides the worker flag. It MUST stay below
+     * the database queue retry_after (DB_QUEUE_RETRY_AFTER, default
+     * 90s in config/queue.php) or a still-running job becomes visible
+     * to another worker and can execute twice. 75s keeps a 15s margin;
+     * if retry_after is ever lowered, lower this with it. Per-call HTTP
+     * time is capped separately in config/google-drive.php (30s), so no
+     * single Drive request can consume the whole job budget.
+     */
+    public int $timeout = 75;
+
     public function __construct(public readonly int $itemId)
     {
         $this->tries = max(1, (int) config('google-drive.max_attempts', 5));

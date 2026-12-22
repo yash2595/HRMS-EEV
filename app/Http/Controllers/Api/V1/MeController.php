@@ -15,8 +15,18 @@ class MeController extends Controller
         // Render free, so evaluate on login/dashboard load like idle
         // alerts. Deduped per day; never fails this request.
         if ($user instanceof \App\Models\User) {
-            app(\App\Services\Attendance\TcrMonthlyService::class)
-                ->evaluateMissingReportReminder($user);
+            // Har /me call par evaluate mat karo (2026-12-21 audit):
+            // per-user 5-minute throttle, reminder waise bhi din me ek baar hai.
+            try {
+                if (\Illuminate\Support\Facades\Cache::add('tcr.missing_reminder.'.$user->getKey(), 1, 300)) {
+                    app(\App\Services\Attendance\TcrMonthlyService::class)
+                        ->evaluateMissingReportReminder($user);
+                }
+            } catch (\Throwable $exception) {
+                \Illuminate\Support\Facades\Log::warning('tcr_missing_reminder_failed', [
+                    'exception_class' => $exception::class,
+                ]);
+            }
             // Lazy attendance warnings (absent / missing clock-in /
             // missing clock-out / missing-TCR escalation): same
             // no-scheduler pattern, deduped by occurrence key and

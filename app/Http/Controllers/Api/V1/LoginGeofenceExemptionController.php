@@ -166,35 +166,55 @@ class LoginGeofenceExemptionController extends Controller
             throw ValidationException::withMessages(['reason' => 'Leave the optional approval note blank or enter a complete reason.']);
         }
 
-        $row = DB::transaction(function () use ($request, $actor, $exemption, $decision, $reason, $audit, $notifications): object {
-            $before = DB::table('login_geofence_exemptions')->where('id', $exemption)->lockForUpdate()->first();
-            abort_if($before === null, 404);
-            if ($before->status !== 'pending') {
-                $this->recordDeniedAttempt($actor, $request, 'invalid_transition', $exemption);
-                abort(409, 'Only pending exemption requests can be decided.');
-            }
-            if ((int) $before->requested_by_user_id === (int) $actor->getKey()) {
-                $this->recordDeniedAttempt($actor, $request, 'self_approval', $exemption);
-                abort(403, 'A requester cannot approve or reject their own exemption.');
-            }
-            $now = CarbonImmutable::now('UTC');
-            DB::table('login_geofence_exemptions')->where('id', $exemption)->update([
-                'status' => $decision,
-                'decided_by_user_id' => $actor->getKey(),
-                'decision_reason' => $reason !== '' ? $reason : null,
-                'decided_at_utc' => $now,
-                'updated_at' => $now,
-            ]);
-            $after = ['status' => $decision, 'decided_at_utc' => $now->toIso8601String(), 'decision_reason' => $reason ?: null];
-            $this->writeAudit($actor, $request, $audit, $exemption, $decision, $this->snapshot($before), $after, $reason ?: $before->reason);
-            $title = $decision === 'approved' ? 'Location exemption approved' : 'Location exemption rejected';
-            $body = $decision === 'approved'
-                ? 'Your approved location exemption is effective only during its configured validity period.'
-                : 'Your location exemption request was rejected. '.($reason !== '' ? 'Reason: '.$reason : '');
-            $this->notifyEmployee($notifications, $before, 'login_geofence_exemption.'.$decision, $title, $body);
+        // Denied attempts are audited AFTER the transaction rolls back:
+        // writing the denied row inside it and then aborting rolled the
+        // audit row back too, so denials left no trace.
+        $deniedReason = null;
+        try {
+            $row = DB::transaction(function () use ($request, $actor, $exemption, $decision, $reason, $audit, $notifications, &$deniedReason): object {
+                $before = DB::table('login_geofence_exemptions')->where('id', $exemption)->lockForUpdate()->first();
+                abort_if($before === null, 404);
+                if ($before->status !== 'pending') {
+                    $deniedReason = 'invalid_transition';
+                    abort(409, 'Only pending exemption requests can be decided.');
+                }
+                if ((int) $before->requested_by_user_id === (int) $actor->getKey()) {
+                    $deniedReason = 'self_approval';
+                    abort(403, 'A requester cannot approve or reject their own exemption.');
+                }
+                // Beneficiary self-approval: a reviewer may create a request
+                // FOR another employee, so requested_by alone is not enough —
+                // if the exemption benefits the deciding reviewer themselves
+                // (someone else filed it for them), they must not decide it.
+                $beneficiaryUserId = Employee::query()->whereKey($before->employee_id)->value('user_id');
+                if ($beneficiaryUserId !== null && (int) $beneficiaryUserId === (int) $actor->getKey()) {
+                    $deniedReason = 'beneficiary_self_approval';
+                    abort(403, 'You cannot approve or reject an exemption that benefits yourself.');
+                }
+                $now = CarbonImmutable::now('UTC');
+                DB::table('login_geofence_exemptions')->where('id', $exemption)->update([
+                    'status' => $decision,
+                    'decided_by_user_id' => $actor->getKey(),
+                    'decision_reason' => $reason !== '' ? $reason : null,
+                    'decided_at_utc' => $now,
+                    'updated_at' => $now,
+                ]);
+                $after = ['status' => $decision, 'decided_at_utc' => $now->toIso8601String(), 'decision_reason' => $reason ?: null];
+                $this->writeAudit($actor, $request, $audit, $exemption, $decision, $this->snapshot($before), $after, $reason ?: $before->reason);
+                $title = $decision === 'approved' ? 'Location exemption approved' : 'Location exemption rejected';
+                $body = $decision === 'approved'
+                    ? 'Your approved location exemption is effective only during its configured validity period.'
+                    : 'Your location exemption request was rejected. '.($reason !== '' ? 'Reason: '.$reason : '');
+                $this->notifyEmployee($notifications, $before, 'login_geofence_exemption.'.$decision, $title, $body);
 
-            return DB::table('login_geofence_exemptions')->where('id', $exemption)->first();
-        }, 3);
+                return DB::table('login_geofence_exemptions')->where('id', $exemption)->first();
+            }, 3);
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $exception) {
+            if ($deniedReason !== null) {
+                $this->recordDeniedAttempt($actor, $request, $deniedReason, $exemption);
+            }
+            throw $exception;
+        }
 
         return response()->json(['data' => $row]);
     }

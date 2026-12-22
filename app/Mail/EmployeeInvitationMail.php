@@ -23,7 +23,7 @@ class EmployeeInvitationMail extends Mailable
 
     public function envelope(): Envelope
     {
-        return new Envelope(subject: 'Set up your EEV Workforce account');
+        return new Envelope(subject: 'Set up your E2V Workforce account');
     }
 
     public function content(): Content

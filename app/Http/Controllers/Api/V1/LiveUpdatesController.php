@@ -65,7 +65,11 @@ class LiveUpdatesController extends Controller
             'max_events' => ['sometimes', 'integer', 'min:1', 'max:100'],
         ]);
         $interval = (int) ($data['interval_seconds'] ?? 15);
-        $maxEvents = isset($data['max_events']) ? (int) $data['max_events'] : null;
+        // Bounded by default (2026-12-21 slow-loading fix): an endless
+        // stream pinned one shared-hosting PHP worker per open tab
+        // forever. Emit a few events, close, and tell EventSource to
+        // wait 60s before reconnecting; polling carries the UI meanwhile.
+        $maxEvents = isset($data['max_events']) ? (int) $data['max_events'] : 4;
         $canSeeOrg = $live->canSeeOrgSnapshot($actor);
         $actorId = (int) $actor->getKey();
 
@@ -79,6 +83,8 @@ class LiveUpdatesController extends Controller
 
                 return;
             }
+            echo "retry: 60000\n\n";
+            flush();
             $emitted = 0;
             while ($maxEvents === null || $emitted < $maxEvents) {
                 if (connection_aborted()) {

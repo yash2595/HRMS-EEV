@@ -5,7 +5,11 @@ namespace App\Http\Controllers\Api\V1;
 use App\Http\Controllers\Controller;
 use App\Models\Employee;
 use App\Models\User;
+use App\Services\Biometrics\BiometricMappingService;
 use App\Services\Employees\EmployeeArchiveService;
+use App\Services\Employees\OrganizationAudit;
+use App\Support\EasyTimeProId;
+use Illuminate\Validation\ValidationException;
 use App\Support\VersionedCache;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -69,6 +73,56 @@ class EmployeeLifecycleController extends Controller
         // Admin when mail is unconfigured/failed — never cacheable.
         return response()->json(['data' => $this->state($reactivated)])
             ->header('Cache-Control', 'no-store, private')->header('Pragma', 'no-cache');
+    }
+
+
+    /**
+     * Admin-only audited change of an existing employee's ID to their
+     * easy TimePro ID (one ID in both systems). Existing employees are
+     * NOT auto-changed by the invitation rule; this is the deliberate,
+     * reasoned, audited path. Live biometric mappings follow the ID.
+     */
+    public function updateEmployeeId(Request $request, int $employee, EmployeeArchiveService $lifecycle, OrganizationAudit $audit, BiometricMappingService $mappings): JsonResponse
+    {
+        $actor = $this->actor($request);
+        $lifecycle->assertAdminAccess($actor);
+        $data = $request->validate([
+            'easy_timepro_id' => EasyTimeProId::rules(),
+            'reason' => ['required', 'string', 'min:10', 'max:500'],
+        ], [
+            'easy_timepro_id.regex' => EasyTimeProId::FORMAT_MESSAGE,
+            'easy_timepro_id.max' => EasyTimeProId::FORMAT_MESSAGE,
+        ]);
+        $newId = trim($data['easy_timepro_id']);
+
+        $result = DB::transaction(function () use ($actor, $employee, $newId, $data, $audit, $mappings): array {
+            $record = Employee::query()->whereKey($employee)->lockForUpdate()->firstOrFail();
+            $oldId = (string) $record->employee_number;
+            if (EasyTimeProId::identityKey($oldId) === EasyTimeProId::identityKey($newId)) {
+                throw ValidationException::withMessages(['easy_timepro_id' => 'This is already the employee\'s ID.']);
+            }
+            $duplicate = Employee::query()->whereKeyNot($record->getKey())
+                ->whereRaw('LOWER(employee_number) = ?', [EasyTimeProId::identityKey($newId)])
+                ->lockForUpdate()->exists();
+            if ($duplicate) {
+                throw ValidationException::withMessages(['easy_timepro_id' => EasyTimeProId::DUPLICATE_MESSAGE]);
+            }
+            $record->employee_number = $newId;
+            $record->save();
+            $synced = $mappings->syncExternalIdentifier($actor, $record, $oldId, $newId);
+            if ($synced === 0) {
+                $synced = $mappings->autoMapEmployee($actor, $record->refresh());
+            }
+            $audit->record($actor, 'employee.employee_id_changed', 'employee', (int) $record->getKey(),
+                ['employee_number' => $oldId],
+                ['employee_number' => $newId, 'easy_timepro_id' => $newId, 'reason' => trim($data['reason']), 'biometric_mappings_synced' => $synced]);
+
+            return ['employee_id' => (int) $record->getKey(), 'employee_number' => $newId, 'easy_timepro_id' => $newId, 'previous_employee_number' => $oldId, 'biometric_mappings_synced' => $synced];
+        });
+        VersionedCache::bump('dir_ver');
+        VersionedCache::bump('chart_ver');
+
+        return response()->json(['message' => 'Employee ID updated to the easy TimePro ID.', 'data' => $result]);
     }
 
     private function actor(Request $request): User
