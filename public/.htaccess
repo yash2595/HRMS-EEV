@@ -9,14 +9,17 @@
 # in behaviour.
 #
 # Routing contract (same as the vhost, order matters):
-#   1. /api/*, /sanctum/*, /up, /iclock/*        -> index.php (Laravel)
+#   1. /api/*, /sanctum/*, /up, /ready -> index.php (Laravel)
 #   2. /assets/*                                  -> served directly (Vite bundles)
+#   2b. /downloads/* missing file                 -> index.php (Laravel 404 /
+#      hosted-installer redirect; a wrong installer name must never
+#      return the SPA shell with HTTP 200)
 #   3. POST login|logout|two-factor-challenge|forgot-password|
 #      reset-password|auth/login-requirements     -> index.php (Laravel)
 #      (POST auth/login-requirements MUST reach Laravel and return JSON;
 #       sending it to the SPA shell was the 2026-12-15 login outage.)
 #   4. Existing files/directories                 -> served directly
-#      (favicon.ico, robots.txt, downloads/EEV-Workforce-Setup.exe, ...)
+#      (favicon.ico, robots.txt, downloads/(?:E2V|EEV)-Workforce-Setup.exe, ...)
 #   5. Everything else (SPA deep links, GET /login, /activate-invitation,
 #      /reset-password, orientation, ...)         -> index.html (React Router)
 #
@@ -32,6 +35,19 @@
 DirectoryIndex index.html index.php
 
 <IfModule mod_headers.c>
+    # Security headers (QA D2, 2026-12-17) — mirror of Laravel
+    # SecurityHeaders middleware for static files; keep in sync
+    # (scripts/qa-all greps). HSTS only when Apache itself sees HTTPS
+    # (behind a TLS proxy Laravel sets it from the trusted proto).
+    SetEnvIf HTTPS on EEV_HTTPS=1
+    Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains" env=EEV_HTTPS
+    Header always set X-Frame-Options "DENY"
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set Referrer-Policy "strict-origin-when-cross-origin"
+    Header always set Content-Security-Policy "default-src 'self'; script-src 'self' https://www.youtube.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; frame-src https://www.youtube.com https://www.youtube-nocookie.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+    Header always set Permissions-Policy "geolocation=(self), camera=(), microphone=(), payment=(), usb=(), fullscreen=(self)"
+    Header always set Cross-Origin-Opener-Policy "same-origin"
+    Header always unset X-Powered-By
     # The SPA shell references content-hashed bundles. Do not let browsers
     # keep an old shell after a deployment and continue loading stale UI.
     <Files "index.html">
@@ -45,7 +61,7 @@ DirectoryIndex index.html index.php
     Header set Cache-Control "public, max-age=31536000, immutable" env=EEV_IMMUTABLE_ASSET
     # Installer: same filename every release — never heuristically cache
     # it, or employees re-download the old build after a replacement.
-    SetEnvIf Request_URI "^/downloads/EEV-Workforce-Setup\.exe$" EEV_INSTALLER_DOWNLOAD=1
+    SetEnvIf Request_URI "^/downloads/(?:E2V|EEV)-Workforce-Setup\.exe$" EEV_INSTALLER_DOWNLOAD=1
     Header always set Cache-Control "no-cache, no-store, must-revalidate" env=EEV_INSTALLER_DOWNLOAD
     Header always set Pragma "no-cache" env=EEV_INSTALLER_DOWNLOAD
     Header always set Expires "0" env=EEV_INSTALLER_DOWNLOAD
@@ -66,18 +82,21 @@ DirectoryIndex index.html index.php
     RewriteCond %{HTTP:x-xsrf-token} .
     RewriteRule .* - [E=HTTP_X_XSRF_TOKEN:%{HTTP:x-xsrf-token}]
 
-    # 1. Forward Laravel API, Sanctum CSRF, ADMS /iclock, and health-check
+    # 1. Forward Laravel API, Sanctum CSRF, health-check
     #    requests to the front controller.
-    RewriteRule ^(api|sanctum|up|iclock)(/.*)?$ index.php [END,QSA,NC]
+    RewriteRule ^(api|sanctum|up|ready)(/.*)?$ index.php [END,QSA,NC]
 
     # 2. Serve Vite's static bundles directly instead of rewriting them to
     #    index.html. A missing asset must 404, not return the SPA shell.
     RewriteRule ^assets/ - [END]
 
-    # 2b. Installer download: real file served at step 4; when absent,
-    #     Laravel redirects to the hosted installer, never the SPA shell.
+    # 2b. Downloads prefix: a real file is served at step 4; anything
+    #     else under /downloads/ (exact installer name when absent, or
+    #     any wrong/typo name) goes to Laravel, which redirects the
+    #     exact installer name to the hosted installer and 404s every
+    #     other name — never the SPA shell with HTTP 200.
     RewriteCond %{REQUEST_FILENAME} !-f
-    RewriteRule ^downloads/EEV-Workforce-Setup\.exe$ index.php [END,QSA,NC]
+    RewriteRule ^downloads(/.*)?$ index.php [END,QSA,NC]
 
     # 3. SPA pages use GET; only auth form submissions belong to Laravel here.
     RewriteCond %{REQUEST_METHOD} =POST

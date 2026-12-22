@@ -1,4 +1,4 @@
-# Render Blueprint — EEV Workforce (HRMS)
+# Render Blueprint — E2V Workforce (HRMS)
 #
 # BLUEPRINT vs LIVE DASHBOARD (read first): this file is the DECLARATIVE
 # target, it is not proof of what is live. The live service today is
@@ -120,7 +120,7 @@ services:
       - key: MAIL_FROM_ADDRESS
         value: connect@mylatindia.com
       - key: MAIL_FROM_NAME
-        value: EEV Workforce
+        value: E2V Workforce
       - key: MYSQL_ATTR_SSL_CA
         value: /etc/secrets/aiven-ca.pem
       - key: EEV_DESKTOP_ALLOW_LOOPBACK_HTTP
@@ -145,7 +145,7 @@ services:
       # VITE_REALTIME_WS_URL is deliberately unset: no WS server runs on
       # Render, the portal uses the SSE fallback by design.
       - key: VITE_EEV_DESKTOP_CURRENT_VERSION
-        value: 0.1.26
+        value: 0.1.29
       # Secrets — Render prompts for these on first apply; copy them
       # from the existing web service. Never commit values here.
       - key: APP_KEY
@@ -222,7 +222,7 @@ services:
       - key: MAIL_FROM_ADDRESS
         value: connect@mylatindia.com
       - key: MAIL_FROM_NAME
-        value: EEV Workforce
+        value: E2V Workforce
       - key: MYSQL_ATTR_SSL_CA
         value: /etc/secrets/aiven-ca.pem
       - key: EEV_DESKTOP_ALLOW_LOOPBACK_HTTP
@@ -300,7 +300,7 @@ services:
       - key: MAIL_FROM_ADDRESS
         value: connect@mylatindia.com
       - key: MAIL_FROM_NAME
-        value: EEV Workforce
+        value: E2V Workforce
       - key: MYSQL_ATTR_SSL_CA
         value: /etc/secrets/aiven-ca.pem
       - key: EEV_DESKTOP_ALLOW_LOOPBACK_HTTP

@@ -12,6 +12,9 @@ export type PolicyItem = {
 };
 export type OrientationGreeting = {
   candidate_name: string;
+  first_name?: string | null;
+  designation?: string | null;
+  greeting_text?: string | null;
   audio_url: string | null;
   audio_missing: boolean;
   voice_configured: boolean;
@@ -585,7 +588,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function educationRecordComplete(record: Record<string, unknown>, documents: DocumentItem[]): boolean {
-  const required = ['qualification', 'course', 'institution', 'board_or_university', 'qualification_status', 'score_type', 'score_value'];
+  const required = ['qualification', 'course', 'institution', 'board_or_university', 'specialization', 'qualification_status', 'score_type', 'score_value'];
   if (required.some((field) => !hasValue(record[field]))) return false;
   const status = String(record.qualification_status);
   if (status === 'completed' && !hasValue(record.passing_year)) return false;
@@ -603,9 +606,9 @@ function educationRecordComplete(record: Record<string, unknown>, documents: Doc
         ? [['marksheet_document_id', 'education_marksheet']]
         : [['marksheet_document_id', 'education_marksheet'], ['certificate_document_id', 'education_certificate']])
       : [];
-  // Document uploads remain optional while ClamAV scanning is offline; validate only if attached.
+  // Education evidence is compulsory for completed qualifications.
   return evidenceTypes.every(([field, type]) => {
-    if (!hasValue(record[field])) return true;
+    if (!hasValue(record[field])) return false;
     const documentId = Number(record[field]);
     return Number.isInteger(documentId) && documents.some((document) => document.id === documentId
       && document.document_type === type && document.verification_status !== 'rejected');
@@ -613,20 +616,42 @@ function educationRecordComplete(record: Record<string, unknown>, documents: Doc
 }
 
 export function onboardingPersonalComplete(personal: Record<string, unknown>): boolean {
-  return ['full_name', 'father_name', 'mother_name', 'date_of_birth', 'gender', 'personal_email', 'mobile_number']
+  // Personal alternate number is optional (Yash, 2026-12-21).
+  return ['full_name', 'father_name', 'mother_name', 'date_of_birth', 'gender', 'personal_email', 'mobile_number', 'photo_document_id']
     .every((field) => hasValue(personal[field]));
 }
 
 export function onboardingAddressAndContactsComplete(
   addresses: Record<string, unknown>, emergencyContacts: Page<Record<string, unknown>>,
 ): boolean {
-  const addressFields = ['line_1', 'locality', 'city', 'district', 'state', 'postal_code', 'country_code'];
+  const addressFields = ['line_1', 'line_2', 'locality', 'city', 'district', 'state', 'postal_code', 'country_code', 'proof_document_id'];
   const current = addresses.current_address;
   const permanent = addresses.permanent_address;
   if (!isRecord(current) || !isRecord(permanent)
     || addressFields.some((field) => !hasValue(current[field]) || !hasValue(permanent[field]))) return false;
+  return hasCompletePrimaryEmergencyContact(emergencyContacts);
+}
+
+export function hasCompletePrimaryEmergencyContact(emergencyContacts: Page<Record<string, unknown>>): boolean {
+  // Emergency contact primary AND alternate numbers are both compulsory
+  // (Yash, 2026-12-21: "kya pata kab zarurat pad jaye").
   return emergencyContacts.data.some((contact) =>
-    ['contact_name', 'relationship', 'phone_number'].every((field) => hasValue(contact[field])));
+    (contact.is_primary === true || contact.is_primary === 1 || contact.is_primary === 'true')
+    && ['contact_name', 'relationship', 'phone_number', 'alternate_phone_number']
+      .every((field) => hasValue(contact[field])));
+}
+
+export function hasPrimaryEmergencyContact(emergencyContacts: Page<Record<string, unknown>>): boolean {
+  return emergencyContacts.data.some((contact) =>
+    contact.is_primary === true || contact.is_primary === 1 || contact.is_primary === 'true');
+}
+
+export function onboardingAddressesComplete(addresses: Record<string, unknown>): boolean {
+  const addressFields = ['line_1', 'line_2', 'locality', 'city', 'district', 'state', 'postal_code', 'country_code', 'proof_document_id'];
+  const current = addresses.current_address;
+  const permanent = addresses.permanent_address;
+  return isRecord(current) && isRecord(permanent)
+    && addressFields.every((field) => hasValue(current[field]) && hasValue(permanent[field]));
 }
 
 export function onboardingEducationComplete(
@@ -716,8 +741,15 @@ export function onboardingMandatoryIdentityDocsStatus(documents: DocumentItem[])
   };
 }
 
+export const MANDATORY_ONBOARDING_DOCUMENT_TYPES = [
+  'passport_photo', 'masked_aadhaar', 'pan_card', 'domicile_certificate',
+  'address_proof', 'resume', 'bank_account_proof',
+] as const;
+
 export function onboardingDocumentsComplete(documents: DocumentItem[]): boolean {
-  return onboardingMandatoryIdentityDocsStatus(documents).allUploaded;
+  if (!onboardingMandatoryIdentityDocsStatus(documents).allUploaded) return false;
+  return MANDATORY_ONBOARDING_DOCUMENT_TYPES.every((type) =>
+    documents.some((doc) => doc.document_type === type && doc.verification_status !== 'rejected'));
 }
 
 export function youtubePlayerUrl(
@@ -799,6 +831,7 @@ export function onboardingSectionUnlocked(
   if (index === 6) return true;
   if (!onboardingEmploymentComplete(snapshot.classification, snapshot.employment, snapshot.documents.data)) return false;
   if (index === 7) return true;
+  if (!onboardingDocumentsComplete(snapshot.documents.data)) return false;
   return index === 8;
 }
 
@@ -810,14 +843,35 @@ export function onboardingSectionBlocker(index: number, passwordConfirmed: boole
   if (index === 2) return null;
   if (!onboardingVideoComplete(snapshot.orientation)) return 'Finish the required orientation video.';
   if (index === 3) return null;
-  if (!onboardingPersonalComplete(snapshot.personal)) return 'Complete and save every required personal detail.';
+  if (!onboardingPersonalComplete(snapshot.personal)) {
+    const labels: Record<string, string> = { full_name: 'full name', father_name: 'father name', mother_name: 'mother name', date_of_birth: 'date of birth', gender: 'gender', personal_email: 'personal email', mobile_number: 'mobile number', photo_document_id: 'profile photo' };
+    const missing = Object.keys(labels).filter((field) => !hasValue(snapshot.personal[field])).map((field) => labels[field]);
+    return `Still needed: ${missing.join(', ')}. Fill and save to continue.`;
+  }
   if (index === 4) return null;
-  if (!onboardingAddressAndContactsComplete(snapshot.addresses, snapshot.emergencyContacts)) return 'Save both addresses and at least one complete emergency contact.';
+  if (!onboardingAddressAndContactsComplete(snapshot.addresses, snapshot.emergencyContacts)) {
+    if (!onboardingAddressesComplete(snapshot.addresses)) return 'Still needed: both current and permanent address, every required field, and address proof for each. Fill and save addresses to continue.';
+    if (snapshot.emergencyContacts.data.length > 0 && !hasPrimaryEmergencyContact(snapshot.emergencyContacts)) {
+      return 'Your emergency contact is saved. Click "Make primary" on one saved contact to continue.';
+    }
+    if (hasPrimaryEmergencyContact(snapshot.emergencyContacts)) {
+      return 'Still needed: emergency contact alternate phone number. Add it to your saved primary emergency contact to continue.';
+    }
+    return 'Save one emergency contact (name, relationship, phone number and alternate phone number — both numbers are required).';
+  }
   if (index === 5) return null;
   if (!onboardingEducationComplete(snapshot.education, snapshot.documents.data)) return 'Save at least one complete education record before continuing.';
   if (index === 6) return null;
   if (!onboardingEmploymentComplete(snapshot.classification, snapshot.employment, snapshot.documents.data)) return 'Save your employment category and complete any required work history.';
   if (index === 7) return null;
+  if (!onboardingDocumentsComplete(snapshot.documents.data)) {
+    const labels: Record<string, string> = { passport_photo: 'profile photo', masked_aadhaar: 'Aadhaar Card', pan_card: 'PAN Card', domicile_certificate: 'Domicile Certificate', address_proof: 'address proof', resume: 'resume', bank_account_proof: 'bank proof' };
+    const missing = MANDATORY_ONBOARDING_DOCUMENT_TYPES
+      .filter((type) => !snapshot.documents.data.some((doc) => doc.document_type === type && doc.verification_status !== 'rejected'))
+      .map((type) => labels[type]);
+    if (!onboardingMandatoryIdentityDocsStatus(snapshot.documents.data).secondaryId) missing.push('one more ID (Driving Licence / Passport / Voter ID)');
+    return `Still needed: ${missing.join(', ')}. Upload ${missing.length === 1 ? 'it' : 'them'} to continue.`;
+  }
   return null;
 }
 
@@ -877,6 +931,9 @@ export function normalizeOrientation(value: unknown): Orientation {
     next_event_sequence: typeof raw.next_event_sequence === 'number' ? raw.next_event_sequence : undefined,
     greeting: raw.greeting && typeof raw.greeting === 'object' ? {
       candidate_name: typeof greetingRaw.candidate_name === 'string' ? greetingRaw.candidate_name : '',
+      first_name: stringOrNull(greetingRaw.first_name),
+      designation: stringOrNull(greetingRaw.designation),
+      greeting_text: stringOrNull(greetingRaw.greeting_text),
       audio_url: stringOrNull(greetingRaw.audio_url),
       audio_missing: greetingRaw.audio_missing === true,
       voice_configured: greetingRaw.voice_configured === true,
@@ -885,32 +942,27 @@ export function normalizeOrientation(value: unknown): Orientation {
 }
 
 export async function loadCandidate(employeeId: number): Promise<CandidateSnapshot> {
-  const [status, personal, addresses, classification, employment, educationRaw, documentsRaw, policiesRaw, orientation, contactsRaw] = await Promise.all([
-    data<unknown>('/api/v1/onboarding'),
-    data<unknown>('/api/v1/onboarding/personal-information'),
-    data<unknown>('/api/v1/onboarding/addresses-and-contacts'),
-    data<unknown>('/api/v1/onboarding/employment-classification'),
-    data<unknown>('/api/v1/onboarding/employment-history'),
-    api<unknown>('/api/v1/onboarding/education-records'),
-    api<unknown>('/api/v1/onboarding/documents?per_page=100'),
-    data<PolicyItem[] | { policies?: PolicyItem[] }>('/api/v1/onboarding/policies'),
-    data<unknown>('/api/v1/onboarding/orientation').catch(() => null),
-    api<unknown>(`/api/v1/employees/${employeeId}/emergency-contacts`),
-  ]);
-  const statusRecord = asRecordOrEmpty(status);
+  // One combined snapshot call (2026-12-19): previously 10 parallel API
+  // calls, and the page stayed on its loading spinner until the slowest
+  // returned. The snapshot returns the same payloads in one response;
+  // employeeId is kept for caller compatibility — the server always
+  // returns the signed-in employee's own data.
+  void employeeId;
+  const snapshot = asRecordOrEmpty(await data<unknown>('/api/v1/onboarding/snapshot'));
+  const statusRecord = asRecordOrEmpty(snapshot.status);
   return {
     status: {
       stage: typeof statusRecord.stage === 'string' ? statusRecord.stage : '',
       review_notes: typeof statusRecord.review_notes === 'string' ? statusRecord.review_notes : null,
     },
-    personal: asRecordOrEmpty(personal),
-    addresses: asRecordOrEmpty(addresses),
-    classification: asRecordOrEmpty(classification),
-    employment: asRecordOrEmpty(employment),
-    education: unwrapPage(educationRaw), documents: unwrapPage<DocumentItem>(documentsRaw),
-    policies: unwrapPolicies(policiesRaw),
-    orientation: normalizeOrientation(orientation),
-    emergencyContacts: unwrapPage(contactsRaw),
+    personal: asRecordOrEmpty(snapshot.personal),
+    addresses: asRecordOrEmpty(snapshot.addresses),
+    classification: asRecordOrEmpty(snapshot.classification),
+    employment: asRecordOrEmpty(snapshot.employment),
+    education: unwrapPage(snapshot.education), documents: unwrapPage<DocumentItem>(snapshot.documents),
+    policies: unwrapPolicies(snapshot.policies as PolicyItem[] | { policies?: PolicyItem[] }),
+    orientation: normalizeOrientation(snapshot.orientation ?? null),
+    emergencyContacts: unwrapPage(snapshot.emergency_contacts),
   };
 }
 

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildEducationRecordPayload, buildEmploymentClassification, buildEmploymentRecordPayload, buildOnboardingAddressPayload,
   calculateEmploymentDuration, certificateTypeOptionsForQualification, educationDraftFromOption, emptyEmployerDraft, formatFriendlyDocumentLabel,
-  isSchoolMarksheetOnlyQualification, matchEducationOptionKey, onboardingAddressAndContactsComplete,
+  isSchoolMarksheetOnlyQualification, loadCandidate, matchEducationOptionKey, onboardingAddressAndContactsComplete,
   onboardingDashboardAllowed, onboardingEducationComplete,
   onboardingDocumentsComplete, onboardingEmploymentComplete, onboardingMandatoryIdentityDocsStatus, onboardingPersonalComplete, onboardingPoliciesComplete, onboardingSectionBlocker,
   normalizeOrientation, onboardingSectionUnlocked, onboardingVideoComplete, parseYoutubePlaybackMessage, policyContentPath, unwrapPage, unwrapPolicies, youtubePlayerUrl,
@@ -15,24 +15,27 @@ function completeCandidateSnapshot(): CandidateSnapshot {
   const photo = { id: 1, document_type: 'passport_photo', verification_status: 'pending' };
   const certificate = { id: 2, document_type: 'education_certificate', verification_status: 'pending' };
   const marksheet = { id: 3, document_type: 'education_marksheet', verification_status: 'pending' };
-  const address = { line_1: '1 Main Road', locality: 'Central', city: 'Delhi', district: 'Delhi', state: 'Delhi', postal_code: '110001', country_code: 'IN' };
+  const address = { line_1: '1 Main Road', line_2: 'Block A', locality: 'Central', city: 'Delhi', district: 'Delhi', state: 'Delhi', postal_code: '110001', country_code: 'IN', proof_document_id: 8 };
   return {
     status: { stage: 'profile_pending', review_notes: null },
-    personal: { full_name: 'Asha', father_name: 'Parent', mother_name: 'Parent', date_of_birth: '2000-01-01', gender: 'prefer_not_to_say', personal_email: 'asha@example.com', mobile_number: '9876543210', photo_document_id: 1 },
+    personal: { full_name: 'Asha', father_name: 'Parent', mother_name: 'Parent', date_of_birth: '2000-01-01', gender: 'prefer_not_to_say', personal_email: 'asha@example.com', mobile_number: '9876543210', alternate_number: '9876543211', photo_document_id: 1 },
     addresses: { current_address: address, permanent_address: address },
     classification: { employment_category: 'fresher' },
     employment: { records: [], experience: { is_complete: true, confirmation: { status: 'not_required' } } },
-    education: { data: [{ qualification: 'Bachelor', course: 'Arts', institution: 'College', board_or_university: 'University', passing_year: 2022, qualification_status: 'completed', score_type: 'percentage', score_value: 80, score_max: 100, certificate_document_id: 2, marksheet_document_id: 3 }] },
+    education: { data: [{ qualification: 'Bachelor', course: 'Arts', specialization: 'History', institution: 'College', board_or_university: 'University', passing_year: 2022, qualification_status: 'completed', score_type: 'percentage', score_value: 80, score_max: 100, certificate_document_id: 2, marksheet_document_id: 3 }] },
     documents: { data: [
       photo, certificate, marksheet,
       { id: 4, document_type: 'masked_aadhaar', verification_status: 'pending' },
       { id: 5, document_type: 'pan_card', verification_status: 'pending' },
       { id: 6, document_type: 'domicile_certificate', verification_status: 'pending' },
       { id: 7, document_type: 'driving_licence', verification_status: 'pending' },
+      { id: 8, document_type: 'address_proof', verification_status: 'pending' },
+      { id: 9, document_type: 'resume', verification_status: 'pending' },
+      { id: 10, document_type: 'bank_account_proof', verification_status: 'pending' },
     ] },
     policies: [{ id: 1, policy_type: 'handbook', version: 'v1', sha256: 'a'.repeat(64), media_type: 'pdf', mandatory: true, accepted: true, read_completed: true, content_url: '/api/v1/onboarding/policies/1/content' }],
     orientation: { configured: true, content_version: 'v1', duration_seconds: 30, max_playback_rate: 1, position_seconds: 30, verified_position_seconds: 30, completed_at_utc: '2026-12-07T10:00:00Z', content_url: '/api/v1/onboarding/orientation/content' },
-    emergencyContacts: { data: [{ contact_name: 'Contact', relationship: 'Parent', phone_number: '9876543210' }] },
+    emergencyContacts: { data: [{ contact_name: 'Contact', relationship: 'Parent', phone_number: '9876543210', alternate_phone_number: '9876543212', is_primary: true }] },
   };
 }
 
@@ -160,20 +163,45 @@ describe('candidate onboarding contracts', () => {
     expect(onboardingSectionUnlocked(8, true, {
       ...snapshot,
       documents: { data: snapshot.documents.data.filter((document) => document.document_type !== 'domicile_certificate') },
-    })).toBe(true);
+    })).toBe(false);
     expect(onboardingSectionUnlocked(4, true, { ...snapshot, personal: { ...snapshot.personal, father_name: '' } })).toBe(false);
     expect(onboardingSectionUnlocked(5, true, { ...snapshot, emergencyContacts: { data: [] } })).toBe(false);
     expect(onboardingSectionUnlocked(6, true, { ...snapshot, education: { data: [] } })).toBe(false);
     expect(onboardingSectionUnlocked(7, true, { ...snapshot, classification: {} })).toBe(false);
-    expect(onboardingSectionUnlocked(8, true, { ...snapshot, personal: { ...snapshot.personal, photo_document_id: null }, documents: { data: snapshot.documents.data.filter((d) => d.document_type !== 'passport_photo') } })).toBe(true);
+    expect(onboardingSectionUnlocked(8, true, { ...snapshot, personal: { ...snapshot.personal, photo_document_id: null }, documents: { data: snapshot.documents.data.filter((d) => d.document_type !== 'passport_photo') } })).toBe(false);
     expect(onboardingSectionBlocker(4, true, { ...snapshot, personal: { ...snapshot.personal, father_name: '' } }))
-      .toContain('personal detail');
+      .toContain('Still needed: father name');
+    const missingDocs = { ...snapshot, documents: { data: snapshot.documents.data.filter((d) => d.document_type !== 'pan_card') } };
+    expect(onboardingSectionBlocker(8, true, missingDocs)).toContain('Still needed: PAN Card');
+    // Saved contacts with none marked Primary (the live stuck state):
+    // blocker must say Make primary, not ask to save the contact again.
+    const noPrimary = { ...snapshot, emergencyContacts: { data: [
+      { contact_name: 'A', relationship: 'Parent', phone_number: '9876543210', alternate_phone_number: '9876543212', is_primary: false },
+      { contact_name: 'B', relationship: 'Sibling', phone_number: '9876543211', alternate_phone_number: '9876543213', is_primary: false },
+    ] } };
+    expect(onboardingSectionUnlocked(5, true, noPrimary)).toBe(false);
+    expect(onboardingSectionBlocker(5, true, noPrimary)).toContain('Make primary');
+    const onePrimary = { ...snapshot, emergencyContacts: { data: [
+      { contact_name: 'A', relationship: 'Parent', phone_number: '9876543210', alternate_phone_number: '9876543212', is_primary: true },
+    ] } };
+    expect(onboardingSectionUnlocked(5, true, onePrimary)).toBe(true);
+    expect(onboardingSectionBlocker(5, true, onePrimary)).toBeNull();
+    // Emergency alternate phone is compulsory (Yash, 2026-12-21): a saved
+    // primary without it does NOT complete, and the blocker says why.
+    const noAlternate = { ...snapshot, emergencyContacts: { data: [
+      { contact_name: 'A', relationship: 'Parent', phone_number: '9876543210', alternate_phone_number: null, is_primary: true },
+    ] } };
+    expect(onboardingSectionUnlocked(5, true, noAlternate)).toBe(false);
+    expect(onboardingAddressAndContactsComplete(snapshot.addresses, noAlternate.emergencyContacts)).toBe(false);
+    expect(onboardingSectionBlocker(5, true, noAlternate)).toContain('alternate phone number');
   });
 
   it('requires completed education evidence and a valid saved work classification', () => {
     const snapshot = completeCandidateSnapshot();
     expect(onboardingPersonalComplete(snapshot.personal)).toBe(true);
-    expect(onboardingPersonalComplete({ ...snapshot.personal, photo_document_id: null })).toBe(true);
+    expect(onboardingPersonalComplete({ ...snapshot.personal, photo_document_id: null })).toBe(false);
+    expect(onboardingPersonalComplete({ ...snapshot.personal, alternate_number: '' })).toBe(true);
+    expect(onboardingPersonalComplete({ ...snapshot.personal, alternate_number: null })).toBe(true);
     expect(onboardingAddressAndContactsComplete(snapshot.addresses, snapshot.emergencyContacts)).toBe(true);
     expect(onboardingEducationComplete(snapshot.education, snapshot.documents.data)).toBe(true);
     expect(onboardingEducationComplete(snapshot.education, snapshot.documents.data.filter((document) => document.id !== 3))).toBe(false);
@@ -309,29 +337,29 @@ describe('candidate onboarding contracts', () => {
       {
         data: [
           {
-            qualification: '10th', course: 'Class X', institution: 'School', board_or_university: 'CBSE',
+            qualification: '10th', course: 'Class X', institution: 'School', board_or_university: 'CBSE', specialization: 'General',
             passing_year: 2019, qualification_status: 'completed', score_type: 'percentage', score_value: 88,
             marksheet_document_id: null, certificate_document_id: null,
           },
           {
-            qualification: 'Undergraduate', course: 'B.Tech', institution: 'Institute', board_or_university: 'University',
+            qualification: 'Undergraduate', course: 'B.Tech', institution: 'Institute', board_or_university: 'University', specialization: 'CSE',
             passing_year: 2023, qualification_status: 'completed', score_type: 'cgpa', score_value: 8.5, score_max: 10,
             marksheet_document_id: null, certificate_document_id: null,
           },
         ],
       },
       [],
-    )).toBe(true);
+    )).toBe(false);
     expect(onboardingEducationComplete(
       {
         data: [
           {
-            qualification: '10th', course: 'Class X', institution: 'School', board_or_university: 'CBSE',
+            qualification: '10th', course: 'Class X', institution: 'School', board_or_university: 'CBSE', specialization: 'General',
             passing_year: 2019, qualification_status: 'completed', score_type: 'percentage', score_value: 88,
             marksheet_document_id: 3, certificate_document_id: null,
           },
           {
-            qualification: '12th', course: 'Class XII', institution: 'School', board_or_university: 'CBSE',
+            qualification: '12th', course: 'Class XII', institution: 'School', board_or_university: 'CBSE', specialization: 'Science',
             passing_year: 2021, qualification_status: 'completed', score_type: 'percentage', score_value: 90,
             marksheet_document_id: 3,
           },
@@ -375,6 +403,16 @@ describe('candidate onboarding contracts', () => {
       { id: 11, document_type: 'pan_card', verification_status: 'verified' },
       { id: 12, document_type: 'domicile_certificate', verification_status: 'pending' },
       { id: 13, document_type: 'driving_licence', verification_status: 'pending' },
+    ])).toBe(false);
+    expect(onboardingDocumentsComplete([
+      { id: 10, document_type: 'masked_aadhaar', verification_status: 'pending' },
+      { id: 11, document_type: 'pan_card', verification_status: 'verified' },
+      { id: 12, document_type: 'domicile_certificate', verification_status: 'pending' },
+      { id: 13, document_type: 'driving_licence', verification_status: 'pending' },
+      { id: 14, document_type: 'passport_photo', verification_status: 'pending' },
+      { id: 15, document_type: 'address_proof', verification_status: 'pending' },
+      { id: 16, document_type: 'resume', verification_status: 'pending' },
+      { id: 17, document_type: 'bank_account_proof', verification_status: 'pending' },
     ])).toBe(true);
     expect(onboardingDocumentsComplete([
       { id: 10, document_type: 'masked_aadhaar', verification_status: 'pending' },
@@ -406,5 +444,24 @@ describe('normalizeOrientation null safety', () => {
     expect(orientation.duration_seconds).toBeNull();
     expect(orientation.position_seconds).toBe(120);
     expect(orientation.greeting?.candidate_name).toBe('Yash');
+  });
+});
+
+describe('loadCandidate combined snapshot', () => {
+  it('makes exactly one API call to the snapshot endpoint', async () => {
+    const payload = { data: {
+      status: { stage: 'draft', review_notes: null },
+      personal: { full_name: 'Asha' }, addresses: {}, classification: {}, employment: {},
+      education: { data: [] }, documents: { data: [] }, policies: [],
+      orientation: null, emergency_contacts: { data: [] },
+    } };
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => payload });
+    vi.stubGlobal('document', { cookie: '' });
+    vi.stubGlobal('fetch', fetchMock);
+    const snapshot = await loadCandidate(7);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0][0])).toContain('/api/v1/onboarding/snapshot');
+    expect(snapshot.status.stage).toBe('draft');
+    expect(snapshot.personal.full_name).toBe('Asha');
   });
 });

@@ -1111,6 +1111,7 @@ textarea:focus-visible {
 
 .auth-choice {
   display: flex;
+  align-items: center;
   gap: 8px;
 }
 
@@ -1210,6 +1211,7 @@ textarea:focus-visible {
 .desktop-actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
 }
 
@@ -2325,12 +2327,13 @@ textarea:focus-visible {
 .employee-actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
 }
 
 .employee-actions button,
 .employee-action-form button {
-  min-height: 38px;
+  min-height: 40px;
   padding: 8px 14px;
   border: 1px solid var(--ln);
   border-radius: 11px;
@@ -3048,15 +3051,41 @@ progress::-moz-progress-bar {
 .role-action-row {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 10px;
 }
 
+/* Status text beside a button (e.g. error + Retry) must not push the row
+   taller than the button or sit on a different line. */
+.role-action-row > p {
+  margin: 0;
+}
+
+/* Filter/control row: labels stack caption above a 40px control, so the
+   row aligns on the control line (flex-end), never center — centering put
+   buttons and month text half a caption above the input (TCR Monthly
+   month picker). Buttons/inputs are all 40px, so bottoms and tops match;
+   plain text children get the same 40px band and center inside it. */
 .role-inline {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-end;
   gap: 10px;
   margin-top: 4px;
+}
+
+.role-inline > span,
+.role-inline > strong,
+.role-inline > p {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  margin: 0;
+}
+
+.role-inline > progress {
+  align-self: center;
 }
 
 /* Labels inside an inline row (filters, in-cell hours/minutes) stack their
@@ -3064,8 +3093,14 @@ progress::-moz-progress-bar {
 .role-inline label {
   display: grid;
   gap: 4px;
+  min-width: 0;
   font-size: 12px;
   font-weight: 650;
+}
+
+.role-inline input,
+.role-inline select {
+  max-width: 100%;
 }
 
 /* A filter row that is a direct card child needs breathing room below it. */
@@ -4207,6 +4242,7 @@ small,
 /* Error banner with an action (e.g. Retry) on the right. */
 .status-action-row {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: 8px;
@@ -5029,126 +5065,6 @@ small,
   }
 }
 
-.automation-centre {
-  display: grid;
-  gap: 16px;
-}
-
-.automation-header-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 14px;
-}
-
-.automation-header-row p {
-  margin: 4px 0 0;
-  color: var(--mu);
-  font-size: 13px;
-  max-width: 68ch;
-  line-height: 1.5;
-}
-
-.automation-link-btn {
-  display: inline-flex;
-  align-items: center;
-  min-height: 38px;
-  padding: 8px 14px;
-  border: 1px solid var(--ln);
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--cd) 85%, transparent);
-  color: var(--ink);
-  font-size: 12px;
-  font-weight: 700;
-  text-decoration: none;
-  white-space: nowrap;
-}
-
-.automation-link-btn:hover {
-  border-color: var(--a);
-}
-
-.automation-cards-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px;
-}
-
-.automation-card {
-  display: grid;
-  gap: 12px;
-  align-content: start;
-  padding: 18px;
-  border: 1px solid var(--ln);
-  border-radius: 18px;
-  background: color-mix(in srgb, var(--cd) 72%, transparent);
-}
-
-.automation-card-top {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.automation-card-top h3 {
-  margin: 0;
-  font-size: 15px;
-  line-height: 1.3;
-  color: var(--ink);
-}
-
-.automation-card-desc {
-  margin: 0;
-  color: var(--mu);
-  font-size: 13px;
-  line-height: 1.5;
-}
-
-.automation-meta-list {
-  display: grid;
-  gap: 6px;
-  padding: 10px 12px;
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--cd) 55%, transparent);
-  border: 1px solid color-mix(in srgb, var(--ln) 75%, transparent);
-  font-size: 12px;
-}
-
-.automation-meta-row {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.automation-meta-row span {
-  color: var(--mu);
-}
-
-.automation-meta-row b {
-  color: var(--ink);
-  font-weight: 650;
-  text-align: right;
-}
-
-.automation-confirm-box {
-  display: grid;
-  gap: 10px;
-  padding: 12px;
-  border: 1px solid color-mix(in srgb, var(--a) 40%, var(--ln));
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--cd) 90%, transparent);
-}
-
-.automation-confirm-box label {
-  display: grid;
-  gap: 5px;
-  font-size: 12px;
-  font-weight: 650;
-}
-
 /* Expanded TCR detail inside the approval queue. This class was used by
    RoleWorkspacePages but had no definition, so the detail sat flush
    against its row with no padding, border, or background. */
@@ -5160,43 +5076,6 @@ small,
   border-radius: 14px;
   background: color-mix(in srgb, var(--cd) 90%, transparent);
 }
-
-.automation-confirm-box input,
-.automation-confirm-box textarea {
-  min-height: 38px;
-  padding: 8px 10px;
-  border: 1px solid var(--ln);
-  border-radius: 10px;
-  color: var(--ink);
-  background: var(--cd);
-  font: inherit;
-}
-
-.automation-filter-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 12px;
-}
-
-.automation-filter-bar h2 {
-  margin: 0;
-}
-
-@media(max-width:1100px) {
-  .automation-cards-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media(max-width:720px) {
-  .automation-cards-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
 
 /* Shared portal frame from the local v6 design, layered over the latest portal screens. */
 .app-shell.shell { grid-template-columns: 248px minmax(0,1fr); gap: 14px; max-width: 1520px; margin: 0 auto; padding: 14px; }
@@ -5255,6 +5134,7 @@ small,
 
 .employee-cal-nav {
   display: flex;
+  align-items: center;
   gap: 8px;
 }
 
@@ -5757,8 +5637,16 @@ details.role-lifecycle-row[open] > summary {
   align-items: center;
 }
 
+/* A primary button inside any control/button row matches the 40px
+   secondary buttons and inputs beside it: the standalone 45px height and
+   8px top margin made it sit lower/taller than its row neighbours. */
 .role-action-row .primary-button,
-.role-inline .primary-button {
+.role-inline .primary-button,
+.employee-actions .primary-button,
+.att-controls-row .primary-button,
+.status-action-row .primary-button,
+.desktop-actions .primary-button,
+.clock-out-footer-actions .primary-button {
   min-height: 40px;
   margin-top: 0;
   padding: 9px 16px;
@@ -6170,6 +6058,7 @@ details.role-lifecycle-row[open] > summary {
 .admin-attendance-summary {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
   margin-bottom: 14px;
 }
@@ -6321,6 +6210,7 @@ details.role-lifecycle-row[open] > summary {
 .att-summary-flags {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
 }
 
@@ -6797,6 +6687,7 @@ details.role-lifecycle-row[open] > summary {
 
 .range-switcher {
   display: inline-flex;
+  align-items: center;
   gap: 6px;
   flex-wrap: wrap;
 }
@@ -7383,7 +7274,7 @@ form.clock-out-summary.role-form,
 .clock-out-summary *::after { box-sizing: border-box; }
 .clock-out-header { display: grid; gap: 8px; min-width: 0; }
 .clock-out-title { margin: 0; font-size: 17px; font-weight: 750; color: var(--ink); overflow-wrap: anywhere; }
-.clock-out-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+.clock-out-pills { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .clock-out-pill {
   display: inline-flex; align-items: center; gap: 4px;
   padding: 3px 10px; border: 1px solid var(--ln); border-radius: 999px;
@@ -7438,7 +7329,7 @@ form.clock-out-summary.role-form,
   border: 1px dashed var(--ln); border-radius: 14px; background: var(--cd);
 }
 .clock-out-empty p { margin: 0; color: var(--mu); font-size: 13px; }
-.clock-out-empty-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.clock-out-empty-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .clock-out-add {
   display: flex; flex-wrap: wrap; align-items: end; gap: 12px; min-width: 0;
 }
@@ -7478,7 +7369,7 @@ form.clock-out-summary.role-form,
   color: var(--ink); font-size: 13px; font-weight: 550; line-height: 1.45;
 }
 .clock-out-footer-actions {
-  display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px;
 }
 .clock-out-footer-actions .primary-button { margin-top: 0; }
 @media (max-width: 719px) {
@@ -7652,4 +7543,279 @@ th.finance-num { text-align: right; }
   }
   .stat-card, .dashboard-widget-card, .wb .st u { transition: none !important; }
   .stat-card:hover, .dashboard-widget-card:hover { transform: none; }
+}
+
+/* Premium orientation greeting page (2026-12-17): greeting first, then the
+   candidate presses Start Video; the common video never auto-starts.
+   Navy/indigo/teal cinematic theme, CSS-only (no photos, no external
+   assets), reduced-motion safe. */
+.orientation-greeting {
+  position: relative;
+  overflow: hidden;
+  border-radius: 22px;
+  padding: clamp(26px, 5vw, 52px);
+  margin: 14px 0;
+  color: #eef4ff;
+  background:
+    radial-gradient(120% 140% at 85% -10%, rgba(20, 184, 166, 0.34), transparent 55%),
+    radial-gradient(110% 130% at -10% 110%, rgba(245, 165, 36, 0.20), transparent 52%),
+    linear-gradient(135deg, #0b1437 0%, #1b2a6b 58%, #0e3a4a 100%);
+  border: 1px solid rgba(148, 197, 255, 0.28);
+  box-shadow: 0 24px 60px rgba(4, 10, 38, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  isolation: isolate;
+}
+.orientation-greeting-glow {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(46px);
+  opacity: 0.55;
+  z-index: -1;
+  animation: orientation-greeting-drift 14s ease-in-out infinite alternate;
+}
+.orientation-greeting-glow-a { width: 340px; height: 340px; right: -90px; top: -130px; background: rgba(20, 184, 166, 0.55); }
+.orientation-greeting-glow-b { width: 300px; height: 300px; left: -110px; bottom: -140px; background: rgba(99, 102, 241, 0.6); animation-delay: -6s; }
+.orientation-greeting-grid {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background:
+    linear-gradient(rgba(255, 255, 255, 0.045) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.045) 1px, transparent 1px);
+  background-size: 44px 44px;
+  mask-image: radial-gradient(85% 85% at 50% 40%, #000 30%, transparent 100%);
+  -webkit-mask-image: radial-gradient(85% 85% at 50% 40%, #000 30%, transparent 100%);
+}
+@keyframes orientation-greeting-drift {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to { transform: translate3d(-34px, 26px, 0) scale(1.12); }
+}
+.orientation-greeting-inner { position: relative; display: grid; gap: 16px; max-width: 760px; }
+.orientation-greeting-brand { display: flex; align-items: center; gap: 12px; }
+.orientation-greeting-logo {
+  display: inline-grid;
+  place-items: center;
+  min-width: 54px;
+  height: 40px;
+  padding: 0 10px;
+  border-radius: 12px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #06281f;
+  background: linear-gradient(135deg, #5eead4, #14b8a6);
+  box-shadow: 0 10px 26px rgba(20, 184, 166, 0.45);
+}
+.orientation-greeting-brand-text { display: grid; line-height: 1.2; }
+.orientation-greeting-brand-text strong { font-size: 15px; letter-spacing: 0.02em; }
+.orientation-greeting-brand-text span { font-size: 12px; color: rgba(226, 238, 255, 0.72); text-transform: uppercase; letter-spacing: 0.16em; }
+.orientation-greeting-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.orientation-greeting-steps li {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 13px 7px 8px;
+  border-radius: 999px;
+  font-size: 13px;
+  color: rgba(226, 238, 255, 0.78);
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+.orientation-greeting-steps li span {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  font-size: 12px;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.14);
+}
+.orientation-greeting-steps li.is-current { color: #ffffff; background: rgba(20, 184, 166, 0.22); border-color: rgba(94, 234, 212, 0.55); }
+.orientation-greeting-steps li.is-current span { background: #14b8a6; color: #04231c; }
+.orientation-greeting-eyebrow {
+  margin: 8px 0 0;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  color: #5eead4;
+}
+.orientation-greeting-title {
+  margin: 0;
+  font-size: clamp(34px, 6vw, 58px);
+  line-height: 1.08;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+.orientation-greeting-name { white-space: nowrap; }
+.orientation-greeting-name > span {
+  display: inline-block;
+  background: linear-gradient(92deg, #ffffff 10%, #99f6e4 55%, #fcd34d 105%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: orientation-greeting-letter 0.65s cubic-bezier(0.2, 0.8, 0.25, 1.15) both;
+}
+@keyframes orientation-greeting-letter {
+  from { opacity: 0; transform: translateY(16px) rotate(2deg); }
+  to { opacity: 1; transform: translateY(0) rotate(0); }
+}
+.orientation-greeting-designation {
+  display: inline-block;
+  vertical-align: middle;
+  margin-left: 16px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  font-size: clamp(14px, 2vw, 18px);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: #fef3c7;
+  background: rgba(245, 165, 36, 0.16);
+  border: 1px solid rgba(252, 211, 77, 0.55);
+}
+.orientation-greeting-subtitle { margin: 0; max-width: 620px; font-size: clamp(15px, 2vw, 18px); line-height: 1.55; color: rgba(226, 238, 255, 0.86); }
+.orientation-greeting-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 2px 0 0; padding: 0; list-style: none; }
+.orientation-greeting-chips li {
+  padding: 7px 13px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #dbeafe;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(6px);
+}
+.orientation-greeting-status { margin: 4px 0 0; font-size: 14px; color: rgba(204, 251, 241, 0.92); }
+.orientation-greeting-note { margin: 0; font-size: 14px; color: rgba(254, 243, 199, 0.95); }
+.orientation-greeting-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-weight: 700;
+  color: #5eead4;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.orientation-greeting-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin-top: 8px; }
+.orientation-greeting-start {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 58px;
+  padding: 0 34px;
+  border: 0;
+  border-radius: 999px;
+  font: inherit;
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  color: #04231c;
+  background: linear-gradient(135deg, #5eead4, #14b8a6 60%, #0d9488);
+  box-shadow: 0 16px 38px rgba(20, 184, 166, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  cursor: pointer;
+  transition: transform 0.18s ease, box-shadow 0.18s ease, opacity 0.18s ease, filter 0.18s ease;
+}
+.orientation-greeting-start:hover:not(:disabled) { transform: translateY(-2px); box-shadow: 0 22px 46px rgba(20, 184, 166, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.55); }
+.orientation-greeting-start:active:not(:disabled) { transform: translateY(0); }
+.orientation-greeting-start:focus-visible { outline: 3px solid #fcd34d; outline-offset: 3px; }
+.orientation-greeting-start:disabled { opacity: 0.45; filter: saturate(0.55); cursor: not-allowed; box-shadow: none; }
+.orientation-greeting-play {
+  width: 0;
+  height: 0;
+  border-top: 9px solid transparent;
+  border-bottom: 9px solid transparent;
+  border-left: 14px solid currentColor;
+}
+.orientation-greeting-hint { font-size: 13px; color: rgba(226, 238, 255, 0.7); }
+@media (max-width: 640px) {
+  .orientation-greeting { padding: 24px 20px; border-radius: 18px; }
+  .orientation-greeting-designation { margin: 12px 0 0; }
+  .orientation-greeting-name { white-space: normal; }
+  .orientation-greeting-start { width: 100%; justify-content: center; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .orientation-greeting-glow,
+  .orientation-greeting-name > span { animation: none; }
+  .orientation-greeting-start { transition: none; }
+}
+
+
+/* Checkbox/radio guard (2026-12-19): generic form-input rules
+   (.role-inline input, .role-approval-row input, ...) gave checkboxes
+   40px height + padding + card background, rendering a big white box
+   (Leave Management "Overdue only"). One global size for every
+   checkbox/radio, and inline alignment for their labels. */
+input[type="checkbox"],
+input[type="radio"] {
+  width: 18px;
+  height: 18px;
+  min-height: 18px;
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--a, #1fb89a);
+  cursor: pointer;
+  vertical-align: middle;
+}
+label:has(> input[type="checkbox"]),
+label:has(> input[type="radio"]),
+.role-checkbox,
+.checkbox-field,
+.onboarding-checkbox {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  cursor: pointer;
+}
+.role-inline label:has(> input[type="checkbox"]),
+.role-inline label:has(> input[type="radio"]) {
+  align-self: flex-end;
+  min-height: 40px;
+  font-size: 13px;
+}
+
+/* Mobile onboarding (2026-12-19): the onboarding form/fieldset grids
+   stayed two-column at every width, so fields (dates, selects, file
+   inputs) squeezed/overflowed on small screens, and the education
+   picker grid's 220px minimum track overflowed narrow viewports.
+   Collapse onboarding grids to one minmax(0, 1fr) column and let
+   rows wrap instead of pushing past the viewport. */
+@media (max-width: 760px) {
+  .onboarding-shell { padding: 12px 10px 32px; }
+  .onboarding-page,
+  .onboarding-card,
+  .onboarding-form,
+  .onboarding-fieldset,
+  .onboarding-field { min-width: 0; max-width: 100%; }
+  .onboarding-form,
+  .onboarding-fieldset,
+  .edu-picker-grid { grid-template-columns: minmax(0, 1fr); }
+  .onboarding-field input,
+  .onboarding-field select,
+  .onboarding-field textarea { min-width: 0; max-width: 100%; }
+  .onboarding-card img,
+  .onboarding-card iframe,
+  .onboarding-card video { max-width: 100%; }
+  .onboarding-topbar { flex-wrap: wrap; }
+  .onboarding-tabs { max-width: 100%; }
+  .onboarding-actions button { flex: 1 1 auto; min-width: 0; }
+  .document-row { flex-wrap: wrap; }
+  .document-row > * { min-width: 0; overflow-wrap: anywhere; }
+  .review-section-heading { flex-wrap: wrap; }
+}
+
+@media (max-width: 390px) {
+  .onboarding-shell { padding-inline: 8px; }
+  .onboarding-employer-card,
+  .review-section,
+  .review-record-card { padding: 12px; }
 }

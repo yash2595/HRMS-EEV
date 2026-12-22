@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# HRMS-EEV one-command QA runner (QA architect loop, 2026-12-17).
+#
+#   scripts/qa-all            full gating run (backend + frontend + desktop)
+#   scripts/qa-all --quick    static checks + targeted regression suites
+#   scripts/qa-all --strict   full run, and Pint/ESLint/composer-audit
+#                             also gate (they are known-red S4/S2 today:
+#                             Pint 172, ESLint 84, 48 composer advisories
+#                             awaiting an approved `composer update`)
+#
+# Safety: backend tests run on phpunit.xml-pinned SQLite :memory:
+# (tests/TestCase.php refuses any non-isolated DB). This script never
+# touches a live database, never pushes, never deploys.
+# Exit 0 only when every gating check passes; known-red non-gating
+# checks are printed as KNOWN-RED so they are never silently green.
+set -u
+cd "$(dirname "$0")/.." || exit 2
+
+MODE="${1:---full}"
+case "$MODE" in
+  --quick|--full|--strict) ;;
+  *) echo "usage: scripts/qa-all [--quick|--full|--strict]" >&2; exit 2 ;;
+esac
+
+PASS=0; FAIL=0; KNOWN=0; FAILED_NAMES=""
+run() { # run <name> <gating:yes|known> <cmd...>
+  local name="$1" gating="$2"; shift 2
+  echo ""
+  echo "=== $name ==="
+  echo "\$ $*"
+  if "$@"; then
+    echo "PASS: $name"; PASS=$((PASS+1))
+  elif [ "$gating" = "known" ]; then
+    echo "KNOWN-RED (non-gating, see report): $name"; KNOWN=$((KNOWN+1))
+  else
+    echo "FAIL: $name"; FAIL=$((FAIL+1)); FAILED_NAMES="$FAILED_NAMES $name"
+  fi
+}
+
+# --- Static: security-header copies must not drift (QA D2) -------------
+headers_drift() {
+  local ok=0 f
+  for f in app/Http/Middleware/SecurityHeaders.php deploy/nginx-eev.conf \
+           public/.htaccess docker/apache-hrms.conf; do
+    for h in Strict-Transport-Security X-Frame-Options \
+             X-Content-Type-Options Referrer-Policy \
+             Content-Security-Policy Permissions-Policy \
+             Cross-Origin-Opener-Policy; do
+      grep -q "$h" "$f" || { echo "MISSING $h in $f"; ok=1; }
+    done
+  done
+  grep -q 'expose_php=Off' Dockerfile || { echo "MISSING expose_php=Off in Dockerfile"; ok=1; }
+  grep -q 'PASSWORD_ARGON2ID' HOSTINGER-DEPLOY-NOTES.md || { echo "MISSING Argon2id check in runbook"; ok=1; }
+  # Duplicate array keys in the work-mode summary return (QA D3) are
+  # invisible at runtime (PHP keeps the last), so grep the source.
+  if [ "$(grep -c "'system_work_seconds' =>" app/Services/Attendance/WorkModeSummaryCalculator.php)" -ne 2 ]; then
+    echo "system_work_seconds key count changed (expected 2: activity + legacy calculate)"; ok=1
+  fi
+  return $ok
+}
+run "static security-headers/argon drift" yes headers_drift
+
+run "desktop tests" yes bash -c 'cd desktop && npm test'
+run "backend targeted regression (presence/work-mode/headers/hashing)" yes \
+  php artisan test --colors=never \
+    --filter='DesktopPresenceMetricsCalculatorTest|WorkModeSummaryCalculatorTest|SecurityHeadersTest|HashingGuardTest'
+
+if [ "$MODE" = "--quick" ]; then
+  run "frontend typecheck" yes bash -c 'cd frontend && npm run typecheck'
+else
+  run "backend full suite (SQLite :memory:, MySQL-gated tests skip)" yes \
+    php artisan test --colors=never
+  run "frontend typecheck" yes bash -c 'cd frontend && npm run typecheck'
+  run "frontend tests" yes bash -c 'cd frontend && npm run test'
+  run "frontend build" yes bash -c 'cd frontend && npm run build'
+  run "composer validate" yes composer validate --no-check-publish
+  if [ "$MODE" = "--strict" ]; then
+    run "composer audit" yes composer audit
+    run "pint" yes php vendor/bin/pint --test
+    run "frontend lint" yes bash -c 'cd frontend && npm run lint'
+  else
+    run "composer audit (48 advisories, S2 decision pending)" known composer audit
+    run "pint (S4 known-red)" known php vendor/bin/pint --test
+    run "frontend lint (S4 known-red)" known bash -c 'cd frontend && npm run lint'
+  fi
+fi
+
+echo ""
+echo "================ qa-all summary ($MODE) ================"
+echo "PASS=$PASS FAIL=$FAIL KNOWN-RED=$KNOWN"
+[ -n "$FAILED_NAMES" ] && echo "Failed:$FAILED_NAMES"
+[ "$FAIL" -eq 0 ]

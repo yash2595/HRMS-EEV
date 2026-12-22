@@ -235,7 +235,7 @@ flowchart TD
     Desktop --> IdleExc[Idle exceptions\\nidle_exceptions]
     IdleExc --> Approvals
     ClockIn --> Logout[Logout\\nsystem_access_sessions closed\\n+ login_activity event=logout]
-    Desktop --> Punch[ADMS biometric import\\nbiometric_attendance_punches]
+    Desktop --> Punch[Biometric attendance import\\nbiometric_attendance_punches]
     Punch --> ClockIn
     Tasks[Work tasks anyone-to-anyone\\nwork_tasks + deadline_extension_requests] --> Analytics
     ProjTasks[Project tasks\\nproject_tasks + project_task_assignments\\n+ project_task_status_history] --> Analytics
@@ -289,11 +289,11 @@ flowchart LR
     subgraph Clients
         SPA[React SPA\\nVite dev :5173]
         Desk[Electron desktop\\nEEV Workforce]
-        ADMS[ADMS biometric device\\nHTTP POST /iclock/cdata]
+        BioDev[Biometric device\\nCSV/XLSX import + device API]
     end
     SPA -->|/api proxy| API[Laravel API\\n:8000 /api/v1/*]
     Desk -->|TLS + device token| API
-    ADMS -->|device credential| API
+    BioDev -->|device credential| API
     API --> MW1[auth:sanctum\\nSanctum token / web session]
     MW1 --> MW2[account.eligible\\nactive + verified + MFA +\\nsingle-session check]
     MW2 --> MW3[workspace.context\\nrole workspace: Admin / Manager /\\nTeam Leader / HR / Employee]
@@ -333,7 +333,7 @@ flowchart TB
     subgraph UserMachines [User machines]
         Browser[Browser\\nReact SPA - 5 role portals]
         Electron[Electron desktop companion\\nWindows \u2014 idle detection,\\nheartbeat, auto-pair]
-        BioDevice[ADMS biometric device\\nfingerprint / card punches]
+        BioDevice[Biometric device\\nfingerprint / card punches]
     end
     subgraph Hosting [Hosting]
         Render[Render - Laravel + React\\ntesting APP_URL onrender.com]
@@ -345,7 +345,7 @@ flowchart TB
     Browser --> Hostinger
     Electron -->|HTTPS heartbeat + activity batches| Render
     Electron -->|HTTPS heartbeat + activity batches| Hostinger
-    BioDevice -->|HTTP(S) /iclock/cdata| Render
+    BioDevice -->|attendance file import| Render
     Render --> DB[(MySQL\\nAiven / Render defaultdb)]
     Hostinger --> DB
     Render --> Mail[Hostinger mail\\nSMTP / Mail API\\ninvitations + notifications]

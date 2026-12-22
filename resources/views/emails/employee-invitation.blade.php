@@ -1,8 +1,8 @@
 <!doctype html>
 <html lang="en">
 <body>
-    <h1>Set up your EEV Workforce account</h1>
-    <p>Your employee ID is <strong>{{ $employeeNumber }}</strong>.</p>
+    <h1>Set up your E2V Workforce account</h1>
+    <p>Your Employee ID (easy TimePro ID) is <strong>{{ $employeeNumber }}</strong>. This is the same ID in HRMS and easy TimePro.</p>
     <p>Use this secure link to create your password:</p>
     <p><a href="{{ $invitationUrl }}">Create your password</a></p>
     <p>If the link does not open, visit the activation page and enter your official email <strong>{{ $recipientEmail }}</strong> and this one-time activation code:</p>

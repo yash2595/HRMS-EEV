@@ -19,8 +19,13 @@
 #     *.sql dumps, .phpunit.result.cache
 # Verification before success is reported:
 #   - Listing check: no excluded path pattern present, required files
-#     present (HOSTINGER-DEPLOY-NOTES.md, .env.example, render.yaml,
-#     Dockerfile, config/session.php).
+#     present (HOSTINGER-DEPLOY-NOTES.md, both .env templates,
+#     public/.htaccess, render.yaml, Dockerfile, config/session.php,
+#     docker/entrypoint.sh, the Hostinger mail transport, and the
+#     deploy/ queue + cron + nginx config). A required file that is
+#     deleted or untracked fails the build and deletes the ZIP — the
+#     handover must never silently ship without its worker/scheduler/
+#     web-server config or the mail transport production depends on.
 #   - Secret scan of every included file's contents for private keys,
 #     cloud/GitHub token shapes and a real APP_KEY value. A hit fails
 #     the build and deletes the ZIP.
@@ -134,7 +139,12 @@ with zipfile.ZipFile(out) as zf:
     bad = [n for n in names if excluded(n)]
     required = ["HOSTINGER-DEPLOY-NOTES.md", ".env.example",
                 ".env.production.example", "public/.htaccess",
-                "deploy/nginx-eev.conf", "render.yaml",
+                "deploy/nginx-eev.conf", "deploy/README.md",
+                "deploy/eev-queue.service",
+                "deploy/eev-queue.supervisor.conf",
+                "deploy/eev-scheduler.cron",
+                "app/Mail/Transport/HostingerMailApiTransport.php",
+                "render.yaml",
                 "Dockerfile", "config/session.php", "docker/entrypoint.sh"]
     missing = [r for r in required if r not in names]
     corrupt = zf.testzip()

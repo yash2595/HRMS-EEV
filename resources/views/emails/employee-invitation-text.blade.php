@@ -1,6 +1,6 @@
-Set up your EEV Workforce account
+Set up your E2V Workforce account
 
-Your employee ID is {{ $employeeNumber }}.
+Your Employee ID (easy TimePro ID) is {{ $employeeNumber }}. This is the same ID in HRMS and easy TimePro.
 
 Use this secure link to create your password:
 {{ $invitationUrl }}

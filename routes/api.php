@@ -62,8 +62,8 @@ use App\Http\Controllers\Api\V1\OfficeHoursController;
 use App\Http\Controllers\Api\V1\OrganizationCatalogController;
 use App\Http\Controllers\Api\V1\OrganizationStructureController;
 use App\Http\Controllers\Api\V1\OvertimeRequestController;
-use App\Http\Controllers\Api\V1\PerformanceManagementController;
 use App\Http\Controllers\Api\V1\PerformanceRecordController;
+use App\Http\Controllers\Api\V1\PolicyVideoController;
 use App\Http\Controllers\Api\V1\ProjectCatalogController;
 use App\Http\Controllers\Api\V1\ProjectDashboardController;
 use App\Http\Controllers\Api\V1\ProjectFinanceController;
@@ -92,6 +92,17 @@ use App\Http\Middleware\AuthenticateDesktopDevice;
 use App\Http\Middleware\AuthenticateJwt;
 use App\Http\Middleware\RequireDesktopTls;
 use Illuminate\Support\Facades\Route;
+
+// Master Drive OAuth return (2026-12-21): deliberately OUTSIDE the
+// auth group. Google redirects the browser here, often from a mail
+// link in a browser with no portal session; the old auth guard gave a
+// raw 401 "Unauthenticated" white page. Proof is the single-use state
+// token bound to the Admin who started Connect (10-minute expiry),
+// and the Google account must match the saved Master Drive admin
+// email before anything is stored. Failures redirect to the portal.
+Route::get('/v1/admin/drive-sync/oauth/callback', [EmployeeDriveSyncController::class, 'oauthCallback'])
+    ->middleware('throttle:10,1,api.v1.admin.drive-sync.oauth.callback')
+    ->name('api.v1.admin.drive-sync.oauth.callback');
 
 Route::post('/v1/invitations/activate', [EmployeeInvitationActivationController::class, 'store'])
     ->middleware('throttle:10,1,api.v1.invitations.activate')
@@ -321,8 +332,6 @@ Route::prefix('v1')
             ->middleware(['permission:system.configuration.manage', 'throttle:10,1,api.v1.admin.drive-sync.test'])->name('api.v1.admin.drive-sync.test');
         Route::get('/admin/drive-sync/oauth/connect-url', [EmployeeDriveSyncController::class, 'oauthConnectUrl'])
             ->middleware(['permission:system.configuration.manage', 'throttle:10,1,api.v1.admin.drive-sync.oauth.connect'])->name('api.v1.admin.drive-sync.oauth.connect');
-        Route::get('/admin/drive-sync/oauth/callback', [EmployeeDriveSyncController::class, 'oauthCallback'])
-            ->middleware(['permission:system.configuration.manage', 'throttle:10,1,api.v1.admin.drive-sync.oauth.callback'])->name('api.v1.admin.drive-sync.oauth.callback');
         Route::post('/admin/drive-sync/oauth/disconnect', [EmployeeDriveSyncController::class, 'oauthDisconnect'])
             ->middleware(['permission:system.configuration.manage', 'throttle:10,1,api.v1.admin.drive-sync.oauth.disconnect'])->name('api.v1.admin.drive-sync.oauth.disconnect');
         Route::get('/admin/drive-sync/employees/{employee}', [EmployeeDriveSyncController::class, 'show'])
@@ -374,6 +383,7 @@ Route::prefix('v1')
         Route::post('/me/location-notice/accept', [LocationNoticeController::class, 'accept'])
             ->middleware('throttle:20,1,api.v1.me.location-notice.accept')->name('api.v1.me.location-notice.accept');
         Route::get('/onboarding', [EmployeeOnboardingController::class, 'show'])->name('api.v1.onboarding.show');
+        Route::get('/onboarding/snapshot', [EmployeeOnboardingController::class, 'snapshot'])->name('api.v1.onboarding.snapshot');
         Route::post('/onboarding/password', [EmployeeOnboardingController::class, 'password'])->middleware('throttle:10,1,api.v1.onboarding.password.update')->name('api.v1.onboarding.password.update');
         Route::post('/onboarding/profile-submit', [EmployeeOnboardingController::class, 'profile'])->middleware('throttle:10,1,api.v1.onboarding.profile')->name('api.v1.onboarding.profile');
         Route::post('/onboarding/submit', [EmployeeOnboardingController::class, 'submit'])->middleware('throttle:10,1,api.v1.onboarding.submit')->name('api.v1.onboarding.submit');
@@ -454,6 +464,8 @@ Route::prefix('v1')
             ->whereNumber('employee')->middleware(['permission:employees.lifecycle.manage', 'throttle:5,1,api.v1.employees.archive'])->name('api.v1.employees.archive');
         Route::post('/employees/archived/{employee}/restore', [EmployeeLifecycleController::class, 'restore'])
             ->whereNumber('employee')->middleware(['permission:employees.lifecycle.manage', 'throttle:5,1,api.v1.employees.archived.restore'])->name('api.v1.employees.archived.restore');
+        Route::put('/employees/{employee}/employee-id', [EmployeeLifecycleController::class, 'updateEmployeeId'])
+            ->whereNumber('employee')->middleware(['permission:employees.lifecycle.manage', 'throttle:10,1,api.v1.employees.employee-id.update'])->name('api.v1.employees.employee-id.update');
         Route::post('/employees/{employee}/reactivate', [EmployeeLifecycleController::class, 'reactivate'])
             ->whereNumber('employee')->middleware(['permission:employees.lifecycle.manage', 'throttle:5,1,api.v1.employees.reactivate'])->name('api.v1.employees.reactivate');
 
@@ -788,8 +800,6 @@ Route::prefix('v1')
             ->whereNumber('device')->middleware('throttle:5,1,api.v1.biometric.devices.credentials.rotate')->name('api.v1.biometric.devices.credentials.rotate');
         Route::delete('/biometric/devices/{device}/credentials', [BiometricManagementController::class, 'revokeCredentials'])
             ->whereNumber('device')->middleware('throttle:5,1,api.v1.biometric.devices.credentials.revoke')->name('api.v1.biometric.devices.credentials.revoke');
-        Route::post('/biometric/devices/{device}/adms-secret', [BiometricManagementController::class, 'issueAdmsSecret'])
-            ->whereNumber('device')->middleware('throttle:5,1,api.v1.biometric.devices.adms-secret.issue')->name('api.v1.biometric.devices.adms-secret.issue');
 
         Route::get('/biometric/devices/{device}/employee-mappings', [BiometricManagementController::class, 'mappingHistory'])
             ->whereNumber('device')->name('api.v1.biometric.devices.mappings.index');
@@ -950,26 +960,6 @@ Route::prefix('v1')
         Route::post('/calendar/custom-events', [CalendarController::class, 'storeCustomEvent'])
             ->middleware('throttle:10,1,api.v1.calendar.custom-events.store')->name('api.v1.calendar.custom-events.store');
 
-        Route::get('/performance/kpi-templates', [PerformanceManagementController::class, 'templates'])->name('api.v1.performance.kpi-templates.index');
-        Route::post('/performance/kpi-templates', [PerformanceManagementController::class, 'storeTemplate'])
-            ->middleware('throttle:10,1,api.v1.performance.kpi-templates.store')->name('api.v1.performance.kpi-templates.store');
-        Route::post('/performance/kpi-templates/{template}/activate', [PerformanceManagementController::class, 'activateTemplate'])
-            ->whereNumber('template')->middleware('throttle:10,1,api.v1.performance.kpi-templates.activate')->name('api.v1.performance.kpi-templates.activate');
-        Route::get('/performance/cycles', [PerformanceManagementController::class, 'cycles'])->name('api.v1.performance.cycles.index');
-        Route::post('/performance/cycles', [PerformanceManagementController::class, 'storeCycle'])
-            ->middleware('throttle:10,1,api.v1.performance.cycles.store')->name('api.v1.performance.cycles.store');
-        Route::post('/performance/cycles/{cycle}/open', [PerformanceManagementController::class, 'openCycle'])
-            ->whereNumber('cycle')->middleware('throttle:10,1,api.v1.performance.cycles.open')->name('api.v1.performance.cycles.open');
-        Route::get('/performance/cycles/{cycle}/kpis', [PerformanceManagementController::class, 'records'])
-            ->whereNumber('cycle')->name('api.v1.performance.cycles.kpis.index');
-        Route::post('/performance/kpis', [PerformanceManagementController::class, 'assignKpi'])
-            ->middleware('throttle:20,1,api.v1.performance.kpis.store')->name('api.v1.performance.kpis.store');
-        Route::put('/performance/kpis/{record}/actual', [PerformanceManagementController::class, 'submitActual'])
-            ->whereNumber('record')->middleware('throttle:20,1,api.v1.performance.kpis.actual.update')->name('api.v1.performance.kpis.actual.update');
-        Route::post('/performance/cycles/{cycle}/submit', [PerformanceManagementController::class, 'submitCycle'])
-            ->whereNumber('cycle')->middleware('throttle:10,1,api.v1.performance.cycles.submit')->name('api.v1.performance.cycles.submit');
-        Route::post('/performance/kpis/{record}/review', [PerformanceManagementController::class, 'reviewKpi'])
-            ->whereNumber('record')->middleware('throttle:10,1,api.v1.performance.kpis.review')->name('api.v1.performance.kpis.review');
 
         Route::get('/performance/records', [PerformanceRecordController::class, 'index'])->name('api.v1.performance.records.index');
         Route::post('/performance/records', [PerformanceRecordController::class, 'issue'])
@@ -978,6 +968,8 @@ Route::prefix('v1')
             ->whereNumber('record')->middleware('throttle:10,1,api.v1.performance.records.acknowledge')->name('api.v1.performance.records.acknowledge');
         Route::post('/performance/records/{record}/transition', [PerformanceRecordController::class, 'transition'])
             ->whereNumber('record')->middleware('throttle:10,1,api.v1.performance.records.transition')->name('api.v1.performance.records.transition');
+
+
 
         Route::get('/salary/history', [CompensationController::class, 'salaryHistory'])->name('api.v1.salary.history');
         Route::post('/salary/records', [CompensationController::class, 'createSalaryDraft'])
@@ -1050,6 +1042,25 @@ Route::prefix('v1')
             ->whereNumber('holiday')->middleware('throttle:20,1,api.v1.hr.holidays.update')->name('api.v1.hr.holidays.update');
         Route::post('/hr/holidays/{holiday}/cancel', [HolidayManagementController::class, 'cancel'])
             ->whereNumber('holiday')->middleware('throttle:10,1,api.v1.hr.holidays.cancel')->name('api.v1.hr.holidays.cancel');
+
+        // E2V Policy Videos (2026-12-17): chapter-wise HR policy videos.
+        // Any workspace user lists + saves own progress; Admin/HR only
+        // set links (enforced in the controller, workspace-scoped role).
+        Route::get('/policy-videos', [PolicyVideoController::class, 'index'])
+            ->middleware('throttle:60,1,api.v1.policy-videos.index')->name('api.v1.policy-videos.index');
+        Route::patch('/policy-videos/{video}', [PolicyVideoController::class, 'update'])
+            ->whereNumber('video')->middleware('throttle:20,1,api.v1.policy-videos.update')->name('api.v1.policy-videos.update');
+        Route::put('/policy-videos/{video}/progress', [PolicyVideoController::class, 'saveProgress'])
+            ->whereNumber('video')->middleware('throttle:120,1,api.v1.policy-videos.progress')->name('api.v1.policy-videos.progress');
+        // Admin/HR upload/replace/remove (latest only: replace/remove
+        // deletes the old file, no history retained) + authenticated
+        // streaming of the current uploaded file.
+        Route::post('/policy-videos/{video}/upload', [PolicyVideoController::class, 'upload'])
+            ->whereNumber('video')->middleware('throttle:10,1,api.v1.policy-videos.upload')->name('api.v1.policy-videos.upload');
+        Route::delete('/policy-videos/{video}/video', [PolicyVideoController::class, 'remove'])
+            ->whereNumber('video')->middleware('throttle:20,1,api.v1.policy-videos.remove')->name('api.v1.policy-videos.remove');
+        Route::get('/policy-videos/{video}/content', [PolicyVideoController::class, 'content'])
+            ->whereNumber('video')->middleware('throttle:120,1,api.v1.policy-videos.content')->name('api.v1.policy-videos.content');
 
         foreach (['departments', 'designations', 'offices', 'teams'] as $resource) {
             Route::get('/organization/'.$resource, [OrganizationCatalogController::class, 'index'])
