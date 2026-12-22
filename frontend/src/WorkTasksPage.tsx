@@ -20,6 +20,7 @@ import {
   type WorkTask,
   type WorkTaskPriority,
 } from './workTasks';
+import { navItemForPath } from './navigation';
 import type { Role } from './workspace';
 
 /**
@@ -289,8 +290,8 @@ function ExtensionRequestForm({ onSubmit, pending, currentProgress }: {
   }}>
     <h4>Request a deadline extension</h4>
     <p className="status">
-      Everything stays in the system — no email. The assigner approves or rejects;
-      if the decider is above your Team Lead, your TL first forwards it with a recommendation.
+      Everything stays in the system — no email. Your Team Lead or Manager approves or rejects;
+      for Director-assigned work, your TL first forwards it with a recommendation.
     </p>
     <label>Reason<textarea required minLength={3} maxLength={2000} value={reason}
       onChange={(event) => setReason(event.target.value)} placeholder="Why can this not finish by the due date?" /></label>
@@ -553,7 +554,7 @@ function ExtensionInbox() {
     <h2>Extension requests waiting for you</h2>
     <p className="status">
       Two different steps land here: as Team Lead you forward a request with your recommendation;
-      as the assigner/decider you approve or reject. Each card says which step is yours.
+      as Team Lead or Manager you approve or reject. Each card says which step is yours.
     </p>
     {inbox.isPending && <p role="status" className="status">Loading extension requests…</p>}
     {inbox.isError && <p role="alert" className="status error">
@@ -655,6 +656,7 @@ export function WorkTasksPage({ role, user }: { role: Role; user: CurrentUser })
     <div className="hero compact"><div>
       <div className="hero-kicker">{role} workspace</div>
       <h1>Work Tasks</h1>
+      {navItemForPath(role, '/work-tasks')?.description && <p>{navItemForPath(role, '/work-tasks')?.description}</p>}
       <p>Assign work to anyone, track status and progress, and handle deadline extensions inside the system.</p>
     </div></div>
     <CreateTaskForm knownPeople={knownPeople} onCreated={(taskId) => { if (taskId) setSelectedTaskId(taskId); }} />
@@ -748,8 +750,8 @@ export function ProjectExtensionPanel() {
     <h2>Project deadline extension</h2>
     <p className="status">
       Cannot finish a project or project task by its deadline? Request an extension here —
-      reason, progress and proposed date, decided inside the system by the project manager/assigner
-      (your Team Lead forwards first when the decider is above them). Decisions are taken in{' '}
+      reason, progress and proposed date, decided inside the system by your Team Lead or Manager
+      (for Director-assigned work, your Team Lead forwards it first). Decisions are taken in{' '}
       <Link to="/work-tasks">Work Tasks → Extension requests</Link>.
     </p>
     <div className="role-form role-form-grid">

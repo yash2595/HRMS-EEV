@@ -47,11 +47,12 @@ export function activationCodeSuccessNotice(email?: string, location: 'below' | 
 export function buildEmployeeProvisioningPayload(form: Record<string, string>, role: 'Employee' | 'HR' | 'Manager' = 'Employee') {
   return {
     ...form,
+    easy_timepro_id: String(form.easy_timepro_id ?? '').trim(),
     role,
     department_id: Number(form.department_id),
     designation_id: Number(form.designation_id),
     office_id: Number(form.office_id),
-    reporting_manager_employee_id: Number(form.reporting_manager_employee_id),
+    reporting_manager_employee_id: form.reporting_manager_employee_id ? Number(form.reporting_manager_employee_id) : null,
     team_id: form.team_id ? Number(form.team_id) : null,
   };
 }

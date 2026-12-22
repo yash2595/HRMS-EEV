@@ -86,6 +86,24 @@ describe('useDesktopConnect', () => {
     expect(statusCalls()).toBeGreaterThanOrEqual(2);
   });
 
+  it('connects to the NEW device auto-pair created, not the remembered old pairing', async () => {
+    // Regression 2026-12-21: browser remembered device 7 from an
+    // earlier pairing, auto-pair created device 24, polling compared
+    // against 7 forever and reported failure after 2 minutes.
+    window.localStorage.setItem('eev.desktop.companion.last_device_id.v1', '7');
+    installFetchMock({
+      autoPair: () => jsonResponse({ data: { launch_url: LAUNCH_URL, device_id: 24 } }, 201),
+      statusSequence: [true],
+    });
+    const navigate = vi.fn();
+    const { result } = renderHook(() => useDesktopConnect({ pollIntervalMs: 10, navigate }));
+    await act(async () => {
+      await result.current.connect();
+    });
+    await waitFor(() => expect(result.current.status).toBe('connected'));
+    expect(window.localStorage.getItem('eev.desktop.companion.last_device_id.v1')).toBe('24');
+  });
+
   it('fails without navigating when auto-pair returns an invalid launch URL', async () => {
     installFetchMock({
       autoPair: () => jsonResponse({ data: { launch_url: 'https://example.com/not-a-pair-link' } }, 201),

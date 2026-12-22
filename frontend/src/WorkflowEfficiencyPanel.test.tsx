@@ -38,7 +38,7 @@ const payload = {
       tracked: { active_seconds: 1800, idle_seconds: 361, productive_seconds: 1806, verified_productive_seconds: 1800, worked_days: 1, productivity_percent: 83 },
       efficiency: { completed_per_productive_hour: 7.97, productive_seconds_per_completed_task: 452 },
     },
-    notes: ['Efficiency figures only — this is not a KPI score; KPI rules are still pending Director approval.'],
+    notes: ['Efficiency figures only.'],
   },
 };
 
@@ -85,7 +85,7 @@ describe('workflow efficiency panel', () => {
     expect(await screen.findByText(/Asha Rao/)).toBeTruthy();
     expect(screen.getByText('Alpha')).toBeTruthy();
     expect(screen.getByText('Team efficiency')).toBeTruthy();
-    expect(document.body.textContent).toContain('not a KPI score');
+    expect(document.body.textContent).toContain('Efficiency figures only');
     const exportLinks = screen.getAllByText(/Export (XLSX|PDF|CSV)/).map((el) => el.getAttribute('href'));
     expect(exportLinks).toEqual([
       '/api/v1/analytics/workflow-efficiency/export?from=2026-11-01&to=2026-11-30&format=xlsx',

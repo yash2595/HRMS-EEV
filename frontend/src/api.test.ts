@@ -233,11 +233,11 @@ describe('central API client', () => {
     const uuid = '2f01ed5d-83b0-4d97-9ecf-60afcc6be6da';
     expect(safeDesktopPairUrl(`eevworkforce://device/pair?pairing_code=${'c'.repeat(64)}&client_device_uuid=${uuid}`)).toContain('eevworkforce://device/pair?');
     expect(safeDesktopPairUrl(`eevworkforce://device/pair?pairing_code=${'c'.repeat(64)}&client_device_uuid=${uuid}&extra=1`)).toBeNull();
-    expect(safeDesktopDownloadUrl('http://downloads.example.com/EEV-Workforce-Setup.exe')).toBeNull();
-    expect(safeDesktopDownloadUrl('https://downloads.example.com/EEV-Workforce-Setup.exe')).toContain('https://downloads.example.com/');
-    expect(safeDesktopDownloadUrl('/downloads/EEV-Workforce-Setup.exe')).toBe('/downloads/EEV-Workforce-Setup.exe');
-    expect(safeDesktopDownloadUrl('/downloads/EEV-Workforce-Setup-LOCAL-REVIEW-UNSIGNED.exe')).toBeNull();
-    expect(safeDesktopDownloadUrl('//attacker.invalid/EEV-Workforce-Setup.exe')).toBeNull();
+    expect(safeDesktopDownloadUrl('http://downloads.example.com/E2V-Workforce-Setup.exe')).toBeNull();
+    expect(safeDesktopDownloadUrl('https://downloads.example.com/E2V-Workforce-Setup.exe')).toContain('https://downloads.example.com/');
+    expect(safeDesktopDownloadUrl('/downloads/E2V-Workforce-Setup.exe')).toBe('/downloads/E2V-Workforce-Setup.exe');
+    expect(safeDesktopDownloadUrl('/downloads/E2V-Workforce-Setup-LOCAL-REVIEW-UNSIGNED.exe')).toBeNull();
+    expect(safeDesktopDownloadUrl('//attacker.invalid/E2V-Workforce-Setup.exe')).toBeNull();
     expect(safeDesktopDownloadUrl('/downloads/other.exe')).toBeNull();
     // Google Drive direct-download links: strict host/path/params only.
     const driveId = '1MAPsB3UDyd8gfKDw4U0vb5kwMwux_RhF';

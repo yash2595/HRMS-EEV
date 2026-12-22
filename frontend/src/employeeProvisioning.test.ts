@@ -38,15 +38,24 @@ describe('employee provisioning form contract', () => {
 
   it('serializes numeric references, a required office, the optional team and separate account role', () => {
     const payload = buildEmployeeProvisioningPayload({
-      full_name: 'Yash Example', official_email: 'yash@example.test', mobile_number: '+91 98765 43210',
+      full_name: 'Yash Example', easy_timepro_id: ' 1001 ', official_email: 'yash@example.test', mobile_number: '+91 98765 43210',
       department_id: '5', designation_id: '17', office_id: '2', reporting_manager_employee_id: '19',
       team_id: '', joining_date: '2026-12-20', pre_onboarding_date: '2026-12-15', employment_type: 'Full-time',
     }, 'HR');
     expect(payload).toMatchObject({
-      role: 'HR', department_id: 5, designation_id: 17, office_id: 2,
+      role: 'HR', easy_timepro_id: '1001', department_id: 5, designation_id: 17, office_id: 2,
       reporting_manager_employee_id: 19, team_id: null, employment_type: 'Full-time',
     });
     expect(Number.isNaN(payload.office_id)).toBe(false);
+  });
+
+  it('sends null reporting manager for Manager/HR who report to Director/Admin', () => {
+    const payload = buildEmployeeProvisioningPayload({
+      full_name: 'Mgr Example', easy_timepro_id: '1002', official_email: 'mgr@example.test', mobile_number: '9876543210',
+      department_id: '5', designation_id: '17', office_id: '2', reporting_manager_employee_id: '',
+      team_id: '', joining_date: '2026-12-20', pre_onboarding_date: '2026-12-15', employment_type: 'Full-time',
+    }, 'Manager');
+    expect(payload.reporting_manager_employee_id).toBeNull();
   });
 
   it('offers only values that fit Laravel’s employment type contract', () => {

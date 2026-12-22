@@ -80,7 +80,7 @@ export const DESKTOP_DEFAULT_MAX_AGE_SECONDS = 90;
 const HEARTBEAT_FUTURE_SKEW_SECONDS = 30;
 
 /**
- * Current EEV Desktop release employees should be on. One shared
+ * Current E2V Desktop release employees should be on. One shared
  * constant for every surface (banner, clock-in area, wizard, installer
  * copy); a release bump can override it at build time with
  * VITE_EEV_DESKTOP_CURRENT_VERSION (rebuild required, like the download
@@ -88,10 +88,10 @@ const HEARTBEAT_FUTURE_SKEW_SECONDS = 30;
  * bad env value can never nag every employee to "update".
  */
 export const CURRENT_EEV_DESKTOP_VERSION: string =
-  parseDesktopVersion(import.meta.env.VITE_EEV_DESKTOP_CURRENT_VERSION)?.raw ?? '0.1.26';
+  parseDesktopVersion(import.meta.env.VITE_EEV_DESKTOP_CURRENT_VERSION)?.raw ?? '0.1.29';
 
 /** Same-origin installer path on hrms.e2vllp.com (never a foreign host). */
-export const EEV_DESKTOP_DOWNLOAD_PATH = '/downloads/EEV-Workforce-Setup.exe';
+export const EEV_DESKTOP_DOWNLOAD_PATH = '/downloads/E2V-Workforce-Setup.exe';
 
 export type ParsedDesktopVersion = {
   parts: [number, number, number];
@@ -133,7 +133,7 @@ export function isOutdatedDesktopVersion(
 export function outdatedDesktopMessage(
   currentVersion: string = CURRENT_EEV_DESKTOP_VERSION,
 ): string {
-  return `Your EEV Desktop is an older version. Download the latest (${currentVersion}) and install it over the old one — your pairing and saved time stay.`;
+  return `Your E2V Desktop is an older version. Download the latest (${currentVersion}) and install it over the old one — your pairing and saved time stay.`;
 }
 
 export function rememberedDesktopDeviceId(): number | undefined {
@@ -193,7 +193,16 @@ export function resolveDesktopReadiness(input: {
     return { ...base, connected: false, reason: 'another_device', heartbeatAgeSeconds: null };
   }
   const bound = input.boundDeviceId;
-  if (typeof bound === 'number' && bound > 0 && base.deviceId !== bound) {
+  // A server-confirmed binding to THIS browser session is stronger
+  // proof than the remembered device id in localStorage. Auto-pair
+  // creates a brand-new device row, so after a re-pair the remembered
+  // id is stale by design; blocking on it made the portal wait the
+  // full 2 minutes and report failure while the desktop was already
+  // paired, bound and heartbeating (2026-12-21). The mismatch guard
+  // still applies whenever the server has NOT bound the device to
+  // this session.
+  if (typeof bound === 'number' && bound > 0 && base.deviceId !== bound
+    && data.bound_to_current_session !== true) {
     return { ...base, connected: false, reason: 'device_mismatch', heartbeatAgeSeconds: null };
   }
   const heartbeatMs = Date.parse(data.last_heartbeat_at_utc ?? '');
@@ -299,8 +308,8 @@ export function useDesktopReadiness(options: { enabled?: boolean; boundDeviceId?
     queryFn: fetchDesktopStatus,
     enabled: options.enabled ?? true,
     staleTime: 5_000,
-    refetchInterval: (q) => (q.state.data?.data?.connected === true ? 15_000 : 2_500),
-    refetchIntervalInBackground: true,
+    refetchInterval: (q) => (q.state.data?.data?.connected === true ? 15_000 : 15_000),
+    refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
     retry: false,
   });

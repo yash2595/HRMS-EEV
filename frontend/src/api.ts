@@ -423,7 +423,7 @@ export function safeDesktopDownloadUrl(value: string | undefined): string | null
   if (!value) return null;
   if (value.startsWith('/')) {
     if (value.startsWith('//') || value.includes('\\') || value.includes('?') || value.includes('#')) return null;
-    return /^\/downloads\/EEV-Workforce-Setup\.exe$/.test(value) ? value : null;
+    return /^\/downloads\/(?:E2V|EEV)-Workforce-Setup\.exe$/.test(value) ? value : null;
   }
   try {
     const url = new URL(value);
@@ -441,7 +441,7 @@ export function safeDesktopDownloadUrl(value: string | undefined): string | null
         || !/^[A-Za-z0-9_-]{10,128}$/.test(id)) return null;
       return url.toString();
     }
-    if (!/(?:^|\/)EEV-Workforce-Setup\.exe$/i.test(url.pathname)) return null;
+    if (!/(?:^|\/)(?:E2V|EEV)-Workforce-Setup\.exe$/i.test(url.pathname)) return null;
     return url.toString();
   } catch { return null; }
 }

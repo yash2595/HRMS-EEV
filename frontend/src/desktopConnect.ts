@@ -1,4 +1,4 @@
-// One-click EEV desktop connect (Dec 2026).
+// One-click E2V desktop connect (Dec 2026).
 //
 // Single shared flow for every place the portal connects the desktop:
 // the dashboard handoff banner (App.tsx DesktopHandoffNotice), the
@@ -19,6 +19,7 @@
 // all stay server-side.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, api, safeDesktopPairUrl } from './api';
+import { LAST_DESKTOP_DEVICE_ID_KEY } from './desktopHandoffRecovery';
 import { rememberedDesktopDeviceId, resolveDesktopReadiness, type DesktopStatusData } from './desktopReadiness';
 
 export type DesktopConnectStatus = 'idle' | 'connecting' | 'launched' | 'connected' | 'failed';
@@ -63,7 +64,7 @@ export function desktopConnectErrorMessage(failure: unknown): string {
     // generic "already paired" line, which is wrong for the pending case.
     return failure.message.trim()
       ? failure.message
-      : 'EEV Desktop is already set up for this account on another computer. Click “Pair this device” / “Connect EEV Desktop” to use this computer instead, or ask Admin/HR for help.';
+      : 'E2V Desktop is already set up for this account on another computer. Click “Pair this device” / “Connect E2V Desktop” to use this computer instead, or ask Admin/HR for help.';
   }
   if (failure instanceof ApiError && failure.status === 429) {
     const seconds = failure.retryAfterSeconds ?? 60;
@@ -77,7 +78,7 @@ export function desktopConnectErrorMessage(failure: unknown): string {
   }
   if (failure instanceof ApiError) return failure.message;
   if (failure instanceof Error && failure.message.trim()) return failure.message;
-  return 'EEV Desktop could not connect. Check your internet, keep EEV Workforce open, and try Connect again.';
+  return 'E2V Desktop could not connect. Check your internet, keep E2V Workforce open, and try Connect again.';
 }
 
 /**
@@ -88,23 +89,24 @@ export function desktopConnectErrorMessage(failure: unknown): string {
  */
 export async function requestDesktopAutoPair(
   navigate: DesktopConnectNavigator = defaultNavigate,
-): Promise<string> {
+): Promise<{ launchUrl: string; deviceId: number | null }> {
   // This flow only runs while the server says not connected (explicit
   // Connect click or the auto-reconnect auto-pair path), so send
   // replace_existing=true: a fresh-heartbeating ghost pairing (old
   // profile/install still running after an upgrade) must not 409-block
   // re-pairing the visible companion forever. The server revokes the
   // replaced device with full cleanup and audits the replacement.
-  const result = await api<{ data?: { launch_url?: string } }>('/api/v1/desktop/enrollments/auto-pair', {
+  const result = await api<{ data?: { launch_url?: string; device_id?: number } }>('/api/v1/desktop/enrollments/auto-pair', {
     method: 'POST',
     body: JSON.stringify({ platform: 'windows', replace_existing: true }),
   });
   const launchUrl = safeDesktopPairUrl(result.data?.launch_url);
   if (!launchUrl) {
-    throw new Error('Connecting did not start. Keep EEV Workforce open and click Connect again. If it repeats, ask Admin/HR for help.');
+    throw new Error('Connecting did not start. Keep E2V Workforce open and click Connect again. If it repeats, ask Admin/HR for help.');
   }
   navigate(launchUrl);
-  return launchUrl;
+  const deviceId = Number(result.data?.device_id);
+  return { launchUrl, deviceId: Number.isInteger(deviceId) && deviceId > 0 ? deviceId : null };
 }
 
 export type UseDesktopConnectOptions = {
@@ -124,6 +126,11 @@ export function useDesktopConnect(options: UseDesktopConnectOptions = {}) {
   const statusRef = useRef<DesktopConnectStatus>('idle');
   const inFlightRef = useRef(false);
   const connectedNotifiedRef = useRef(false);
+  // Device row this connect attempt created server-side. Polling must
+  // watch THIS device, not the remembered id from an earlier pairing
+  // (auto-pair always mints a new row, so the remembered id can never
+  // match and the wait always timed out — 2026-12-21).
+  const expectedDeviceIdRef = useRef<number | null>(null);
   const navigateRef = useRef(options.navigate);
   const onConnectedRef = useRef(options.onConnected);
   // Keep the latest callbacks in refs so the polling effect and the
@@ -156,6 +163,9 @@ export function useDesktopConnect(options: UseDesktopConnectOptions = {}) {
   const openLaunchUrl = useCallback((url: string) => {
     if (statusRef.current === 'connecting' || statusRef.current === 'launched') return;
     connectedNotifiedRef.current = false;
+    // Session-handoff link: poll against the remembered device, never
+    // a stale expected id from an earlier failed auto-pair.
+    expectedDeviceIdRef.current = null;
     setLaunchUrl(url);
     setError('');
     (navigateRef.current ?? defaultNavigate)(url);
@@ -167,10 +177,12 @@ export function useDesktopConnect(options: UseDesktopConnectOptions = {}) {
     if (inFlightRef.current || statusRef.current === 'connecting' || statusRef.current === 'launched') return;
     inFlightRef.current = true;
     connectedNotifiedRef.current = false;
+    expectedDeviceIdRef.current = null;
     setStatus('connecting');
     setError('');
     try {
-      const url = await requestDesktopAutoPair(navigateRef.current ?? defaultNavigate);
+      const { launchUrl: url, deviceId } = await requestDesktopAutoPair(navigateRef.current ?? defaultNavigate);
+      expectedDeviceIdRef.current = deviceId;
       setLaunchUrl(url);
       setStatus('launched');
     } catch (failure) {
@@ -192,7 +204,7 @@ export function useDesktopConnect(options: UseDesktopConnectOptions = {}) {
       if (Date.now() - startedAt > 120_000) {
         if (!cancelled) {
           setStatus('failed');
-          setError('EEV Desktop did not connect within 2 minutes. Check it is installed and open on this computer, allow the browser to open it if asked, then click Connect again.');
+          setError('E2V Desktop did not connect within 2 minutes. Check it is installed and open on this computer, allow the browser to open it if asked, then click Connect again.');
         }
         return;
       }
@@ -202,9 +214,16 @@ export function useDesktopConnect(options: UseDesktopConnectOptions = {}) {
         // within max age and the bound device, not the raw boolean.
         const readiness = resolveDesktopReadiness({
           data: res.data ?? null,
-          boundDeviceId: rememberedDesktopDeviceId(),
+          boundDeviceId: expectedDeviceIdRef.current ?? rememberedDesktopDeviceId(),
         });
-        if (!cancelled && readiness.connected) markConnected();
+        if (!cancelled && readiness.connected) {
+          // Remember the device that actually connected so every other
+          // surface stops comparing against the stale earlier pairing.
+          if (readiness.deviceId) {
+            try { window.localStorage.setItem(LAST_DESKTOP_DEVICE_ID_KEY, String(readiness.deviceId)); } catch { /* storage unavailable */ }
+          }
+          markConnected();
+        }
       } catch {
         // Transient status failure: keep polling; the readiness query in
         // App surfaces a persistent problem separately.
@@ -221,6 +240,8 @@ export function useDesktopConnect(options: UseDesktopConnectOptions = {}) {
   const cancel = useCallback(() => {
     setStatus('idle');
     setError('');
+    setLaunchUrl(null);
+    expectedDeviceIdRef.current = null;
   }, []);
 
   return { status, launchUrl, error, connect, openLaunchUrl, clearError, cancel };

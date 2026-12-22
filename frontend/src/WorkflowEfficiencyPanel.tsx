@@ -224,8 +224,7 @@ export function WorkflowEfficiencyPanel({ month, employeeId }: { month: string; 
         </span>
       </div>
       <p className="form-note">
-        Assigned = task created in the month (work tasks + project tasks). Efficiency only — not a KPI score;
-        KPI rules are still pending Director approval.
+        Assigned = task created in the month (work tasks + project tasks). Efficiency figures only.
       </p>
 
       {query.isPending && <p role="status" className="dashboard-empty">Loading workflow efficiency…</p>}

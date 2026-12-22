@@ -272,7 +272,7 @@ export function TcrMonthlyPage({ role }: { role: Role }) {
   return <div className="resource-page">
     <div className="hero compact"><div>
       <div className="hero-kicker">{role} workspace</div>
-      <h1>TCR Monthly</h1>
+      <h1>Monthly Report (TCR)</h1>
       <p>Your daily logout reports compile here. At month end, submit once — the report goes to your Team Lead, Manager and Admin as Excel/PDF and the month locks.</p>
     </div></div>
     <section className="glass-card">
@@ -450,7 +450,7 @@ export function TcrMonthlyReviewPage({ role }: { role: Role }) {
   return <div className="resource-page">
     <div className="hero compact"><div>
       <div className="hero-kicker">{role} workspace</div>
-      <h1>TCR Monthly Review</h1>
+      <h1>Monthly Report Review</h1>
       <p>Submitted monthly reports from your scope — Team Leaders see their team, Managers their reporting subtree, Admin the whole organization. Claimed time is cross-checked against tracked attendance time.</p>
     </div></div>
     <section className="glass-card">

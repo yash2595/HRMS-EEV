@@ -104,4 +104,76 @@ describe('shared data formatting helpers', () => {
       ['Total time', '2 h'],
     ]);
   });
+
+  it('never leaks URL, *_id, or *_code fields through the generic renderer', () => {
+    const fields = cleanRecordFields({
+      id: 9,
+      title: 'Quarterly review',
+      status: 'scheduled',
+      meeting_id: 44,
+      salary_component_id: 3,
+      employee_salary_record_id: 12,
+      leave_type_code: 'PL',
+      code: 'MTG-44',
+      document_url: 'https://hrms.e2vllp.com/storage/private.pdf',
+      download_link: '/api/v1/documents/9/download',
+      file_path: 'private/documents/9.pdf',
+      event_key: 'meeting.scheduled',
+      client_device_uuid: 'b3f1c2d4-0000-4000-8000-000000000000',
+      website: 'https://example.com/internal',
+      action: '/api/v1/meetings/44/join',
+    });
+    const rendered = JSON.stringify(fields);
+    expect(rendered).toContain('Quarterly review');
+    expect(rendered).toContain('Scheduled');
+    for (const leaked of ['MTG-44', 'meeting.scheduled', 'hrms.e2vllp.com', '/api/v1/', 'private/documents', 'example.com', 'b3f1c2d4', '"44"', 'PL']) {
+      expect(rendered).not.toContain(leaked);
+    }
+    expect(extractRowTitle({ code: 'MTG-44', event_key: 'meeting.scheduled' }, 0)).toBe('Item 1');
+  });
+
+  it('never leaks internal keys from nested objects or arrays', () => {
+    const fields = cleanRecordFields({
+      employee_name: 'Asha Rao',
+      approver: { id: 5, name: 'Dev Shah', employee_code: 'EEV-005', profile_url: 'https://hrms.e2vllp.com/employees/5' },
+      attachments: [{ id: 1, name: 'Offer letter', document_id: 77, storage_path: 'private/offer.pdf', download_url: '/api/v1/documents/77' }],
+    });
+    const rendered = JSON.stringify(fields);
+    expect(rendered).toContain('Dev Shah');
+    expect(rendered).toContain('Offer letter');
+    for (const leaked of ['EEV-005', 'hrms.e2vllp.com', '/api/v1/', 'private/offer.pdf', '77']) {
+      expect(rendered).not.toContain(leaked);
+    }
+  });
+
+  it('shows only whitelisted safe fields for salary records', () => {
+    const fields = cleanRecordFields({
+      id: 21,
+      employee_id: 7,
+      employee_name: 'Riya Verma',
+      effective_from: '2026-04-01',
+      effective_to: null,
+      pay_frequency: 'monthly',
+      gross_amount: '85000.00',
+      currency: 'INR',
+      status: 'active',
+      payroll_batch_id: 99,
+      slip_url: 'https://hrms.e2vllp.com/storage/slip-21.pdf',
+      internal_note_code: 'SAL-SECRET',
+      components: [
+        { code: 'BASIC', name: 'Basic pay', component_type: 'earning', amount: '42500.00', currency: 'INR', salary_component_id: 1 },
+        { code: 'HRA', name: 'House rent allowance', component_type: 'earning', amount: '21250.00', currency: 'INR' },
+      ],
+    });
+    const rendered = JSON.stringify(fields);
+    expect(fields.map(([label]) => label)).toEqual([
+      'Employee', 'Effective from', 'Pay frequency', 'Gross amount', 'Currency', 'Status', 'Components',
+    ]);
+    expect(rendered).toContain('85,000');
+    expect(rendered).toContain('Basic pay');
+    expect(rendered).toContain('42,500');
+    for (const leaked of ['BASIC', 'HRA', 'SAL-SECRET', 'hrms.e2vllp.com', 'payroll', '99']) {
+      expect(rendered).not.toContain(leaked);
+    }
+  });
 });

@@ -1,8 +1,23 @@
 const BUSINESS_TIMEZONE = 'Asia/Kolkata';
 
 const SENSITIVE_KEY_PATTERN = /password|token|secret|credential|private|raw_payload|content_path|storage_key|sha256/i;
-const RAW_TECHNICAL_KEYS = /^(basis|.*_basis|duration_notice|workload_basis|evidence_basis|generated_at_utc|endpoint|created_at|updated_at|deleted_at|uuid|event_id|payload_hash|guard_name|model_type|notifiable_type|notifiable_id|source_url|sort_order|work_timezone|client_device_uuid)$/i;
+const RAW_TECHNICAL_KEYS = /^(current_page|last_page|per_page|first_page_url|last_page_url|next_page_url|prev_page_url|path|links|meta|basis|.*_basis|duration_notice|workload_basis|evidence_basis|generated_at_utc|endpoint|created_at|updated_at|deleted_at|uuid|event_id|payload_hash|guard_name|model_type|notifiable_type|notifiable_id|source_url|sort_order|work_timezone|client_device_uuid)$/i;
 const REDUNDANT_FOREIGN_KEYS = /^(user_id|office_id|leave_type_id|attendance_day_id|attendance_session_id|work_mode_interval_id|project_task_id|device_id|shift_id|schedule_id|work_schedule_id|cycle_id|template_id|asset_id|client_id|owner_id|organizer_user_id|reviewer_user_id|actor_user_id|.*_by|.*_by_user_id)$/i;
+
+// Generic-renderer leak guard (extends the v48 pagination-key block): internal
+// identifiers, codes and links must never reach a generic DataPanel/card, at
+// any nesting depth. Dedicated panels that intentionally show e.g. a project
+// code render it themselves and do not go through this guard.
+const INTERNAL_DISPLAY_KEY = /^(id|ids|code|url|uri|link|href|key|uuid)$|_(ids?|code|url|uri|link|href|path|key|uuid)$/i;
+const URL_LIKE_VALUE = /^(?:https?:\/\/|www\.|\/api\/)/i;
+
+export function isInternalDisplayKey(key: string): boolean {
+  return INTERNAL_DISPLAY_KEY.test(key.trim());
+}
+
+function isUrlLikeValue(value: unknown): boolean {
+  return typeof value === 'string' && URL_LIKE_VALUE.test(value.trim());
+}
 
 const ACRONYMS = new Map<string, string>([
   ['api', 'API'],
@@ -10,7 +25,7 @@ const ACRONYMS = new Map<string, string>([
   ['cgpa', 'CGPA'],
   ['csv', 'CSV'],
   ['dob', 'DOB'],
-  ['eev', 'EEV'],
+  ['eev', 'E2V'],
   ['hr', 'HR'],
   ['hrms', 'HRMS'],
   ['iana', 'IANA'],
@@ -47,6 +62,11 @@ const FIELD_LABELS: Record<string, string> = {
   attendance_day_status: 'Attendance status',
   attended_count: 'Meetings attended',
   available_slip_count: 'Available salary slips',
+  basic_amount: 'Basic amount',
+  component_type: 'Component type',
+  gross_amount: 'Gross amount',
+  net_amount: 'Net amount',
+  pay_frequency: 'Pay frequency',
   break_duration_minutes: 'Break allowance',
   break_seconds: 'Break time',
   budget_utilization_percent: 'Budget utilization',
@@ -286,12 +306,8 @@ function summarizeRecord(record: Record<string, unknown>, depth: number): string
   }
   for (const [key, item] of Object.entries(record)) {
     if (key === primaryKey || item === null || item === undefined || item === '') continue;
-    if (isSensitiveKey(key) || isHiddenTechnicalKey(key)) continue;
-    if (key === 'id' || (key.endsWith('_id') && Object.hasOwn(record, `${key.slice(0, -3)}_name`))) continue;
-    if (key === 'employee_id' && (Object.hasOwn(record, 'employee_name') || Object.hasOwn(record, 'name'))) continue;
-    if (key === 'project_id' && Object.hasOwn(record, 'project_name')) continue;
-    if (key === 'team_id' && Object.hasOwn(record, 'team_name')) continue;
-    if (key === 'department_id' && Object.hasOwn(record, 'department_name')) continue;
+    if (isSensitiveKey(key) || isHiddenTechnicalKey(key) || isInternalDisplayKey(key)) continue;
+    if (isUrlLikeValue(item)) continue;
     const formatted = formatReadableValue(key, item, depth + 1, record);
     if (formatted && formatted !== '—') {
       parts.push(`${formatFieldLabel(key)}: ${formatted}`);
@@ -375,15 +391,64 @@ export function formatReadableValue(
 }
 
 export function isRedundantForeignKey(key: string, row: Record<string, unknown>): boolean {
-  if (key === 'id') return true;
+  void row;
+  // Every *_id (not just the previously listed ones) is internal plumbing for
+  // the generic renderer; human identifiers use *_number / *_name instead.
+  if (isInternalDisplayKey(key)) return true;
   if (REDUNDANT_FOREIGN_KEYS.test(key)) return true;
-  if (key.endsWith('_id') && Object.hasOwn(row, `${key.slice(0, -3)}_name`)) return true;
-  if (key === 'employee_id' && (Object.hasOwn(row, 'employee_name') || Object.hasOwn(row, 'name'))) return true;
-  if (key === 'project_id' && Object.hasOwn(row, 'project_name')) return true;
-  if (key === 'team_id' && Object.hasOwn(row, 'team_name')) return true;
-  if (key === 'department_id' && Object.hasOwn(row, 'department_name')) return true;
-  if (key === 'employee_id' || key === 'project_id' || key === 'team_id' || key === 'department_id') return true;
   return false;
+}
+
+// Salary records get a whitelist, not a blacklist: only these fields may be
+// shown by the generic renderer, whatever else the payload carries.
+const SALARY_SAFE_FIELDS = [
+  'employee_name', 'effective_from', 'effective_to', 'pay_frequency',
+  'gross_amount', 'net_amount', 'basic_amount', 'total_amount', 'amount',
+  'currency', 'status', 'period_month', 'period_year',
+  'paid_on', 'payment_date', 'disbursed_on',
+] as const;
+const SALARY_COMPONENT_SAFE_FIELDS = ['name', 'component_type', 'amount', 'currency'] as const;
+
+function isSalaryRecord(row: Record<string, unknown>): boolean {
+  if ('gross_amount' in row || 'pay_frequency' in row) return true;
+  const components = row.components;
+  return Array.isArray(components) && components.some(
+    (entry) => entry !== null && typeof entry === 'object' && !Array.isArray(entry)
+      && ('component_type' in entry || 'amount' in entry),
+  );
+}
+
+function cleanSalaryRecordFields(row: Record<string, unknown>): Array<[string, string]> {
+  const currency = typeof row.currency === 'string' && row.currency.trim() !== '' ? row.currency : 'INR';
+  const fields: Array<[string, string]> = [];
+  for (const key of SALARY_SAFE_FIELDS) {
+    const value = row[key];
+    if (value === null || value === undefined || value === '') continue;
+    const formatted = key.endsWith('_amount') || key === 'amount'
+      ? formatCurrencyAmount(value as string | number, currency)
+      : formatReadableValue(key, value, 0, row);
+    if (formatted && formatted !== '—') fields.push([formatFieldLabel(key), formatted]);
+  }
+  if (Array.isArray(row.components) && row.components.length > 0) {
+    const parts = row.components
+      .filter((entry): entry is Record<string, unknown> => entry !== null && typeof entry === 'object' && !Array.isArray(entry))
+      .map((component) => {
+        const safe: Record<string, unknown> = {};
+        for (const key of SALARY_COMPONENT_SAFE_FIELDS) {
+          if (component[key] !== null && component[key] !== undefined && component[key] !== '') safe[key] = component[key];
+        }
+        const name = typeof safe.name === 'string' && safe.name.trim() !== '' ? safe.name : null;
+        const details = Object.entries(safe)
+          .filter(([key]) => key !== 'name')
+          .map(([key, value]) => `${formatFieldLabel(key)}: ${key === 'amount'
+            ? formatCurrencyAmount(value as string | number, typeof safe.currency === 'string' ? safe.currency : currency)
+            : formatReadableValue(key, value, 1, safe)}`);
+        return [name, ...details].filter(Boolean).join(' · ');
+      })
+      .filter(Boolean);
+    if (parts.length > 0) fields.push(['Components', parts.join('; ')]);
+  }
+  return fields;
 }
 
 function parseNotificationPayload(value: unknown): Record<string, unknown> | null {
@@ -418,8 +483,9 @@ export function cleanRecordFields(row: Record<string, unknown>): Array<[string, 
     }
     expanded[key] = value;
   }
+  if (isSalaryRecord(expanded)) return cleanSalaryRecordFields(expanded);
   return Object.entries(expanded)
-    .filter(([key, value]) => value !== null && value !== undefined && value !== '' && !isSensitiveKey(key) && !isHiddenTechnicalKey(key) && !isRedundantForeignKey(key, expanded) && !(typeof value === 'string' && /^\/api\/v\d+\//.test(value.trim())))
+    .filter(([key, value]) => value !== null && value !== undefined && value !== '' && !isSensitiveKey(key) && !isHiddenTechnicalKey(key) && !isRedundantForeignKey(key, expanded) && !isUrlLikeValue(value))
     .map(([key, value]): [string, string] => [formatFieldLabel(key), formatReadableValue(key, value, 0, expanded)])
     .filter(([, formatted]) => formatted !== '—' && formatted !== '');
 }
@@ -449,8 +515,6 @@ export function extractRowTitle(row: Record<string, unknown>, fallbackIndex: num
     row.project_name,
     row.leave_type_name,
     row.asset_name,
-    row.event_key,
-    row.code,
     row.employee_number,
     row.work_date,
     row.duty_date,

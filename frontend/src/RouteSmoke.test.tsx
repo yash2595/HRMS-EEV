@@ -102,7 +102,7 @@ function emptyPayload(url: string): unknown {
       data: [{
         id: 24,
         client_device_uuid: '123e4567-e89b-42d3-a456-426614174000',
-        device_name: 'EEV Workforce Windows Desktop',
+        device_name: 'E2V Workforce Windows Desktop',
         status: 'active',
         last_heartbeat_at_utc: new Date().toISOString(),
       }],
@@ -185,7 +185,7 @@ function populatedPayload(url: string): unknown {
         api_tokens: [],
         desktop_devices: [{
           id: 24, client_device_uuid: '123e4567-e89b-42d3-a456-426614174000',
-          device_name: 'EEV Workforce Windows Desktop', status: 'active',
+          device_name: 'E2V Workforce Windows Desktop', status: 'active',
           last_heartbeat_at_utc: new Date().toISOString(),
         }],
       },
@@ -293,16 +293,16 @@ function expectNoCrash(container: HTMLElement, role: Role, path: string) {
 }
 
 describe('route enumeration', () => {
-  it('pins the exact route table: 49 unique paths, 129 role-route combos', () => {
+  it('pins the exact route table: 48 unique paths, 132 role-route combos', () => {
     const uniquePaths = [...new Set(NAV_COMBOS.map((combo) => combo.path))].sort();
-    expect(uniquePaths).toHaveLength(49);
-    expect(NAV_COMBOS).toHaveLength(129);
-    expect(ALL_COMBOS).toHaveLength(132);
+    expect(uniquePaths).toHaveLength(48);
+    expect(NAV_COMBOS).toHaveLength(132);
+    expect(ALL_COMBOS).toHaveLength(135);
     expect(Object.fromEntries(ROLES.map((role) => [role, navigation[role].length]))).toEqual({
-      Employee: 24,
+      Employee: 25,
       'Team Leader': 19,
-      Manager: 23,
-      HR: 27,
+      Manager: 24,
+      HR: 28,
       Admin: 36,
     });
     // No role may list the same path twice (duplicate <Route> keys).
@@ -348,11 +348,11 @@ describe('public routes (signed out)', () => {
   afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
   it.each([
-    ['/', 'Welcome to EEV'],
+    ['/', 'Welcome to E2V'],
     ['/activate-invitation', 'Create your password'],
     ['/forgot-password', 'Recover your password'],
     ['/reset-password', 'Reset your password'],
-    ['/no-such-page', 'Welcome to EEV'],
+    ['/no-such-page', 'Welcome to E2V'],
   ])('%s renders %s', async (path, heading) => {
     installFetchMock('Employee', 'signed-out');
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });

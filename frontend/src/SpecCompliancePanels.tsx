@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, api, apiBlob } from './api';
-import { formatTimestamp } from './format';
+import { formatCurrencyAmount, formatDateOnly, formatEnumText, formatTimestamp } from './format';
 
 /**
  * Spec-compliance worker-2 panels (2026-12-14): location notice banner,
@@ -106,7 +106,7 @@ export function OwnApprovedIncentives() {
       {incentives.map((incentive) => (
         <div className="role-lifecycle-row" key={String(incentive.id)}>
           <p className="status">
-            <strong>{String(incentive.currency ?? '')} {String(incentive.amount ?? '')}</strong>
+            <strong>{formatCurrencyAmount(Number(incentive.amount ?? 0), String(incentive.currency ?? 'INR'))}</strong>
             {' · '}{String(incentive.achievement ?? 'Incentive')}
             {incentive.decided_at_utc ? ` · Approved ${formatTimestamp(String(incentive.decided_at_utc))}` : ''}
           </p>
@@ -191,7 +191,7 @@ export function AssetDocumentsPanel({ assetIds, canUpload }: { assetIds?: number
       )}
       {documentRows.map((document) => (
         <div className="role-lifecycle-row" key={String(document.id)}>
-          <p className="status">{String(document.title ?? 'Document')} · {String(document.document_kind ?? 'supporting')}
+          <p className="status">{String(document.title ?? 'Document')} · {formatEnumText(String(document.document_kind ?? 'supporting'))}
             {document.uploaded_at_utc ? ` · ${formatTimestamp(String(document.uploaded_at_utc))}` : ''}</p>
           <button type="button" className="secondary-button" onClick={() => void download(String(document.id))}>Download</button>
         </div>
@@ -316,7 +316,7 @@ export function AdminCompanyConfigPanel() {
       {rows(profiles.data?.data).map((profile) => (
         <div className="role-lifecycle-row" key={String(profile.id)}>
           <p className="status"><strong>{String(profile.display_name ?? profile.legal_name ?? profile.code)}</strong>
-            {' · '}{String(profile.code)} · {String(profile.business_timezone ?? '')} · {String(profile.default_currency ?? '')} · {String(profile.status ?? '')}</p>
+            {profile.default_currency ? ` · ${String(profile.default_currency)}` : ''}{profile.status ? ` · ${formatEnumText(String(profile.status))}` : ''}</p>
         </div>
       ))}
       <form className="role-form role-form-grid" onSubmit={(event) => { event.preventDefault(); setNotice(''); createCompany.mutate(); }}>
@@ -335,7 +335,7 @@ export function AdminCompanyConfigPanel() {
       {rows(rules.data?.data).map((incentiveRule) => (
         <div className="role-lifecycle-row" key={String(incentiveRule.id)}>
           <p className="status"><strong>{String(incentiveRule.name ?? incentiveRule.code)}</strong>
-            {' · '}{String(incentiveRule.code ?? '—')} v{String(incentiveRule.version ?? '—')} · from {String(incentiveRule.effective_from ?? '—')} · {String(incentiveRule.status ?? '—')}</p>
+            {' · '}Version {String(incentiveRule.version ?? '—')} · from {incentiveRule.effective_from ? formatDateOnly(String(incentiveRule.effective_from)) : '—'} · {formatEnumText(String(incentiveRule.status ?? '—'))}</p>
           {incentiveRule.status !== 'active' && (
             <button type="button" className="secondary-button" disabled={activateRule.isPending}
               onClick={() => activateRule.mutate(String(incentiveRule.id))}>Activate</button>

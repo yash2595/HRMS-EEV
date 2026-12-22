@@ -90,6 +90,6 @@ describe('OwnApprovedIncentives', () => {
     });
     renderWithClient(<OwnApprovedIncentives />);
     await waitFor(() => expect(screen.getByText(/Automation shipped/)).toBeTruthy());
-    expect(screen.getByText(/INR 5000\.00/)).toBeTruthy();
+    expect(screen.getByText(/₹5,000\.00/)).toBeTruthy();
   });
 });
